@@ -6,6 +6,7 @@ import {
   BrainCircuit,
   CheckCircle2,
   Circle,
+  Lightbulb,
   Loader2,
   MessageSquare,
   Sparkles,
@@ -18,6 +19,7 @@ import { RichContent } from '@/components/RichContent'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -125,6 +127,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
   const [activeChatQuestionId, setActiveChatQuestionId] = React.useState<string | null>(null)
   const [renderedChatId, setRenderedChatId] = React.useState<string | null>(null)
   const [chatVisible, setChatVisible] = React.useState(false)
+  const [hintModalQuestionId, setHintModalQuestionId] = React.useState<string | null>(null)
   const [error, setError] = React.useState('')
 
   React.useEffect(() => {
@@ -222,6 +225,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
       const payload = questions.map((q) => ({
         questionId: q.id,
         userAnswer: answers[q.id] ?? '',
+        hintViewed: Boolean(q.hintViewed),
       }))
       const res = await api.submitQuiz(sessionId, payload)
       setPhaseStartedAt(Date.now())
@@ -263,11 +267,31 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
     }
   }
 
-  const handleDeleteFailed = async () => {
+  const handleDeleteQuiz = async (confirmDelete: boolean) => {
+    if (confirmDelete && !window.confirm('确定放弃并删除这场测验吗？')) return
     await api.deleteQuiz(sessionId)
     invalidateCached(cacheKey)
     invalidateCached(`project:${projectId}`)
+    invalidateCached('projects')
     navigate(`/projects/${projectId}`)
+  }
+
+  const handleOpenHint = (q: QuizQuestionItem) => {
+    setHintModalQuestionId(q.id)
+    if (!q.hintViewed) {
+      setQuestions((prev) => {
+        const nextQuestions = prev.map((item) => (item.id === q.id ? { ...item, hintViewed: true } : item))
+        if (session) {
+          setCached<QuizRunnerCache>(cacheKey, {
+            session,
+            questions: nextQuestions,
+            memoryProfile: updatedProfile,
+          })
+        }
+        return nextQuestions
+      })
+      void api.recordQuestionHint(q.id).catch(() => {})
+    }
   }
 
   if (loading) {
@@ -365,7 +389,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
             {isFailed && (
               <div className="flex gap-2">
                 <Button onClick={() => navigate(`/projects/${projectId}`)}>返回项目重新出题</Button>
-                <Button variant="outline" className="text-red-600" onClick={() => void handleDeleteFailed()}>
+                <Button variant="outline" className="text-red-600" onClick={() => void handleDeleteQuiz(false)}>
                   <Trash2 className="h-4 w-4" /> 删除记录
                 </Button>
               </div>
@@ -381,6 +405,8 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
   const activeChatQuestion = isCompleted && activeChatIdx >= 0 ? questions[activeChatIdx]! : null
   const renderedChatIdx = renderedChatId ? questions.findIndex((q) => q.id === renderedChatId) : -1
   const renderedChatQuestion = isCompleted && renderedChatIdx >= 0 ? questions[renderedChatIdx]! : null
+  const hintModalIdx = hintModalQuestionId ? questions.findIndex((q) => q.id === hintModalQuestionId) : -1
+  const hintModalQuestion = hintModalIdx >= 0 ? questions[hintModalIdx]! : null
 
   return (
     <div className="max-w-6xl mx-auto lg:flex lg:items-start lg:justify-center">
@@ -393,13 +419,26 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
         >
           <ArrowLeft className="h-4 w-4" /> 返回项目
         </button>
-        <Badge variant={session.mode === 'diagnostic' ? 'default' : 'secondary'}>
-          {session.mode === 'diagnostic'
-            ? '摸底建档测验'
-            : session.mode === 'weak_focus'
-              ? '薄弱项强化'
-              : '综合做题模式'}
-        </Badge>
+        <div className="flex items-center gap-2">
+          <Badge variant={session.mode === 'diagnostic' ? 'default' : 'secondary'}>
+            {session.mode === 'diagnostic'
+              ? '摸底建档测验'
+              : session.mode === 'weak_focus'
+                ? '薄弱项强化'
+                : '综合做题模式'}
+          </Badge>
+          {!isCompleted && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
+              onClick={() => void handleDeleteQuiz(true)}
+            >
+              <Trash2 className="h-3.5 w-3.5" /> 删除测验
+            </Button>
+          )}
+        </div>
       </div>
 
       {!isCompleted && (
@@ -462,16 +501,35 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
                 <Badge variant="outline" className="min-w-0 max-w-full truncate">
                   第 {idx + 1} 题 · {q.conceptName}
                 </Badge>
-                {isCompleted &&
-                  (q.isCorrect ? (
-                    <Badge variant="success" className="gap-1">
-                      <CheckCircle2 className="h-3 w-3" /> 正确
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {!isCompleted && q.hint && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={q.hintViewed ? 'secondary' : 'outline'}
+                      className="h-7 px-2.5 text-xs gap-1"
+                      onClick={() => handleOpenHint(q)}
+                    >
+                      <Lightbulb className={cn('h-3.5 w-3.5', q.hintViewed ? 'text-amber-500' : 'text-primary')} />
+                      {q.hintViewed ? '已查看提示' : '显示提示'}
+                    </Button>
+                  )}
+                  {isCompleted && q.hintViewed && (
+                    <Badge variant="warning" className="text-[11px] gap-1">
+                      <Lightbulb className="h-3 w-3" /> 曾查看提示
                     </Badge>
-                  ) : (
-                    <Badge variant="destructive" className="gap-1">
-                      <XCircle className="h-3 w-3" /> 需加强
-                    </Badge>
-                  ))}
+                  )}
+                  {isCompleted &&
+                    (q.isCorrect ? (
+                      <Badge variant="success" className="gap-1">
+                        <CheckCircle2 className="h-3 w-3" /> 正确
+                      </Badge>
+                    ) : (
+                      <Badge variant="destructive" className="gap-1">
+                        <XCircle className="h-3 w-3" /> 需加强
+                      </Badge>
+                    ))}
+                </div>
               </div>
               <CardTitle className="text-base leading-relaxed mt-2 font-medium">
                 <RichContent text={q.prompt} />
@@ -609,6 +667,31 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
           </div>
         </>
       )}
+      <Dialog open={Boolean(hintModalQuestion)} onOpenChange={(open) => !open && setHintModalQuestionId(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Lightbulb className="h-4 w-4 text-amber-500" />
+              {hintModalQuestion ? `第 ${hintModalIdx + 1} 题 · 做题提示` : '做题提示'}
+            </DialogTitle>
+          </DialogHeader>
+          {hintModalQuestion && (
+            <div className="space-y-4">
+              <div className="rounded-xl border bg-secondary/40 p-4 text-sm leading-relaxed">
+                <RichContent text={hintModalQuestion.hint || '暂无提示'} />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                系统已记录本次提示查看，AI 评估知识点熟练度时会将其作为独立掌握度的参考依据。
+              </p>
+              <div className="flex justify-end">
+                <Button type="button" onClick={() => setHintModalQuestionId(null)}>
+                  继续作答
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

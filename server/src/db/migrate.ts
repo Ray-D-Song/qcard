@@ -104,6 +104,8 @@ CREATE TABLE IF NOT EXISTS quiz_questions (
   options_json TEXT NOT NULL DEFAULT '[]',
   correct_answer TEXT NOT NULL,
   explanation TEXT NOT NULL DEFAULT '',
+  hint TEXT NOT NULL DEFAULT '',
+  hint_viewed INTEGER NOT NULL DEFAULT 0,
   user_answer TEXT,
   is_correct INTEGER,
   ai_grading_note TEXT
@@ -178,5 +180,12 @@ export function ensureSqliteSchema(sqlite: DatabaseSync): void {
   const cols = sqlite.prepare('PRAGMA table_info(quiz_sessions)').all() as Array<{ name?: string }>
   if (!cols.some((c) => c.name === 'generation_log_json')) {
     sqlite.exec("ALTER TABLE quiz_sessions ADD COLUMN generation_log_json TEXT NOT NULL DEFAULT '[]';")
+  }
+  const qCols = sqlite.prepare('PRAGMA table_info(quiz_questions)').all() as Array<{ name?: string }>
+  if (!qCols.some((c) => c.name === 'hint')) {
+    sqlite.exec("ALTER TABLE quiz_questions ADD COLUMN hint TEXT NOT NULL DEFAULT '';")
+  }
+  if (!qCols.some((c) => c.name === 'hint_viewed')) {
+    sqlite.exec('ALTER TABLE quiz_questions ADD COLUMN hint_viewed INTEGER NOT NULL DEFAULT 0;')
   }
 }

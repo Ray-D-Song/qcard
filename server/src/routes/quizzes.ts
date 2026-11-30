@@ -297,6 +297,8 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
         conceptName: q.conceptName,
         questionType: q.questionType,
         prompt: q.prompt,
+        hint: q.hint,
+        hintViewed: Boolean(q.hintViewed),
         options: JSON.parse(q.optionsJson),
         userAnswer: q.userAnswer,
         ...(isDone
@@ -364,16 +366,20 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
     }
 
     const questions = await db
-      .select({ id: quizQuestions.id })
+      .select({ id: quizQuestions.id, hintViewed: quizQuestions.hintViewed })
       .from(quizQuestions)
       .where(and(eq(quizQuestions.sessionId, sessionId), eq(quizQuestions.userId, user.id)))
 
-    // Persist user answers immediately so page refreshes never lose submitted answers
-    const answerMap = new Map(body.answers.map((a) => [a.questionId, a.userAnswer]))
+    // Persist user answers and hintViewed flag immediately so refreshes never lose submitted answers
+    const answerMap = new Map(body.answers.map((a) => [a.questionId, a]))
     for (const q of questions) {
+      const submitted = answerMap.get(q.id)
       await db
         .update(quizQuestions)
-        .set({ userAnswer: answerMap.get(q.id) ?? '' })
+        .set({
+          userAnswer: submitted?.userAnswer ?? '',
+          hintViewed: Boolean(q.hintViewed || submitted?.hintViewed),
+        })
         .where(eq(quizQuestions.id, q.id))
     }
 
@@ -442,6 +448,29 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
       },
       202
     )
+  })
+
+  routes.post('/quizzes/questions/:questionId/hint', async (c) => {
+    const { db } = c.get('deps')
+    const user = c.get('user')
+    const questionId = c.req.param('questionId')
+
+    const [question] = await db
+      .select({ id: quizQuestions.id, hint: quizQuestions.hint, hintViewed: quizQuestions.hintViewed })
+      .from(quizQuestions)
+      .where(and(eq(quizQuestions.id, questionId), eq(quizQuestions.userId, user.id)))
+      .limit(1)
+
+    if (!question) return c.json({ error: '题目不存在' }, 404)
+
+    if (!question.hintViewed) {
+      await db
+        .update(quizQuestions)
+        .set({ hintViewed: true })
+        .where(eq(quizQuestions.id, questionId))
+    }
+
+    return c.json({ hint: question.hint, hintViewed: true })
   })
 
   routes.post(

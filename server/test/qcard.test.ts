@@ -42,6 +42,7 @@ function createMockToolRunner(): AiToolRunner {
                   conceptDescription: '分布式系统的一致性、可用性与分区容错权衡',
                   questionType: 'mcq',
                   prompt: `第 ${quizRound} 轮：在网络分区发生时，分布式系统必须在哪些属性间权衡？`,
+                  hint: '思考分布式系统中网络分区（P）是否可避免。',
                   options: ['一致性与可用性', '持久性与原子性', '延迟与吞吐', '扩展性与安全性'],
                   correctAnswer: '一致性与可用性',
                   explanation: 'P 必须容忍，因此只能在 C 与 A 之间权衡。',
@@ -493,6 +494,25 @@ describe('QCard POC End-to-End', () => {
         (l) => l.step === 'agent_planning' && l.detail?.includes('增量摸底')
       )
     ).toBe(true)
+
+    const hintRes = await app.request(`/api/quizzes/questions/${q3Data.questions[0]!.id}/hint`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+    })
+    expect(hintRes.status).toBe(200)
+    const hintData = (await hintRes.json()) as { hint: string; hintViewed: boolean }
+    expect(hintData.hint).toContain('网络分区')
+    expect(hintData.hintViewed).toBe(true)
+
+    const delInProgressRes = await app.request(`/api/quizzes/${q3Created.session.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie },
+    })
+    expect(delInProgressRes.status).toBe(200)
+    const checkDeletedRes = await app.request(`/api/quizzes/${q3Created.session.id}`, {
+      headers: { Cookie: cookie },
+    })
+    expect(checkDeletedRes.status).toBe(404)
   })
 
   it('imports .zip bundle with markdown + images, serves assets securely, and embeds media into .apkg', async () => {

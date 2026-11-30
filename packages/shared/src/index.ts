@@ -137,6 +137,7 @@ export const SubmitQuizInputSchema = z.object({
     z.object({
       questionId: z.string(),
       userAnswer: z.string(),
+      hintViewed: z.boolean().optional(),
     })
   ),
 })

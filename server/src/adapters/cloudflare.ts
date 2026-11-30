@@ -79,6 +79,13 @@ async function ensureD1Ready(d1: D1Database, envJwtSecret?: string): Promise<str
           .prepare("ALTER TABLE quiz_sessions ADD COLUMN generation_log_json TEXT NOT NULL DEFAULT '[]'")
           .run()
       }
+      const qCols = await d1.prepare('PRAGMA table_info(quiz_questions)').all<{ name: string }>()
+      if (!qCols.results?.some((c) => c.name === 'hint')) {
+        await d1.prepare("ALTER TABLE quiz_questions ADD COLUMN hint TEXT NOT NULL DEFAULT ''").run()
+      }
+      if (!qCols.results?.some((c) => c.name === 'hint_viewed')) {
+        await d1.prepare('ALTER TABLE quiz_questions ADD COLUMN hint_viewed INTEGER NOT NULL DEFAULT 0').run()
+      }
     })().catch((err) => {
       cachedSchemaInit = null
       throw err

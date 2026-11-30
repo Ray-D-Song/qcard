@@ -204,6 +204,16 @@ export function ProjectDetailPage({
     await loadAll()
   }
 
+  const handleDeleteQuiz = async (e: React.MouseEvent, sessionId: string) => {
+    e.stopPropagation()
+    if (!window.confirm('确定放弃并删除这场进行中的测验吗？')) return
+    await api.deleteQuiz(sessionId)
+    invalidateCached(`quiz:${sessionId}`)
+    invalidateCached(cacheKey)
+    invalidateCached('projects')
+    await loadAll()
+  }
+
   if (loading) {
     return (
       <div className="space-y-5" aria-hidden="true">
@@ -641,27 +651,41 @@ export function ProjectDetailPage({
                         {q.aiFeedback || new Date(q.createdAt).toLocaleString()}
                       </div>
                     </div>
-                    <Badge
-                      variant={
-                        q.status === 'completed'
-                          ? 'success'
-                          : q.status === 'failed'
-                            ? 'destructive'
-                            : q.status === 'generating' || q.status === 'grading'
-                              ? 'default'
-                              : 'warning'
-                      }
-                    >
-                      {q.status === 'completed'
-                        ? `${Math.round(q.score ?? 0)} 分`
-                        : q.status === 'generating'
-                          ? 'Agent 出题中...'
-                          : q.status === 'grading'
-                            ? 'Agent 批改中...'
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Badge
+                        className="whitespace-nowrap shrink-0"
+                        variant={
+                          q.status === 'completed'
+                            ? 'success'
                             : q.status === 'failed'
-                              ? '出题失败'
-                              : '进行中'}
-                    </Badge>
+                              ? 'destructive'
+                              : q.status === 'generating' || q.status === 'grading'
+                                ? 'default'
+                                : 'warning'
+                        }
+                      >
+                        {q.status === 'completed'
+                          ? `${Math.round(q.score ?? 0)} 分`
+                          : q.status === 'generating'
+                            ? 'Agent 出题中...'
+                            : q.status === 'grading'
+                              ? 'Agent 批改中...'
+                              : q.status === 'failed'
+                                ? '出题失败'
+                                : '进行中'}
+                      </Badge>
+                      {q.status !== 'completed' && (
+                        <button
+                          type="button"
+                          onClick={(e) => void handleDeleteQuiz(e, q.id)}
+                          title="删除测验"
+                          aria-label="删除测验"
+                          className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </CardContent>

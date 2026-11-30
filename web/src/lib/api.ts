@@ -67,6 +67,8 @@ export interface QuizQuestionItem {
   conceptName: string
   questionType: 'mcq' | 'boolean' | 'short_answer'
   prompt: string
+  hint?: string
+  hintViewed?: boolean
   options: string[]
   userAnswer?: string | null
   correctAnswer?: string
@@ -278,7 +280,10 @@ export const api = {
       questions: QuizQuestionItem[]
     }>(`/quizzes/${sessionId}`),
   deleteQuiz: (sessionId: string) => request<{ ok: boolean }>(`/quizzes/${sessionId}`, { method: 'DELETE' }),
-  submitQuiz: (sessionId: string, answers: Array<{ questionId: string; userAnswer: string }>) =>
+  submitQuiz: (
+    sessionId: string,
+    answers: Array<{ questionId: string; userAnswer: string; hintViewed?: boolean }>
+  ) =>
     request<{
       session: {
         id: string
@@ -286,6 +291,10 @@ export const api = {
         generationLogs: AgentStepLog[]
       }
     }>(`/quizzes/${sessionId}/submit`, { method: 'POST', body: JSON.stringify({ answers }) }),
+  recordQuestionHint: (questionId: string) =>
+    request<{ hint: string; hintViewed: boolean }>(`/quizzes/questions/${questionId}/hint`, {
+      method: 'POST',
+    }),
   chatQuestionFollowUp: (questionId: string, messages: QuestionFollowUpMessage[], signal?: AbortSignal) =>
     request<{ reply: string }>(`/quizzes/questions/${questionId}/chat`, {
       method: 'POST',

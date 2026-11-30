@@ -71,6 +71,7 @@ const AddQuestionArgsSchema = z.object({
   options: z.array(z.string()).default([]),
   correctAnswer: z.string().min(1),
   explanation: z.string().default(''),
+  hint: z.string().default(''),
 })
 
 const GradeQuestionArgsSchema = z.object({
@@ -495,6 +496,7 @@ export interface GeneratedQuestionRecord {
   options: string[]
   correctAnswer: string
   explanation: string
+  hint: string
 }
 
 export async function runQuizAgent(options: {
@@ -606,7 +608,13 @@ export async function runQuizAgent(options: {
           questionType: { type: 'string', enum: ['mcq', 'boolean', 'short_answer'] },
           prompt: {
             type: 'string',
-            description: '题干；若资料包含关联图片链接 ![描述](/api/projects/.../assets/...)，可原样放入题干中',
+            description:
+              '纯净的题干正文。严禁将做题提示、解题步骤、公式口诀或答案线索（如“提示：...”、“方法：...”、“最高位照抄，其余各位...”等）写进题干！必须留出独立思考空间；如需配图可原样放入 ![描述](/api/projects/.../assets/...)',
+          },
+          hint: {
+            type: 'string',
+            description:
+              '独立于题干的做题提示（仅在用户主动点击“查看提示”时弹窗展示）：点明关键切入点、相关公式或思路方向，但不要直接说出答案',
           },
           options: {
             type: 'array',
@@ -619,7 +627,7 @@ export async function runQuizAgent(options: {
           },
           explanation: { type: 'string', description: '详细解析与资料依据' },
         },
-        required: ['conceptName', 'questionType', 'prompt', 'options', 'correctAnswer', 'explanation'],
+        required: ['conceptName', 'questionType', 'prompt', 'hint', 'options', 'correctAnswer', 'explanation'],
       },
     },
     {
@@ -663,6 +671,9 @@ export async function runQuizAgent(options: {
 1. 先调用 list_knowledge_sections 了解资料全貌，再按需调用 read_knowledge_chunks 或 search_knowledge 阅读相关内容（不要凭空编造）。
 2. 每构思好一道题，就调用 add_quiz_question 工具写入题库，直到达到目标题数 ${options.questionCount} 题。
 3. 全部出完后调用 finish_quiz 工具结束任务。
+题干纯净度规范：
+- 题干（prompt）只描述问题本身与必要已知条件，**绝对不要**在 prompt 中夹带“提示：...”、步骤口诀或解题引导（例如不要写“最高位照抄，其余各位异或”或“先提取公因子再化简”）。
+- 每道题必须把思路引导单独写进 **hint** 字段，供用户在卡壳时手动点击按钮弹窗查看。
 语言要求：与资料主要语言保持一致；题型请混合 mcq、boolean 与少量 short_answer。`,
     },
     {
@@ -823,6 +834,7 @@ export async function aiEvaluateAndReviseProfile(options: {
     correctAnswer: string
     userAnswer: string
     explanation: string
+    hintViewed?: boolean
   }>
 }): Promise<{
   grades: Array<{ questionId: string; isCorrect: boolean; gradingNote: string }>
@@ -927,8 +939,12 @@ export async function aiEvaluateAndReviseProfile(options: {
       content: `你是 QCard 的 AI 学习评估 Agent，负责批改作答并构建或修正用户的「记忆档案（Memory Profile）」。
 请通过调用工具完成评估（不要输出纯文本 JSON）：
 1. 对每道题调用 grade_question（简答题请按语义要点评判）。
-2. 对每个涉及的知识点调用 update_concept_mastery 更新掌握度（0~100）和误区。
-3. 最后调用 commit_memory_profile 提交总体评价与本次变更摘要。`,
+2. **必须将 hintViewed（做题时是否点击查看了 AI 提示）纳入熟练度评价体系**：
+   - 若 hintViewed 为 false 且答对：属于独立回忆掌握，可给予高熟练度评估；
+   - 若 hintViewed 为 true 且答对：说明依赖提示辅助才做对（非完全独立掌握），suggestedMastery 应适度扣减（例如控制在 60~78 之间，明显低于独立答对），并在 gradingNote 或 misconceptions 中注明「借助提示作答，建议脱离提示后再练巩固」；
+   - 若 hintViewed 为 true 且仍答错：说明即使有提示仍存在较大理解盲区，应给较低掌握度并指出误区。
+3. 对每个涉及的知识点调用 update_concept_mastery 更新掌握度（0~100）和误区。
+4. 最后调用 commit_memory_profile 提交总体评价与本次变更摘要。`,
     },
     {
       role: 'user',
@@ -1044,26 +1060,29 @@ ${JSON.stringify(options.questionsWithAnswers, null, 2)}`,
     conceptMap.set(existing.name.toLowerCase(), { ...existing })
   }
 
-  const quizConceptStats = new Map<string, { attempts: number; correct: number }>()
+  const quizConceptStats = new Map<string, { attempts: number; correct: number; usedHint: boolean }>()
   for (const q of options.questionsWithAnswers) {
     const key = q.conceptName.toLowerCase()
-    const prev = quizConceptStats.get(key) ?? { attempts: 0, correct: 0 }
+    const prev = quizConceptStats.get(key) ?? { attempts: 0, correct: 0, usedHint: false }
     const isCorrect = grades.find((g) => g.questionId === q.id)?.isCorrect ?? false
     quizConceptStats.set(key, {
       attempts: prev.attempts + 1,
       correct: prev.correct + (isCorrect ? 1 : 0),
+      usedHint: prev.usedHint || Boolean(q.hintViewed),
     })
   }
 
   for (const update of conceptUpdates) {
     const key = update.name.toLowerCase()
     const prev = conceptMap.get(key)
-    const quizStat = quizConceptStats.get(key) ?? { attempts: 1, correct: 0 }
+    const quizStat = quizConceptStats.get(key) ?? { attempts: 1, correct: 0, usedHint: false }
     const nextAttempts = (prev?.attempts ?? 0) + quizStat.attempts
     const nextCorrect = (prev?.correctCount ?? 0) + quizStat.correct
+    const assistedCap =
+      quizStat.usedHint && quizStat.correct > 0 ? Math.min(update.suggestedMastery, 78) : update.suggestedMastery
     const blendedMastery = prev
-      ? Math.round(prev.mastery * 0.4 + update.suggestedMastery * 0.6)
-      : Math.round(update.suggestedMastery)
+      ? Math.round(prev.mastery * 0.4 + assistedCap * 0.6)
+      : Math.round(assistedCap)
     const clampedMastery = Math.max(0, Math.min(100, blendedMastery))
 
     conceptMap.set(key, {
@@ -1077,7 +1096,7 @@ ${JSON.stringify(options.questionsWithAnswers, null, 2)}`,
       misconceptions:
         update.misconceptions.length > 0
           ? Array.from(new Set(update.misconceptions)).slice(0, 5)
-          : quizStat.correct === quizStat.attempts
+          : quizStat.correct === quizStat.attempts && !quizStat.usedHint
             ? []
             : (prev?.misconceptions ?? []),
       lastTestedAt: now,
@@ -1087,8 +1106,9 @@ ${JSON.stringify(options.questionsWithAnswers, null, 2)}`,
   for (const q of options.questionsWithAnswers) {
     const key = q.conceptName.toLowerCase()
     if (!conceptMap.has(key)) {
-      const stat = quizConceptStats.get(key) ?? { attempts: 1, correct: 0 }
-      const mastery = Math.round((stat.correct / Math.max(1, stat.attempts)) * 100)
+      const stat = quizConceptStats.get(key) ?? { attempts: 1, correct: 0, usedHint: false }
+      const rawMastery = Math.round((stat.correct / Math.max(1, stat.attempts)) * 100)
+      const mastery = stat.usedHint ? Math.min(rawMastery, 75) : rawMastery
       conceptMap.set(key, {
         conceptId: crypto.randomUUID(),
         name: q.conceptName,
@@ -1097,7 +1117,7 @@ ${JSON.stringify(options.questionsWithAnswers, null, 2)}`,
         status: computeConceptStatus(mastery, stat.attempts),
         attempts: stat.attempts,
         correctCount: stat.correct,
-        misconceptions: [],
+        misconceptions: stat.usedHint ? ['曾查看做题提示，建议脱离提示复测'] : [],
         lastTestedAt: now,
       })
     }

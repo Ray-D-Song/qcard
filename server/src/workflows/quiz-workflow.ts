@@ -114,6 +114,7 @@ export async function executeQuizAgentJob(
           optionsJson: JSON.stringify(q.options),
           correctAnswer: q.correctAnswer,
           explanation: q.explanation,
+          hint: q.hint,
         })
       },
       onLogUpdate: async (logs) => {
@@ -224,6 +225,7 @@ export async function executeGradeAgentJob(
         correctAnswer: q.correctAnswer,
         userAnswer: q.userAnswer ?? '',
         explanation: q.explanation,
+        hintViewed: Boolean(q.hintViewed),
       })),
       onLogUpdate: async (logs) => {
         latestLogs = logs
