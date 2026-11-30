@@ -429,7 +429,9 @@ export function ProjectDetailPage({
                               <div className="text-xs text-muted-foreground mt-0.5 break-words">{concept.description}</div>
                             )}
                           </div>
-                          <Badge variant={st.variant}>{st.label}</Badge>
+                          <Badge variant={st.variant} className="whitespace-nowrap shrink-0">
+                            {st.label}
+                          </Badge>
                         </div>
 
                         <div className="space-y-1">

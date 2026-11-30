@@ -67,7 +67,11 @@ function AgentTimeline({ logs }: { logs: AgentStepLog[] }) {
               {step.items && step.items.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {step.items.map((item, idx) => (
-                    <Badge key={idx} variant="secondary" className="text-[11px] font-normal">
+                    <Badge
+                      key={idx}
+                      variant="secondary"
+                      className="text-[11px] font-normal max-w-full whitespace-normal break-words rounded-lg py-1 leading-snug text-left"
+                    >
                       {item}
                     </Badge>
                   ))}
