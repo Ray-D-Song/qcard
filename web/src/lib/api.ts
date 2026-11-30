@@ -1,4 +1,11 @@
-import type { AgentStepLog, ConceptMastery, QuizStatus, ReviewRating, UserAiConfig } from '@qcard/shared'
+import type {
+  AgentStepLog,
+  ConceptMastery,
+  QuestionFollowUpMessage,
+  QuizStatus,
+  ReviewRating,
+  UserAiConfig,
+} from '@qcard/shared'
 
 export interface UserInfo {
   id: string
@@ -276,6 +283,12 @@ export const api = {
         generationLogs: AgentStepLog[]
       }
     }>(`/quizzes/${sessionId}/submit`, { method: 'POST', body: JSON.stringify({ answers }) }),
+  chatQuestionFollowUp: (questionId: string, messages: QuestionFollowUpMessage[], signal?: AbortSignal) =>
+    request<{ reply: string }>(`/quizzes/questions/${questionId}/chat`, {
+      method: 'POST',
+      body: JSON.stringify({ messages }),
+      signal,
+    }),
 
   listProjectCards: (projectId: string) => request<{ cards: FlashcardItem[] }>(`/projects/${projectId}/cards`),
   listProjectDueCards: (projectId: string) =>

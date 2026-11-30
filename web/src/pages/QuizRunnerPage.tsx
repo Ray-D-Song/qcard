@@ -7,11 +7,13 @@ import {
   CheckCircle2,
   Circle,
   Loader2,
+  MessageSquare,
   Sparkles,
   Trash2,
   XCircle,
 } from 'lucide-react'
 import * as React from 'react'
+import { QuestionFollowUpChat } from '@/components/QuestionFollowUpChat'
 import { RichContent } from '@/components/RichContent'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -97,6 +99,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
   const [generatingCards, setGeneratingCards] = React.useState(false)
   const [elapsedSec, setElapsedSec] = React.useState(0)
   const [phaseStartedAt, setPhaseStartedAt] = React.useState<number>(() => Date.now())
+  const [activeChatQuestionId, setActiveChatQuestionId] = React.useState<string | null>(null)
   const [error, setError] = React.useState('')
 
   const fetchQuiz = React.useCallback(async () => {
@@ -285,9 +288,12 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
   }
 
   const isCompleted = session.status === 'completed'
+  const activeChatIdx = activeChatQuestionId ? questions.findIndex((q) => q.id === activeChatQuestionId) : -1
+  const activeChatQuestion = isCompleted && activeChatIdx >= 0 ? questions[activeChatIdx]! : null
 
   return (
-    <div className="space-y-5 max-w-2xl mx-auto">
+    <div className={cn('mx-auto', activeChatQuestion ? 'max-w-6xl lg:flex lg:items-start lg:gap-6' : 'max-w-2xl')}>
+      <div className="flex-1 min-w-0 space-y-5">
       <div className="flex items-center justify-between gap-3">
         <button
           type="button"
@@ -353,8 +359,13 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
       )}
 
       <div className="space-y-4">
-        {questions.map((q, idx) => (
-          <Card key={q.id}>
+        {questions.map((q, idx) => {
+          const isChatSelected = activeChatQuestion?.id === q.id
+          return (
+          <Card
+            key={q.id}
+            className={cn(isChatSelected && 'border-primary ring-2 ring-primary/20')}
+          >
             <CardHeader className="pb-3">
               <div className="flex items-center justify-between gap-2">
                 <Badge variant="outline">
@@ -412,28 +423,46 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
               )}
 
               {isCompleted && (
-                <div className="rounded-xl bg-secondary/60 p-3 text-xs space-y-1">
-                  <div>
-                    <span className="font-semibold">参考答案：</span>
-                    {q.correctAnswer}
-                  </div>
-                  {q.aiGradingNote && (
+                <div className="rounded-xl bg-secondary/60 p-3 text-xs space-y-2">
+                  <div className="space-y-1">
                     <div>
-                      <span className="font-semibold">AI 批注：</span>
-                      {q.aiGradingNote}
+                      <span className="font-semibold">参考答案：</span>
+                      {q.correctAnswer}
                     </div>
-                  )}
-                  {q.explanation && (
-                    <div className="text-muted-foreground">
-                      <span className="font-semibold text-foreground">解析：</span>
-                      <RichContent text={q.explanation} className="inline" />
-                    </div>
-                  )}
+                    {q.aiGradingNote && (
+                      <div>
+                        <span className="font-semibold">AI 批注：</span>
+                        {q.aiGradingNote}
+                      </div>
+                    )}
+                    {q.explanation && (
+                      <div className="text-muted-foreground">
+                        <span className="font-semibold text-foreground">解析：</span>
+                        <RichContent text={q.explanation} className="inline" />
+                      </div>
+                    )}
+                  </div>
+                  <div className="pt-1 flex justify-end">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={isChatSelected ? 'default' : q.isCorrect ? 'outline' : 'secondary'}
+                      className={cn(
+                        'h-8 text-xs gap-1.5',
+                        !isChatSelected && !q.isCorrect && 'border border-primary/30 text-primary bg-primary/5 hover:bg-primary/10'
+                      )}
+                      onClick={() => setActiveChatQuestionId(isChatSelected ? null : q.id)}
+                    >
+                      <MessageSquare className="h-3.5 w-3.5" />
+                      {isChatSelected ? '收起对话框' : q.isCorrect ? '追问 AI' : '错题追问 AI'}
+                    </Button>
+                  </div>
                 </div>
               )}
             </CardContent>
           </Card>
-        ))}
+          )
+        })}
       </div>
 
       {error && <div className="rounded-lg bg-red-50 text-red-700 px-3 py-2 text-sm">{error}</div>}
@@ -442,6 +471,37 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
         <Button size="lg" className="w-full" disabled={submitting} onClick={() => void handleSubmit()}>
           {submitting ? '正在保存答卷并启动批改 Agent...' : '提交答卷并生成/修正记忆档案'}
         </Button>
+      )}
+      </div>
+
+      {activeChatQuestion && (
+        <>
+          {/* Desktop Right Docked Chat Panel */}
+          <aside className="hidden lg:block lg:w-[420px] xl:w-[460px] shrink-0 lg:sticky lg:top-6 lg:h-[calc(100dvh-3.5rem)] rounded-xl border bg-card shadow-md overflow-hidden">
+            <QuestionFollowUpChat
+              question={activeChatQuestion}
+              questionIndex={activeChatIdx + 1}
+              onClose={() => setActiveChatQuestionId(null)}
+            />
+          </aside>
+
+          {/* Mobile / Tablet Slide-over Right Drawer */}
+          <div
+            className="fixed inset-0 z-50 lg:hidden flex justify-end bg-black/45 backdrop-blur-xs"
+            onClick={() => setActiveChatQuestionId(null)}
+          >
+            <div
+              className="w-full max-w-md h-full bg-card shadow-2xl border-l overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <QuestionFollowUpChat
+                question={activeChatQuestion}
+                questionIndex={activeChatIdx + 1}
+                onClose={() => setActiveChatQuestionId(null)}
+              />
+            </div>
+          </div>
+        </>
       )}
     </div>
   )

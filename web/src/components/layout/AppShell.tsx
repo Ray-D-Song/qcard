@@ -1,5 +1,5 @@
-import { BookOpen, Layers, LogOut, Settings, ShieldCheck } from 'lucide-react'
-import type * as React from 'react'
+import { BookOpen, Layers, LogOut, PanelLeftClose, PanelLeftOpen, Settings, ShieldCheck } from 'lucide-react'
+import * as React from 'react'
 import { BrandLogoMark } from '@/components/BrandLogo'
 import { useAuth } from '@/contexts/AuthContext'
 import { useRouter } from '@/lib/router'
@@ -10,9 +10,30 @@ interface AppShellProps {
   children: React.ReactNode
 }
 
+const SIDEBAR_STORAGE_KEY = 'qcard_sidebar_collapsed'
+
 export function AppShell({ dueCount = 0, children }: AppShellProps) {
   const { user, logout } = useAuth()
   const { path, navigate } = useRouter()
+  const [collapsed, setCollapsed] = React.useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+
+  const toggleCollapsed = React.useCallback(() => {
+    setCollapsed((prev) => {
+      const next = !prev
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0')
+      } catch {
+        // Ignore storage restrictions
+      }
+      return next
+    })
+  }, [])
 
   const navItems = [
     { label: '项目库', href: '/', icon: BookOpen, active: path === '/' || path.startsWith('/projects') },
@@ -26,63 +47,104 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
   return (
     <div className="min-h-dvh flex flex-col md:flex-row bg-background">
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
-        <div className="flex items-center gap-2.5 px-5 h-16 border-b border-sidebar-border">
-          <BrandLogoMark size="md" className="shadow-xs rounded-[10px]" />
-          <div>
-            <div className="font-bold text-base tracking-tight">QCard</div>
-            <div className="text-[11px] text-muted-foreground">AI 知识库 · Anki</div>
-          </div>
+      <aside
+        className={cn(
+          'hidden md:flex md:flex-col md:fixed md:inset-y-0 border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-all duration-200 z-30',
+          collapsed ? 'md:w-16' : 'md:w-64'
+        )}
+      >
+        <div
+          className={cn(
+            'flex items-center h-16 border-b border-sidebar-border',
+            collapsed ? 'justify-center px-2' : 'justify-between px-4'
+          )}
+        >
+          {!collapsed && (
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="flex items-center gap-2.5 min-w-0 cursor-pointer text-left"
+            >
+              <BrandLogoMark size="md" className="shadow-xs rounded-[10px]" />
+              <div className="min-w-0">
+                <div className="font-bold text-base tracking-tight truncate">QCard</div>
+                <div className="text-[11px] text-muted-foreground truncate">AI 知识库 · Anki</div>
+              </div>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            title={collapsed ? '展开侧边栏' : '收起侧边栏'}
+            aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
+            className="p-2 rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground transition-colors cursor-pointer shrink-0"
+          >
+            {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+          </button>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1">
+        <nav className={cn('flex-1 space-y-1', collapsed ? 'p-2' : 'p-3')}>
           {navItems.map((item) => {
             const Icon = item.icon
             return (
               <button
                 key={item.href}
                 type="button"
+                title={collapsed ? item.label : undefined}
                 onClick={() => navigate(item.href)}
                 className={cn(
-                  'w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer',
+                  'relative w-full flex items-center rounded-lg text-sm font-medium transition-colors cursor-pointer',
+                  collapsed ? 'justify-center p-2.5' : 'justify-between px-3.5 py-2.5',
                   item.active
                     ? 'bg-sidebar-primary text-sidebar-primary-foreground shadow-xs'
                     : 'text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
                 )}
               >
                 <span className="flex items-center gap-2.5">
-                  <Icon className="h-4 w-4" />
-                  {item.label}
+                  <Icon className="h-4 w-4 shrink-0" />
+                  {!collapsed && <span>{item.label}</span>}
                 </span>
-                {typeof item.badge === 'number' && item.badge > 0 && (
-                  <span
-                    className={cn(
-                      'px-2 py-0.5 text-xs rounded-full font-semibold',
-                      item.active
-                        ? 'bg-white/20 text-sidebar-primary-foreground'
-                        : 'bg-primary/10 text-primary'
-                    )}
-                  >
-                    {item.badge}
-                  </span>
-                )}
+                {typeof item.badge === 'number' &&
+                  item.badge > 0 &&
+                  (collapsed ? (
+                    <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-primary ring-2 ring-sidebar" />
+                  ) : (
+                    <span
+                      className={cn(
+                        'px-2 py-0.5 text-xs rounded-full font-semibold',
+                        item.active
+                          ? 'bg-white/20 text-sidebar-primary-foreground'
+                          : 'bg-primary/10 text-primary'
+                      )}
+                    >
+                      {item.badge}
+                    </span>
+                  ))}
               </button>
             )
           })}
         </nav>
 
-        <div className="p-4 border-t border-sidebar-border flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-sm font-medium truncate">{user?.name}</div>
-            <div className="text-xs text-muted-foreground truncate">
-              {user?.role === 'admin' ? '管理员' : '成员'} · {user?.email}
+        <div
+          className={cn(
+            'border-t border-sidebar-border flex items-center gap-2',
+            collapsed ? 'p-2 justify-center' : 'p-4 justify-between'
+          )}
+        >
+          {!collapsed && (
+            <div className="min-w-0">
+              <div className="text-sm font-medium truncate">{user?.name}</div>
+              <div className="text-xs text-muted-foreground truncate">
+                {user?.role === 'admin' ? '管理员' : '成员'} · {user?.email}
+              </div>
             </div>
-          </div>
+          )}
           <button
             type="button"
             onClick={() => void logout()}
             title="退出登录"
-            className="p-2 rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground cursor-pointer"
+            aria-label="退出登录"
+            className="p-2 rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground cursor-pointer shrink-0"
           >
             <LogOut className="h-4 w-4" />
           </button>
@@ -115,8 +177,8 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 md:pl-64 pb-24 md:pb-10">
-        <div className="max-w-5xl mx-auto px-4 py-5 md:px-8 md:py-7">{children}</div>
+      <main className={cn('flex-1 pb-24 md:pb-10 transition-all duration-200', collapsed ? 'md:pl-16' : 'md:pl-64')}>
+        <div className="max-w-7xl mx-auto px-4 py-5 md:px-8 md:py-7">{children}</div>
       </main>
 
       {/* Mobile Bottom Tab Bar */}

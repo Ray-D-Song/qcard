@@ -132,6 +132,17 @@ export const ReviewCardInputSchema = z.object({
   durationMs: z.number().int().min(0).max(600_000).default(0),
 })
 
+export const QuestionFollowUpMessageSchema = z.object({
+  role: z.enum(['user', 'assistant']),
+  content: z.string().min(1).max(8000),
+})
+export type QuestionFollowUpMessage = z.infer<typeof QuestionFollowUpMessageSchema>
+
+export const QuestionFollowUpInputSchema = z.object({
+  messages: z.array(QuestionFollowUpMessageSchema).min(1).max(30),
+})
+export type QuestionFollowUpInput = z.infer<typeof QuestionFollowUpInputSchema>
+
 export function computeConceptStatus(mastery: number, attempts: number): ConceptStatus {
   if (attempts === 0) return 'unassessed'
   if (mastery < 55) return 'weak'

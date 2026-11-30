@@ -126,7 +126,17 @@ function createMockToolRunner(): AiToolRunner {
         }
       }
 
-      // 3. Anki Flashcard Agent
+      // 3. Question Follow-Up Tutor Chat
+      if (sys.includes('AI 错题辅导助教')) {
+        const qText = typeof last?.content === 'string' ? last.content : ''
+        return {
+          assistantText: `针对你的追问「${qText}」：Raft 协议只有 Leader 可以接收写请求并向 Follower 复制日志。`,
+          reasoningSnippet: '',
+          toolCalls: [],
+        }
+      }
+
+      // 4. Anki Flashcard Agent
       if (last?.role === 'user') {
         return {
           assistantText: '',
@@ -367,6 +377,17 @@ describe('QCard POC End-to-End', () => {
     expect(sub1Data.session.generationLogs.some((l) => l.step === 'grade_commit' && l.status === 'done')).toBe(
       true
     )
+
+    const chatRes = await app.request(`/api/quizzes/questions/${q1Data.questions[1]!.id}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        messages: [{ role: 'user', content: '为什么不是所有节点都接收写请求？' }],
+      }),
+    })
+    expect(chatRes.status).toBe(200)
+    const chatData = (await chatRes.json()) as { reply: string }
+    expect(chatData.reply).toContain('Raft')
 
     const genCardsRes = await app.request(`/api/projects/${project.id}/cards/generate`, {
       method: 'POST',

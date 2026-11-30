@@ -2,6 +2,7 @@ import { zValidator } from '@hono/zod-validator'
 import {
   type AgentStepLog,
   CreateQuizInputSchema,
+  QuestionFollowUpInputSchema,
   type QuizMode,
   SubmitQuizInputSchema,
 } from '@qcard/shared'
@@ -17,7 +18,7 @@ import {
 } from '../db/schema.js'
 import { newId, nowIso } from '../lib/crypto.js'
 import { requireAuth } from '../middleware/auth.js'
-import { type AiToolRunner, resolveUserAiTarget } from '../services/ai.js'
+import { type AiToolRunner, aiFollowUpQuestionChat, resolveUserAiTarget } from '../services/ai.js'
 import { executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
 
 const STALE_TASK_MS = 10 * 60 * 1000
@@ -437,6 +438,98 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
       202
     )
   })
+
+  routes.post(
+    '/quizzes/questions/:questionId/chat',
+    zValidator('json', QuestionFollowUpInputSchema),
+    async (c) => {
+      const { db, ai } = c.get('deps')
+      const user = c.get('user')
+      const questionId = c.req.param('questionId')
+      const body = c.req.valid('json')
+
+      const [question] = await db
+        .select()
+        .from(quizQuestions)
+        .where(and(eq(quizQuestions.id, questionId), eq(quizQuestions.userId, user.id)))
+        .limit(1)
+
+      if (!question) return c.json({ error: '题目不存在' }, 404)
+
+      const [session] = await db
+        .select()
+        .from(quizSessions)
+        .where(and(eq(quizSessions.id, question.sessionId), eq(quizSessions.userId, user.id)))
+        .limit(1)
+
+      if (!session) return c.json({ error: '测验不存在' }, 404)
+      if (session.status !== 'completed') {
+        return c.json({ error: '测验尚未批改完成，暂不可追问' }, 400)
+      }
+
+      const [project] = await db
+        .select()
+        .from(projects)
+        .where(and(eq(projects.id, question.projectId), eq(projects.userId, user.id)))
+        .limit(1)
+
+      const allChunks = await db
+        .select({
+          chunkIndex: documentChunks.chunkIndex,
+          heading: documentChunks.heading,
+          content: documentChunks.content,
+        })
+        .from(documentChunks)
+        .where(eq(documentChunks.projectId, question.projectId))
+        .orderBy(asc(documentChunks.chunkIndex))
+        .limit(60)
+
+      const conceptLower = question.conceptName.toLowerCase()
+      const matched = allChunks.filter(
+        (ch) =>
+          ch.heading.toLowerCase().includes(conceptLower) ||
+          ch.content.toLowerCase().includes(conceptLower)
+      )
+      const contextChunks = matched.length > 0 ? matched.slice(0, 4) : allChunks.slice(0, 3)
+
+      let target
+      try {
+        target = await resolveUserAiTarget(db, user.id, ai)
+      } catch (err) {
+        if (!aiRunner) {
+          return c.json({ error: err instanceof Error ? err.message : 'AI 未配置' }, 400)
+        }
+        target = {
+          kind: 'openai_compatible' as const,
+          model: 'mock',
+          baseUrl: 'http://mock',
+          apiKey: 'mock',
+        }
+      }
+
+      const { reply } = await aiFollowUpQuestionChat({
+        target,
+        cfAiBinding: ai.cfAiBinding,
+        runner: aiRunner,
+        projectTitle: project?.title ?? '学习项目',
+        question: {
+          conceptName: question.conceptName,
+          questionType: question.questionType,
+          prompt: question.prompt,
+          options: JSON.parse(question.optionsJson || '[]') as string[],
+          correctAnswer: question.correctAnswer,
+          userAnswer: question.userAnswer ?? '',
+          isCorrect: Boolean(question.isCorrect),
+          aiGradingNote: question.aiGradingNote ?? '',
+          explanation: question.explanation ?? '',
+        },
+        contextChunks,
+        history: body.messages,
+      })
+
+      return c.json({ reply })
+    }
+  )
 
   return routes
 }

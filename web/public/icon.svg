@@ -35,10 +35,4 @@
   <!-- Geometric Q Monogram -->
   <circle cx="236" cy="264" r="62" stroke="url(#qcard-q)" stroke-width="32" />
   <path d="M278 306 L318 346" stroke="url(#qcard-q)" stroke-width="32" stroke-linecap="round" />
-
-  <!-- AI Spark Diamond -->
-  <path
-    d="M388 82 L397 109 L424 118 L397 127 L388 154 L379 127 L352 118 L379 109 Z"
-    fill="#ffffff"
-  />
 </svg>

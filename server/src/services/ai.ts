@@ -278,12 +278,13 @@ export const defaultAiToolRunner: AiToolRunner = {
 
     if (target.kind === 'cloudflare_binding') {
       if (!cfAiBinding) throw new Error('Cloudflare AI binding 不可用')
-      const resp = await cfAiBinding.run(target.model, {
+      const payload: Record<string, unknown> = {
         messages,
-        tools: openAiTools,
         max_tokens: 4096,
         temperature: 0.3,
-      })
+      }
+      if (openAiTools.length > 0) payload.tools = openAiTools
+      const resp = await cfAiBinding.run(target.model, payload)
       return normalizeProviderResponse(resp)
     }
 
@@ -296,20 +297,24 @@ export const defaultAiToolRunner: AiToolRunner = {
 
     const apiKey = target.kind === 'cloudflare_rest' ? target.cfApiToken : target.apiKey
 
+    const reqBody: Record<string, unknown> = {
+      model: target.model,
+      messages,
+      max_tokens: 4096,
+      temperature: 0.3,
+    }
+    if (openAiTools.length > 0) {
+      reqBody.tools = openAiTools
+      reqBody.tool_choice = 'auto'
+    }
+
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        model: target.model,
-        messages,
-        tools: openAiTools,
-        tool_choice: 'auto',
-        max_tokens: 4096,
-        temperature: 0.3,
-      }),
+      body: JSON.stringify(reqBody),
     })
 
     if (!res.ok) {
@@ -1171,4 +1176,66 @@ ${options.preferWeak ? '优先制卡策略：优先针对低掌握度和存在�
   }
 
   return { cards }
+}
+
+/**
+ * Answers a student's follow-up question about a graded quiz item using project knowledge context.
+ */
+export async function aiFollowUpQuestionChat(options: {
+  target: ResolvedAiTarget
+  cfAiBinding?: SystemAiConfig['cfAiBinding']
+  runner?: AiToolRunner
+  projectTitle: string
+  question: {
+    conceptName: string
+    questionType: string
+    prompt: string
+    options: string[]
+    correctAnswer: string
+    userAnswer: string
+    isCorrect: boolean
+    aiGradingNote: string
+    explanation: string
+  }
+  contextChunks: KnowledgeChunkItem[]
+  history: Array<{ role: 'user' | 'assistant'; content: string }>
+}): Promise<{ reply: string }> {
+  const runner = options.runner ?? defaultAiToolRunner
+  const excerpt = options.contextChunks
+    .slice(0, 4)
+    .map((c) => `【${c.heading || `片段 ${c.chunkIndex + 1}`}】\n${c.content.slice(0, 1200)}`)
+    .join('\n\n')
+
+  const optionsText =
+    options.question.options.length > 0
+      ? `选项：\n${options.question.options.map((o, i) => `${i + 1}. ${o}`).join('\n')}`
+      : '题型：简答题（无选项）'
+
+  const systemPrompt = `你是 QCard 的 AI 错题辅导助教。请围绕以下题目，结合学习资料，耐心、清晰、直击痛点地解答学生的追问。
+
+项目：${options.projectTitle}
+知识点：${options.question.conceptName}
+题干：${options.question.prompt}
+${optionsText}
+参考答案：${options.question.correctAnswer}
+学生作答：${options.question.userAnswer || '未作答'}
+判定结果：${options.question.isCorrect ? '正确' : '错误 / 需加强'}
+AI 批注：${options.question.aiGradingNote || '无'}
+原题解析：${options.question.explanation || '无'}
+
+${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
+1. 用简体中文回答，使用清晰的 Markdown 排版（重点加粗、分点说明或公式示例）。
+2. 先直面学生提出的具体疑问，必要时指出他当时选项/作答的思维误区，再给出可迁移的判断规律。`
+
+  const messages: AgentChatMessage[] = [
+    { role: 'system', content: systemPrompt },
+    ...options.history.map((m) => ({ role: m.role, content: m.content })),
+  ]
+
+  const result = await runner.runTurn(options.target, messages, [], options.cfAiBinding)
+  const reply = result.assistantText.trim()
+  if (!reply) {
+    throw new Error('AI 未返回有效回复，请重试')
+  }
+  return { reply }
 }

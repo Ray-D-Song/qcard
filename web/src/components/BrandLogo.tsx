@@ -66,11 +66,6 @@ export function BrandLogoMark({ className, size = 'md' }: BrandLogoMarkProps) {
 
       <circle cx="236" cy="264" r="62" stroke={`url(#${qId})`} strokeWidth="34" />
       <path d="M278 306 L318 346" stroke={`url(#${qId})`} strokeWidth="34" strokeLinecap="round" />
-
-      <path
-        d="M388 82 L397 109 L424 118 L397 127 L388 154 L379 127 L352 118 L379 109 Z"
-        fill="#ffffff"
-      />
     </svg>
   )
 }
