@@ -63,7 +63,7 @@ export type QuestionType = z.infer<typeof QuestionTypeSchema>
 export const QuizModeSchema = z.enum(['diagnostic', 'practice', 'weak_focus'])
 export type QuizMode = z.infer<typeof QuizModeSchema>
 
-export const QuizStatusSchema = z.enum(['generating', 'in_progress', 'completed', 'failed'])
+export const QuizStatusSchema = z.enum(['generating', 'in_progress', 'grading', 'completed', 'failed'])
 export type QuizStatus = z.infer<typeof QuizStatusSchema>
 
 export const AgentStepStatusSchema = z.enum(['pending', 'running', 'done', 'error'])

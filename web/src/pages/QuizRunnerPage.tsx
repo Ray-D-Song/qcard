@@ -22,6 +22,61 @@ import { type MemoryProfileDetail, type QuizQuestionItem, api } from '@/lib/api'
 import { useRouter } from '@/lib/router'
 import { cn } from '@/lib/utils'
 
+function AgentTimeline({ logs }: { logs: AgentStepLog[] }) {
+  return (
+    <div className="space-y-3">
+      {logs.map((step) => (
+        <div
+          key={step.step}
+          className={cn(
+            'rounded-xl border p-3.5 transition-colors bg-card',
+            step.status === 'running' && 'border-sky-400 ring-1 ring-sky-200',
+            step.status === 'error' && 'border-red-300 bg-red-50/50'
+          )}
+        >
+          <div className="flex items-start gap-2.5">
+            <div className="mt-0.5 shrink-0">
+              {step.status === 'done' ? (
+                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+              ) : step.status === 'running' ? (
+                <Loader2 className="h-4 w-4 text-sky-600 animate-spin" />
+              ) : step.status === 'error' ? (
+                <XCircle className="h-4 w-4 text-red-600" />
+              ) : (
+                <Circle className="h-4 w-4 text-slate-300" />
+              )}
+            </div>
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-sm">{step.title}</span>
+                <span className="text-[11px] text-muted-foreground">
+                  {step.status === 'done'
+                    ? '完成'
+                    : step.status === 'running'
+                      ? '执行中'
+                      : step.status === 'error'
+                        ? '失败'
+                        : '等待中'}
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground leading-relaxed">{step.detail}</p>
+              {step.items && step.items.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {step.items.map((item, idx) => (
+                    <Badge key={idx} variant="secondary" className="text-[11px] font-normal">
+                      {item}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; sessionId: string }) {
   const { navigate } = useRouter()
   const [session, setSession] = React.useState<{
@@ -37,17 +92,20 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
   const [questions, setQuestions] = React.useState<QuizQuestionItem[]>([])
   const [answers, setAnswers] = React.useState<Record<string, string>>({})
   const [updatedProfile, setUpdatedProfile] = React.useState<MemoryProfileDetail | null>(null)
-  const [deltaSummary, setDeltaSummary] = React.useState('')
   const [loading, setLoading] = React.useState(true)
   const [submitting, setSubmitting] = React.useState(false)
   const [generatingCards, setGeneratingCards] = React.useState(false)
   const [elapsedSec, setElapsedSec] = React.useState(0)
+  const [phaseStartedAt, setPhaseStartedAt] = React.useState<number>(() => Date.now())
   const [error, setError] = React.useState('')
 
   const fetchQuiz = React.useCallback(async () => {
     const res = await api.getQuiz(sessionId)
     setSession(res.session)
     setQuestions(res.questions)
+    if (res.memoryProfile) {
+      setUpdatedProfile(res.memoryProfile)
+    }
     setAnswers((prev) => {
       if (Object.keys(prev).length > 0) return prev
       const init: Record<string, string> = {}
@@ -62,30 +120,36 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
   React.useEffect(() => {
     setLoading(true)
     fetchQuiz()
+      .then((res) => {
+        const logs = res.session.generationLogs ?? []
+        const firstTs = logs[0]?.updatedAt ? Date.parse(logs[0].updatedAt) : Date.parse(res.session.createdAt)
+        setPhaseStartedAt(Number.isFinite(firstTs) ? firstTs : Date.now())
+      })
       .catch((err) => setError(err instanceof Error ? err.message : '加载测验失败'))
       .finally(() => setLoading(false))
   }, [fetchQuiz])
 
-  // Poll every 1s while Agent background task is generating questions
+  const isBackgroundActive = session?.status === 'generating' || session?.status === 'grading'
+
+  // Poll every 1s while Agent background workflow is generating or grading
   React.useEffect(() => {
-    if (session?.status !== 'generating') return
+    if (!isBackgroundActive) return
     const pollTimer = window.setInterval(() => {
       void fetchQuiz().catch(() => {})
     }, 1000)
     return () => window.clearInterval(pollTimer)
-  }, [session?.status, fetchQuiz])
+  }, [isBackgroundActive, fetchQuiz])
 
-  // Live elapsed timer while generating
+  // Live elapsed timer while Agent is running
   React.useEffect(() => {
-    if (session?.status !== 'generating') return
+    if (!isBackgroundActive) return
     const updateElapsed = () => {
-      const start = new Date(session.createdAt).getTime()
-      setElapsedSec(Math.max(0, Math.round((Date.now() - start) / 1000)))
+      setElapsedSec(Math.max(0, Math.round((Date.now() - phaseStartedAt) / 1000)))
     }
     updateElapsed()
     const timer = window.setInterval(updateElapsed, 1000)
     return () => window.clearInterval(timer)
-  }, [session?.status, session?.createdAt])
+  }, [isBackgroundActive, phaseStartedAt])
 
   const answeredCount = questions.filter((q) => (answers[q.id] ?? '').trim().length > 0).length
 
@@ -98,22 +162,20 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
         userAnswer: answers[q.id] ?? '',
       }))
       const res = await api.submitQuiz(sessionId, payload)
+      setPhaseStartedAt(Date.now())
       setSession((prev) =>
         prev
           ? {
               ...prev,
-              status: 'completed',
-              score: res.score,
-              aiFeedback: res.deltaSummary,
+              status: res.session.status,
+              aiFeedback: '',
+              generationLogs: res.session.generationLogs,
             }
           : null
       )
-      setQuestions(res.questions)
-      setUpdatedProfile(res.memoryProfile)
-      setDeltaSummary(res.deltaSummary)
       window.scrollTo({ top: 0, behavior: 'smooth' })
     } catch (err) {
-      setError(err instanceof Error ? err.message : '批改失败')
+      setError(err instanceof Error ? err.message : '提交批改失败')
     } finally {
       setSubmitting(false)
     }
@@ -143,8 +205,9 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
   const doneSteps = logs.filter((l) => l.status === 'done').length
   const agentProgress = logs.length > 0 ? Math.round((doneSteps / logs.length) * 100) : 15
 
-  if (session.status === 'generating' || session.status === 'failed') {
+  if (session.status === 'generating' || session.status === 'grading' || session.status === 'failed') {
     const isFailed = session.status === 'failed'
+    const isGrading = session.status === 'grading'
     return (
       <div className="space-y-5 max-w-2xl mx-auto">
         <div className="flex items-center justify-between gap-3">
@@ -156,7 +219,11 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
             <ArrowLeft className="h-4 w-4" /> 返回项目
           </button>
           <Badge variant={isFailed ? 'destructive' : 'default'}>
-            {isFailed ? '出题任务失败' : `后台出题中 · ${elapsedSec}s`}
+            {isFailed
+              ? '出题任务失败'
+              : isGrading
+                ? `后台批改中 · ${elapsedSec}s`
+                : `后台出题中 · ${elapsedSec}s`}
           </Badge>
         </div>
 
@@ -173,12 +240,16 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
               </div>
               <div>
                 <CardTitle className="text-lg">
-                  {isFailed ? 'AI 出题 Agent 执行中断' : 'AI 出题 Agent 正在为你命题'}
+                  {isFailed
+                    ? 'AI 出题 Agent 执行中断'
+                    : isGrading
+                      ? 'AI 批改 Agent 正在评判并更新记忆档案'
+                      : 'AI 出题 Agent 正在为你命题'}
                 </CardTitle>
                 <CardDescription>
                   {isFailed
                     ? session.aiFeedback || '请检查 AI 模型配置后重新发起'
-                    : '任务已在服务端后台运行，刷新或离开页面后重新进入仍可恢复进度'}
+                    : '任务已在服务端持久工作流运行，刷新或离开页面后重新进入仍可恢复进度'}
                 </CardDescription>
               </div>
             </div>
@@ -197,56 +268,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
               </div>
             )}
 
-            <div className="space-y-3">
-              {logs.map((step) => (
-                <div
-                  key={step.step}
-                  className={cn(
-                    'rounded-xl border p-3.5 transition-colors bg-card',
-                    step.status === 'running' && 'border-sky-400 ring-1 ring-sky-200',
-                    step.status === 'error' && 'border-red-300 bg-red-50/50'
-                  )}
-                >
-                  <div className="flex items-start gap-2.5">
-                    <div className="mt-0.5 shrink-0">
-                      {step.status === 'done' ? (
-                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                      ) : step.status === 'running' ? (
-                        <Loader2 className="h-4 w-4 text-sky-600 animate-spin" />
-                      ) : step.status === 'error' ? (
-                        <XCircle className="h-4 w-4 text-red-600" />
-                      ) : (
-                        <Circle className="h-4 w-4 text-slate-300" />
-                      )}
-                    </div>
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-sm">{step.title}</span>
-                        <span className="text-[11px] text-muted-foreground">
-                          {step.status === 'done'
-                            ? '完成'
-                            : step.status === 'running'
-                              ? '执行中'
-                              : step.status === 'error'
-                                ? '失败'
-                                : '等待中'}
-                        </span>
-                      </div>
-                      <p className="text-xs text-muted-foreground leading-relaxed">{step.detail}</p>
-                      {step.items && step.items.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-1">
-                          {step.items.map((item, idx) => (
-                            <Badge key={idx} variant="secondary" className="text-[11px] font-normal">
-                              {item}
-                            </Badge>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <AgentTimeline logs={logs} />
 
             {isFailed && (
               <div className="flex gap-2">
@@ -284,17 +306,24 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
       </div>
 
       {!isCompleted && (
-        <Card>
-          <CardContent className="p-4 space-y-2">
+        <Card className="sticky top-14 md:top-3 z-20 bg-card/95 backdrop-blur-md shadow-xs border-sky-100">
+          <CardContent className="p-3.5 sm:p-4 space-y-2">
             <div className="flex justify-between text-xs text-muted-foreground">
-              <span>答题进度</span>
-              <span>
+              <span className="font-medium text-foreground">答题进度</span>
+              <span className="font-semibold text-sky-700">
                 {answeredCount} / {questions.length} 题
               </span>
             </div>
             <Progress value={(answeredCount / Math.max(1, questions.length)) * 100} />
           </CardContent>
         </Card>
+      )}
+
+      {!isCompleted && session.aiFeedback && (
+        <div className="rounded-xl bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 text-sm flex items-start gap-2">
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+          <span>{session.aiFeedback}</span>
+        </div>
       )}
 
       {isCompleted && (
@@ -309,9 +338,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
               </div>
               <div className="text-2xl font-bold text-sky-600">{Math.round(session.score ?? 0)} 分</div>
             </div>
-            <CardDescription className="text-slate-700 mt-2">
-              {deltaSummary || session.aiFeedback}
-            </CardDescription>
+            <CardDescription className="text-slate-700 mt-2">{session.aiFeedback}</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2">
             <Button disabled={generatingCards} onClick={() => void handleGenerateCards()}>
@@ -413,7 +440,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
 
       {!isCompleted && (
         <Button size="lg" className="w-full" disabled={submitting} onClick={() => void handleSubmit()}>
-          {submitting ? 'AI 正在批改并更新记忆档案...' : '提交答卷并生成/修正记忆档案'}
+          {submitting ? '正在保存答卷并启动批改 Agent...' : '提交答卷并生成/修正记忆档案'}
         </Button>
       )}
     </div>

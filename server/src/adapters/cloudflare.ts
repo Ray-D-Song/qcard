@@ -4,9 +4,10 @@ import initSqlJs, { type SqlJsStatic } from 'sql.js'
 import sqlWasmModule from 'sql.js/dist/sql-wasm.wasm'
 import { SCHEMA_STATEMENTS } from '../db/migrate.js'
 import * as schema from '../db/schema.js'
-import { executeQuizAgentJob } from '../workflows/quiz-workflow.js'
+import { executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
 import type {
   CloudflareAiBinding,
+  GradeJobParams,
   QCardDb,
   QuizJobParams,
   RuntimeContextDeps,
@@ -18,6 +19,7 @@ export interface WorkerBindings {
   BUCKET?: R2Bucket
   AI?: CloudflareAiBinding
   QUIZ_WORKFLOW?: Workflow<QuizJobParams>
+  QUIZ_GRADE_WORKFLOW?: Workflow<GradeJobParams>
   ASSETS?: { fetch(request: Request): Promise<Response> }
   JWT_SECRET?: string
   AI_BASE_URL?: string
@@ -163,6 +165,18 @@ export async function createCloudflareDeps(
         return
       }
       const p = executeQuizAgentJob({ db, ai: aiConfig }, params)
+      if (waitUntil) waitUntil(p)
+      else void p
+    },
+    dispatchGradeJob: async (params) => {
+      if (env.QUIZ_GRADE_WORKFLOW) {
+        await env.QUIZ_GRADE_WORKFLOW.create({
+          id: `${params.sessionId}-g-${Date.now()}`,
+          params,
+        })
+        return
+      }
+      const p = executeGradeAgentJob({ db, ai: aiConfig }, params)
       if (waitUntil) waitUntil(p)
       else void p
     },

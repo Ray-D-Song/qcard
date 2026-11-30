@@ -7,7 +7,7 @@ import { drizzle } from 'drizzle-orm/sqlite-proxy'
 import initSqlJs, { type SqlJsStatic } from 'sql.js'
 import * as schema from '../db/schema.js'
 import { ensureSqliteSchema } from '../db/migrate.js'
-import { executeQuizAgentJob } from '../workflows/quiz-workflow.js'
+import { executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
 import type { QCardDb, RuntimeContextDeps, StorageAdapter } from './types.js'
 
 const require = createRequire(import.meta.url)
@@ -149,6 +149,11 @@ export function createNodeDeps(options?: {
     dispatchQuizJob: async (params) => {
       executeQuizAgentJob({ db, ai: aiConfig }, params).catch((err) => {
         console.error('[QCard Node Quiz Job Error]', err)
+      })
+    },
+    dispatchGradeJob: async (params) => {
+      executeGradeAgentJob({ db, ai: aiConfig }, params).catch((err) => {
+        console.error('[QCard Node Grade Job Error]', err)
       })
     },
   }

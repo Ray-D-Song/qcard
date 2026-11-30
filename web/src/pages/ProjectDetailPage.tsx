@@ -53,7 +53,7 @@ export function ProjectDetailPage({
     Array<{
       id: string
       mode: string
-      status: 'generating' | 'in_progress' | 'completed' | 'failed'
+      status: 'generating' | 'in_progress' | 'grading' | 'completed' | 'failed'
       questionCount: number
       score: number | null
       aiFeedback: string
@@ -162,7 +162,7 @@ export function ProjectDetailPage({
   }
 
   if (!project) {
-    const activeGeneratingQuiz = quizzes.find((q) => q.status === 'generating')
+    const activeAgentQuiz = quizzes.find((q) => q.status === 'generating' || q.status === 'grading')
 
   return (
       <div className="py-12 text-center space-y-3">
@@ -174,7 +174,7 @@ export function ProjectDetailPage({
     )
   }
 
-  const activeGeneratingQuiz = quizzes.find((q) => q.status === 'generating')
+  const activeAgentQuiz = quizzes.find((q) => q.status === 'generating' || q.status === 'grading')
 
   return (
     <div className="space-y-5">
@@ -208,20 +208,24 @@ export function ProjectDetailPage({
         </div>
       </div>
 
-      {activeGeneratingQuiz && (
+      {activeAgentQuiz && (
         <Card
-          onClick={() => navigate(`/projects/${projectId}/quiz/${activeGeneratingQuiz.id}`)}
+          onClick={() => navigate(`/projects/${projectId}/quiz/${activeAgentQuiz.id}`)}
           className="border-sky-300 bg-sky-50/70 cursor-pointer hover:bg-sky-50 transition-colors"
         >
           <CardContent className="p-4 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 text-sm">
               <Sparkles className="h-4 w-4 text-sky-600 animate-pulse shrink-0" />
               <div>
-                <span className="font-semibold text-sky-900">AI 出题 Agent 正在后台运行中</span>
-                <span className="text-sky-700 ml-2 text-xs">点击查看实时出题过程 →</span>
+                <span className="font-semibold text-sky-900">
+                  {activeAgentQuiz.status === 'grading'
+                    ? 'AI 批改 Agent 正在后台评判并更新记忆档案'
+                    : 'AI 出题 Agent 正在后台运行中'}
+                </span>
+                <span className="text-sky-700 ml-2 text-xs">点击查看实时过程 →</span>
               </div>
             </div>
-            <Badge>出题中</Badge>
+            <Badge>{activeAgentQuiz.status === 'grading' ? '批改中' : '出题中'}</Badge>
           </CardContent>
         </Card>
       )}
@@ -341,7 +345,7 @@ export function ProjectDetailPage({
               <div className="grid gap-3 sm:grid-cols-2">
                 {profile.concepts.map((concept) => {
                   const st = statusLabels[concept.status] ?? statusLabels.unassessed!
-                  const activeGeneratingQuiz = quizzes.find((q) => q.status === 'generating')
+                  const activeAgentQuiz = quizzes.find((q) => q.status === 'generating' || q.status === 'grading')
 
   return (
                     <Card key={concept.conceptId}>
@@ -560,7 +564,7 @@ export function ProjectDetailPage({
                           ? 'success'
                           : q.status === 'failed'
                             ? 'destructive'
-                            : q.status === 'generating'
+                            : q.status === 'generating' || q.status === 'grading'
                               ? 'default'
                               : 'warning'
                       }
@@ -569,9 +573,11 @@ export function ProjectDetailPage({
                         ? `${Math.round(q.score ?? 0)} 分`
                         : q.status === 'generating'
                           ? 'Agent 出题中...'
-                          : q.status === 'failed'
-                            ? '出题失败'
-                            : '进行中'}
+                          : q.status === 'grading'
+                            ? 'Agent 批改中...'
+                            : q.status === 'failed'
+                              ? '出题失败'
+                              : '进行中'}
                     </Badge>
                   </div>
                 ))}

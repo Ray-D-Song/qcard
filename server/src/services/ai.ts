@@ -729,6 +729,8 @@ export async function aiEvaluateAndReviseProfile(options: {
   target: ResolvedAiTarget
   cfAiBinding?: SystemAiConfig['cfAiBinding']
   runner?: AiToolRunner
+  stepExecutor?: AgentStepExecutor
+  onLogUpdate?: (logs: AgentStepLog[]) => Promise<void>
   projectTitle: string
   currentProfile: MemoryProfileData | null
   questionsWithAnswers: Array<{
@@ -747,6 +749,54 @@ export async function aiEvaluateAndReviseProfile(options: {
   score: number
 }> {
   const runner = options.runner ?? defaultAiToolRunner
+  const stepExec: AgentStepExecutor = options.stepExecutor ?? {
+    do: async (_name, fn) => fn(),
+  }
+
+  const ts0 = new Date().toISOString()
+  let logs: AgentStepLog[] = [
+    {
+      step: 'grade_init',
+      title: '保存答卷并读取记忆档案',
+      status: 'done',
+      detail: options.currentProfile
+        ? `已保存 ${options.questionsWithAnswers.length} 题作答，载入现有记忆档案（综合掌握度 ${Math.round(options.currentProfile.overallMastery)}%）`
+        : `已保存 ${options.questionsWithAnswers.length} 题作答，准备构建初版记忆档案`,
+      updatedAt: ts0,
+    },
+    {
+      step: 'grade_questions',
+      title: 'AI 批改 Agent 逐题评判',
+      status: 'running',
+      detail: `正在调用模型 ${options.target.model} 核对答案与简答语义...`,
+      updatedAt: ts0,
+    },
+    {
+      step: 'grade_concepts',
+      title: '诊断薄弱知识点与常见误区',
+      status: 'pending',
+      detail: '等待逐题批改完成...',
+      updatedAt: ts0,
+    },
+    {
+      step: 'grade_commit',
+      title: '更新记忆档案并记录版本演进',
+      status: 'pending',
+      detail: '等待知识点评估完成...',
+      updatedAt: ts0,
+    },
+  ]
+
+  const patchLog = async (stepName: string, patch: Partial<AgentStepLog>) => {
+    const now = new Date().toISOString()
+    logs = logs.map((s) => (s.step === stepName ? { ...s, ...patch, updatedAt: now } : s))
+    if (options.onLogUpdate) {
+      await options.onLogUpdate(logs)
+    }
+  }
+
+  await options.onLogUpdate?.(logs)
+
   const tools: AgentToolDefinition[] = [
     {
       name: 'grade_question',
@@ -815,7 +865,9 @@ ${JSON.stringify(options.questionsWithAnswers, null, 2)}`,
   let committed = false
 
   for (let turn = 0; turn < 10 && !committed; turn++) {
-    const turnResult = await runner.runTurn(options.target, messages, tools, options.cfAiBinding)
+    const turnResult = await stepExec.do(`grade-agent-turn-${turn}`, async () =>
+      runner.runTurn(options.target, messages, tools, options.cfAiBinding)
+    )
     if (turnResult.toolCalls.length === 0) break
 
     const toolOutputs: Array<{ id: string; name: string; output: string }> = []
@@ -854,6 +906,24 @@ ${JSON.stringify(options.questionsWithAnswers, null, 2)}`,
       }
     }
     appendAssistantAndToolMessages(messages, turnResult, toolOutputs)
+
+    if (aiGradeMap.size > 0) {
+      await patchLog('grade_questions', {
+        status: aiGradeMap.size >= options.questionsWithAnswers.length || conceptUpdates.length > 0 ? 'done' : 'running',
+        detail: `已批改 ${aiGradeMap.size} / ${options.questionsWithAnswers.length} 题`,
+        items: options.questionsWithAnswers
+          .filter((q) => aiGradeMap.has(q.id))
+          .map((q) => `${q.conceptName}：${aiGradeMap.get(q.id)!.isCorrect ? '✓' : '✗'}`),
+      })
+    }
+
+    if (conceptUpdates.length > 0) {
+      await patchLog('grade_concepts', {
+        status: committed ? 'done' : 'running',
+        detail: `已评估 ${conceptUpdates.length} 个知识点掌握度`,
+        items: conceptUpdates.map((c) => `${c.name} → ${Math.round(c.suggestedMastery)}%`),
+      })
+    }
   }
 
   const grades = options.questionsWithAnswers.map((q) => {
@@ -948,6 +1018,20 @@ ${JSON.stringify(options.questionsWithAnswers, null, 2)}`,
       : score
 
   const fallbackSummary = `本次测验得分 ${score}%，当前综合掌握度 ${overallMastery}%。`
+
+  await patchLog('grade_questions', {
+    status: 'done',
+    detail: `已完成全部 ${grades.length} 题批改（得分 ${score}%）`,
+  })
+  await patchLog('grade_concepts', {
+    status: 'done',
+    detail: `已更新 ${concepts.length} 个知识点掌握度（综合 ${overallMastery}%）`,
+    items: concepts.slice(0, 8).map((c) => `${c.name} ${Math.round(c.mastery)}%`),
+  })
+  await patchLog('grade_commit', {
+    status: 'done',
+    detail: deltaSummary || overallSummary || fallbackSummary,
+  })
 
   return {
     grades,

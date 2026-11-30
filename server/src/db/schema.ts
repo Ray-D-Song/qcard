@@ -125,7 +125,7 @@ export const quizSessions = sqliteTable('quiz_sessions', {
     .references(() => users.id, { onDelete: 'cascade' }),
   mode: text('mode').$type<'diagnostic' | 'practice' | 'weak_focus'>().notNull(),
   status: text('status')
-    .$type<'generating' | 'in_progress' | 'completed' | 'failed'>()
+    .$type<'generating' | 'in_progress' | 'grading' | 'completed' | 'failed'>()
     .notNull()
     .default('in_progress'),
   questionCount: integer('question_count').notNull(),

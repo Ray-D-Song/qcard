@@ -36,6 +36,12 @@ export interface QuizJobParams {
   focusTopic?: string
 }
 
+export interface GradeJobParams {
+  sessionId: string
+  projectId: string
+  userId: string
+}
+
 export interface RuntimeContextDeps {
   runtime: 'node' | 'cloudflare'
   db: QCardDb
@@ -46,6 +52,7 @@ export interface RuntimeContextDeps {
   isSecureCookie: boolean
   waitUntil?: (promise: Promise<unknown>) => void
   dispatchQuizJob?: (params: QuizJobParams) => Promise<void>
+  dispatchGradeJob?: (params: GradeJobParams) => Promise<void>
 }
 
 export type AppVariables = {

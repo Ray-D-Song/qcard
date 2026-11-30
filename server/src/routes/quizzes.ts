@@ -2,7 +2,6 @@ import { zValidator } from '@hono/zod-validator'
 import {
   type AgentStepLog,
   CreateQuizInputSchema,
-  type MemoryProfileData,
   type QuizMode,
   SubmitQuizInputSchema,
 } from '@qcard/shared'
@@ -11,7 +10,6 @@ import { Hono } from 'hono'
 import type { AppVariables, QCardDb } from '../adapters/types.js'
 import {
   documentChunks,
-  memoryProfileRevisions,
   memoryProfiles,
   projects,
   quizQuestions,
@@ -19,22 +17,17 @@ import {
 } from '../db/schema.js'
 import { newId, nowIso } from '../lib/crypto.js'
 import { requireAuth } from '../middleware/auth.js'
-import {
-  type AiToolRunner,
-  aiEvaluateAndReviseProfile,
-  resolveUserAiTarget,
-} from '../services/ai.js'
-import { executeQuizAgentJob } from '../workflows/quiz-workflow.js'
+import { type AiToolRunner, resolveUserAiTarget } from '../services/ai.js'
+import { executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
 
-// Workflows steps can run for minutes; only mark truly abandoned jobs after 10 minutes of inactivity
-const STALE_GENERATING_MS = 10 * 60 * 1000
+const STALE_TASK_MS = 10 * 60 * 1000
 
 async function reconcileStaleSession(
   db: QCardDb,
   session: typeof quizSessions.$inferSelect
 ): Promise<{ session: typeof quizSessions.$inferSelect; logs: AgentStepLog[] }> {
   let logs = JSON.parse(session.generationLogJson || '[]') as AgentStepLog[]
-  if (session.status !== 'generating') {
+  if (session.status !== 'generating' && session.status !== 'grading') {
     return { session, logs }
   }
 
@@ -43,8 +36,35 @@ async function reconcileStaleSession(
     return Number.isFinite(ms) && ms > max ? ms : max
   }, Date.parse(session.createdAt))
 
-  if (Date.now() - latestUpdateMs <= STALE_GENERATING_MS) {
+  if (Date.now() - latestUpdateMs <= STALE_TASK_MS) {
     return { session, logs }
+  }
+
+  if (session.status === 'grading') {
+    const timeoutMsg = '后台批改任务超时，已保留你的全部作答，请重新点击提交批改。'
+    logs = logs.map((step) =>
+      step.status === 'running'
+        ? { ...step, status: 'error' as const, detail: timeoutMsg, updatedAt: nowIso() }
+        : step
+    )
+    const updatedJson = JSON.stringify(logs)
+    await db
+      .update(quizSessions)
+      .set({
+        status: 'in_progress',
+        aiFeedback: timeoutMsg,
+        generationLogJson: updatedJson,
+      })
+      .where(eq(quizSessions.id, session.id))
+    return {
+      session: {
+        ...session,
+        status: 'in_progress',
+        aiFeedback: timeoutMsg,
+        generationLogJson: updatedJson,
+      },
+      logs,
+    }
   }
 
   const timeoutMsg = '后台出题任务超过 10 分钟未有进展，已自动标记为失败，请重试。'
@@ -242,12 +262,29 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
             .orderBy(asc(quizQuestions.orderIndex))
 
     const isDone = session.status === 'completed'
+    const [profileRow] = isDone
+      ? await db
+          .select()
+          .from(memoryProfiles)
+          .where(and(eq(memoryProfiles.projectId, session.projectId), eq(memoryProfiles.userId, user.id)))
+          .limit(1)
+      : []
 
     return c.json({
       session: {
         ...session,
         generationLogs: logs,
       },
+      memoryProfile: profileRow
+        ? {
+            id: profileRow.id,
+            version: profileRow.version,
+            overallMastery: profileRow.overallMastery,
+            summary: profileRow.summary,
+            concepts: JSON.parse(profileRow.conceptsJson),
+            updatedAt: profileRow.updatedAt,
+          }
+        : null,
       questions: questions.map((q) => ({
         id: q.id,
         orderIndex: q.orderIndex,
@@ -286,7 +323,8 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
   })
 
   routes.post('/quizzes/:sessionId/submit', zValidator('json', SubmitQuizInputSchema), async (c) => {
-    const { db, ai } = c.get('deps')
+    const deps = c.get('deps')
+    const { db, ai } = deps
     const user = c.get('user')
     const sessionId = c.req.param('sessionId')
     const body = c.req.valid('json')
@@ -301,6 +339,9 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
     if (session.status === 'generating') {
       return c.json({ error: '题目仍在生成中，请稍候' }, 400)
     }
+    if (session.status === 'grading') {
+      return c.json({ error: '正在批改并更新记忆档案，请稍候' }, 400)
+    }
     if (session.status === 'failed') {
       return c.json({ error: '该场测验出题失败，请重新发起出题' }, 400)
     }
@@ -308,157 +349,93 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
       return c.json({ error: '该测验已完成提交' }, 400)
     }
 
-    const [project] = await db
-      .select()
-      .from(projects)
-      .where(and(eq(projects.id, session.projectId), eq(projects.userId, user.id)))
-      .limit(1)
-
-    if (!project) return c.json({ error: '项目不存在' }, 404)
-
-    const questions = await db
-      .select()
-      .from(quizQuestions)
-      .where(and(eq(quizQuestions.sessionId, sessionId), eq(quizQuestions.userId, user.id)))
-      .orderBy(asc(quizQuestions.orderIndex))
-
-    const answerMap = new Map(body.answers.map((a) => [a.questionId, a.userAnswer]))
-
-    const [profileRow] = await db
-      .select()
-      .from(memoryProfiles)
-      .where(and(eq(memoryProfiles.projectId, project.id), eq(memoryProfiles.userId, user.id)))
-      .limit(1)
-
-    const currentProfile: MemoryProfileData | null = profileRow
-      ? {
-          overallMastery: profileRow.overallMastery,
-          summary: profileRow.summary,
-          concepts: JSON.parse(profileRow.conceptsJson),
-        }
-      : null
-
-    let target
     try {
-      target = await resolveUserAiTarget(db, user.id, ai)
+      await resolveUserAiTarget(db, user.id, ai)
     } catch (err) {
       if (!aiRunner) {
         return c.json({ error: err instanceof Error ? err.message : 'AI 未配置' }, 400)
       }
-      target = { kind: 'openai_compatible' as const, model: 'mock', baseUrl: 'http://mock', apiKey: 'mock' }
     }
 
-    const evaluation = await aiEvaluateAndReviseProfile({
-      target,
-      cfAiBinding: ai.cfAiBinding,
-      runner: aiRunner,
-      projectTitle: project.title,
-      currentProfile,
-      questionsWithAnswers: questions.map((q) => ({
-        id: q.id,
-        conceptName: q.conceptName,
-        questionType: q.questionType,
-        prompt: q.prompt,
-        correctAnswer: q.correctAnswer,
-        userAnswer: answerMap.get(q.id) ?? '',
-        explanation: q.explanation,
-      })),
-    })
+    const questions = await db
+      .select({ id: quizQuestions.id })
+      .from(quizQuestions)
+      .where(and(eq(quizQuestions.sessionId, sessionId), eq(quizQuestions.userId, user.id)))
 
-    const gradeMap = new Map(evaluation.grades.map((g) => [g.questionId, g]))
-    const now = nowIso()
-
+    // Persist user answers immediately so page refreshes never lose submitted answers
+    const answerMap = new Map(body.answers.map((a) => [a.questionId, a.userAnswer]))
     for (const q of questions) {
-      const userAnswer = answerMap.get(q.id) ?? ''
-      const grade = gradeMap.get(q.id)
       await db
         .update(quizQuestions)
-        .set({
-          userAnswer,
-          isCorrect: grade?.isCorrect ?? false,
-          aiGradingNote: grade?.gradingNote ?? '',
-        })
+        .set({ userAnswer: answerMap.get(q.id) ?? '' })
         .where(eq(quizQuestions.id, q.id))
     }
+
+    const now = nowIso()
+    const initialLogs: AgentStepLog[] = [
+      {
+        step: 'grade_init',
+        title: '保存答卷并读取记忆档案',
+        status: 'done',
+        detail: `已保存 ${questions.length} 题作答，准备启动批改 Agent...`,
+        updatedAt: now,
+      },
+      {
+        step: 'grade_questions',
+        title: 'AI 批改 Agent 逐题评判',
+        status: 'running',
+        detail: '正在调度持久批改工作流...',
+        updatedAt: now,
+      },
+      {
+        step: 'grade_concepts',
+        title: '诊断薄弱知识点与常见误区',
+        status: 'pending',
+        detail: '等待逐题批改完成...',
+        updatedAt: now,
+      },
+      {
+        step: 'grade_commit',
+        title: '更新记忆档案并记录版本演进',
+        status: 'pending',
+        detail: '等待知识点评估完成...',
+        updatedAt: now,
+      },
+    ]
 
     await db
       .update(quizSessions)
       .set({
-        status: 'completed',
-        score: evaluation.score,
-        aiFeedback: evaluation.deltaSummary,
-        completedAt: now,
+        status: 'grading',
+        aiFeedback: '',
+        generationLogJson: JSON.stringify(initialLogs),
       })
       .where(eq(quizSessions.id, sessionId))
 
-    let profileId: string
-    let nextVersion: number
-
-    if (!profileRow) {
-      profileId = newId()
-      nextVersion = 1
-      await db.insert(memoryProfiles).values({
-        id: profileId,
-        projectId: project.id,
-        userId: user.id,
-        version: nextVersion,
-        overallMastery: evaluation.newProfile.overallMastery,
-        summary: evaluation.newProfile.summary,
-        conceptsJson: JSON.stringify(evaluation.newProfile.concepts),
-        createdAt: now,
-        updatedAt: now,
-      })
-    } else {
-      profileId = profileRow.id
-      nextVersion = profileRow.version + 1
-      await db
-        .update(memoryProfiles)
-        .set({
-          version: nextVersion,
-          overallMastery: evaluation.newProfile.overallMastery,
-          summary: evaluation.newProfile.summary,
-          conceptsJson: JSON.stringify(evaluation.newProfile.concepts),
-          updatedAt: now,
-        })
-        .where(eq(memoryProfiles.id, profileId))
+    const gradeParams = {
+      sessionId,
+      projectId: session.projectId,
+      userId: user.id,
     }
 
-    await db.insert(memoryProfileRevisions).values({
-      id: newId(),
-      profileId,
-      projectId: project.id,
-      userId: user.id,
-      version: nextVersion,
-      quizSessionId: sessionId,
-      deltaSummary: evaluation.deltaSummary,
-      snapshotJson: JSON.stringify(evaluation.newProfile),
-      createdAt: now,
-    })
+    if (deps.dispatchGradeJob && !aiRunner) {
+      await deps.dispatchGradeJob(gradeParams)
+    } else {
+      const p = executeGradeAgentJob({ db, ai }, gradeParams, undefined, aiRunner)
+      if (deps.waitUntil) deps.waitUntil(p)
+      else void p
+    }
 
-    return c.json({
-      score: evaluation.score,
-      deltaSummary: evaluation.deltaSummary,
-      memoryProfile: {
-        id: profileId,
-        version: nextVersion,
-        ...evaluation.newProfile,
+    return c.json(
+      {
+        session: {
+          ...session,
+          status: 'grading' as const,
+          generationLogs: initialLogs,
+        },
       },
-      questions: questions.map((q) => {
-        const grade = gradeMap.get(q.id)
-        return {
-          id: q.id,
-          conceptName: q.conceptName,
-          questionType: q.questionType,
-          prompt: q.prompt,
-          options: JSON.parse(q.optionsJson),
-          userAnswer: answerMap.get(q.id) ?? '',
-          correctAnswer: q.correctAnswer,
-          explanation: q.explanation,
-          isCorrect: grade?.isCorrect ?? false,
-          aiGradingNote: grade?.gradingNote ?? '',
-        }
-      }),
-    })
+      202
+    )
   })
 
   return routes

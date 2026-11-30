@@ -184,12 +184,13 @@ function extractCookie(res: Response): string {
   return raw.split(';')[0] ?? ''
 }
 
-async function waitForQuizReady(
+async function waitForQuizStatus(
   app: ReturnType<typeof createApp>,
   sessionId: string,
-  cookie: string
+  cookie: string,
+  pendingStatus: 'generating' | 'grading'
 ) {
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 60; i++) {
     const res = await app.request(`/api/quizzes/${sessionId}`, {
       headers: { Cookie: cookie },
     })
@@ -198,16 +199,26 @@ async function waitForQuizReady(
         id: string
         mode: string
         status: string
+        score: number | null
         generationLogs: Array<{ step: string; status: string }>
       }
       questions: Array<{ id: string }>
+      memoryProfile: { version: number } | null
     }
-    if (data.session.status !== 'generating') {
+    if (data.session.status !== pendingStatus) {
       return data
     }
     await new Promise((r) => setTimeout(r, 15))
   }
-  throw new Error('Timed out waiting for quiz generation')
+  throw new Error(`Timed out waiting for quiz ${pendingStatus}`)
+}
+
+async function waitForQuizReady(
+  app: ReturnType<typeof createApp>,
+  sessionId: string,
+  cookie: string
+) {
+  return waitForQuizStatus(app, sessionId, cookie, 'generating')
 }
 
 describe('QCard POC End-to-End', () => {
@@ -346,13 +357,16 @@ describe('QCard POC End-to-End', () => {
         ],
       }),
     })
-    expect(sub1Res.status).toBe(200)
-    const sub1Data = (await sub1Res.json()) as {
-      score: number
-      memoryProfile: { version: number }
-    }
-    expect(sub1Data.score).toBe(50)
-    expect(sub1Data.memoryProfile.version).toBe(1)
+    expect(sub1Res.status).toBe(202)
+    const sub1Queued = (await sub1Res.json()) as { session: { status: string } }
+    expect(sub1Queued.session.status).toBe('grading')
+    const sub1Data = await waitForQuizStatus(app, q1Data.session.id, cookie, 'grading')
+    expect(sub1Data.session.status).toBe('completed')
+    expect(sub1Data.session.score).toBe(50)
+    expect(sub1Data.memoryProfile?.version).toBe(1)
+    expect(sub1Data.session.generationLogs.some((l) => l.step === 'grade_commit' && l.status === 'done')).toBe(
+      true
+    )
 
     const genCardsRes = await app.request(`/api/projects/${project.id}/cards/generate`, {
       method: 'POST',
@@ -407,12 +421,11 @@ describe('QCard POC End-to-End', () => {
         ],
       }),
     })
-    const sub2Data = (await sub2Res.json()) as {
-      score: number
-      memoryProfile: { version: number }
-    }
-    expect(sub2Data.score).toBe(100)
-    expect(sub2Data.memoryProfile.version).toBe(2)
+    expect(sub2Res.status).toBe(202)
+    const sub2Data = await waitForQuizStatus(app, q2Data.session.id, cookie, 'grading')
+    expect(sub2Data.session.status).toBe('completed')
+    expect(sub2Data.session.score).toBe(100)
+    expect(sub2Data.memoryProfile?.version).toBe(2)
   })
 
   it('imports .zip bundle with markdown + images, serves assets securely, and embeds media into .apkg', async () => {
@@ -581,11 +594,14 @@ describe('QCard POC End-to-End', () => {
     const qCreated = (await qRes.json()) as { session: { id: string } }
     const qData = await waitForQuizReady(app, qCreated.session.id, cookie1)
 
-    await app.request(`/api/quizzes/${qCreated.session.id}/submit`, {
+    const qSubRes = await app.request(`/api/quizzes/${qCreated.session.id}/submit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
       body: JSON.stringify({ answers: [{ questionId: qData.questions[0]!.id, userAnswer: '正确' }] }),
     })
+    expect(qSubRes.status).toBe(202)
+    const qSubData = await waitForQuizStatus(app, qCreated.session.id, cookie1, 'grading')
+    expect(qSubData.session.status).toBe('completed')
 
     const cardGenRes = await app.request(`/api/projects/${project.id}/cards/generate`, {
       method: 'POST',

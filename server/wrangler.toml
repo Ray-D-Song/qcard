@@ -24,5 +24,10 @@ name = "qcard-quiz-workflow"
 binding = "QUIZ_WORKFLOW"
 class_name = "QuizWorkflow"
 
+[[workflows]]
+name = "qcard-grade-workflow"
+binding = "QUIZ_GRADE_WORKFLOW"
+class_name = "QuizGradeWorkflow"
+
 [vars]
 AI_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"

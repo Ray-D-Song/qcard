@@ -1,9 +1,10 @@
 import type { AgentStepLog, MemoryProfileData, QuizMode } from '@qcard/shared'
 import { and, asc, eq } from 'drizzle-orm'
-import type { QuizJobParams, RuntimeContextDeps } from '../adapters/types.js'
+import type { GradeJobParams, QuizJobParams, RuntimeContextDeps } from '../adapters/types.js'
 import {
   documentChunks,
   documents,
+  memoryProfileRevisions,
   memoryProfiles,
   projects,
   quizQuestions,
@@ -13,6 +14,7 @@ import { newId, nowIso } from '../lib/crypto.js'
 import {
   type AgentStepExecutor,
   type AiToolRunner,
+  aiEvaluateAndReviseProfile,
   resolveUserAiTarget,
   runQuizAgent,
 } from '../services/ai.js'
@@ -148,6 +150,164 @@ export async function executeQuizAgentJob(
         status: 'failed',
         aiFeedback: message,
         generationLogJson: JSON.stringify(failedLogs),
+      })
+      .where(eq(quizSessions.id, params.sessionId))
+  }
+}
+
+export async function executeGradeAgentJob(
+  deps: Pick<RuntimeContextDeps, 'db' | 'ai'>,
+  params: GradeJobParams,
+  stepExecutor?: AgentStepExecutor,
+  aiToolRunner?: AiToolRunner
+): Promise<void> {
+  const { db, ai } = deps
+  let latestLogs: AgentStepLog[] = []
+
+  try {
+    const [project] = await db
+      .select()
+      .from(projects)
+      .where(and(eq(projects.id, params.projectId), eq(projects.userId, params.userId)))
+      .limit(1)
+
+    if (!project) throw new Error('项目不存在')
+
+    const questions = await db
+      .select()
+      .from(quizQuestions)
+      .where(and(eq(quizQuestions.sessionId, params.sessionId), eq(quizQuestions.userId, params.userId)))
+      .orderBy(asc(quizQuestions.orderIndex))
+
+    const [profileRow] = await db
+      .select()
+      .from(memoryProfiles)
+      .where(and(eq(memoryProfiles.projectId, project.id), eq(memoryProfiles.userId, params.userId)))
+      .limit(1)
+
+    const currentProfile: MemoryProfileData | null = profileRow
+      ? {
+          overallMastery: profileRow.overallMastery,
+          summary: profileRow.summary,
+          concepts: JSON.parse(profileRow.conceptsJson),
+        }
+      : null
+
+    let target
+    try {
+      target = await resolveUserAiTarget(db, params.userId, ai)
+    } catch (err) {
+      if (!aiToolRunner) throw err
+      target = { kind: 'openai_compatible' as const, model: 'mock', baseUrl: 'http://mock', apiKey: 'mock' }
+    }
+
+    const evaluation = await aiEvaluateAndReviseProfile({
+      target,
+      cfAiBinding: ai.cfAiBinding,
+      runner: aiToolRunner,
+      stepExecutor,
+      projectTitle: project.title,
+      currentProfile,
+      questionsWithAnswers: questions.map((q) => ({
+        id: q.id,
+        conceptName: q.conceptName,
+        questionType: q.questionType,
+        prompt: q.prompt,
+        correctAnswer: q.correctAnswer,
+        userAnswer: q.userAnswer ?? '',
+        explanation: q.explanation,
+      })),
+      onLogUpdate: async (logs) => {
+        latestLogs = logs
+        await db
+          .update(quizSessions)
+          .set({ generationLogJson: JSON.stringify(logs) })
+          .where(eq(quizSessions.id, params.sessionId))
+      },
+    })
+
+    const gradeMap = new Map(evaluation.grades.map((g) => [g.questionId, g]))
+    const now = nowIso()
+
+    for (const q of questions) {
+      const grade = gradeMap.get(q.id)
+      await db
+        .update(quizQuestions)
+        .set({
+          isCorrect: grade?.isCorrect ?? false,
+          aiGradingNote: grade?.gradingNote ?? '',
+        })
+        .where(eq(quizQuestions.id, q.id))
+    }
+
+    let profileId: string
+    let nextVersion: number
+
+    if (!profileRow) {
+      profileId = newId()
+      nextVersion = 1
+      await db.insert(memoryProfiles).values({
+        id: profileId,
+        projectId: project.id,
+        userId: params.userId,
+        version: nextVersion,
+        overallMastery: evaluation.newProfile.overallMastery,
+        summary: evaluation.newProfile.summary,
+        conceptsJson: JSON.stringify(evaluation.newProfile.concepts),
+        createdAt: now,
+        updatedAt: now,
+      })
+    } else {
+      profileId = profileRow.id
+      nextVersion = profileRow.version + 1
+      await db
+        .update(memoryProfiles)
+        .set({
+          version: nextVersion,
+          overallMastery: evaluation.newProfile.overallMastery,
+          summary: evaluation.newProfile.summary,
+          conceptsJson: JSON.stringify(evaluation.newProfile.concepts),
+          updatedAt: now,
+        })
+        .where(eq(memoryProfiles.id, profileId))
+    }
+
+    await db.insert(memoryProfileRevisions).values({
+      id: newId(),
+      profileId,
+      projectId: project.id,
+      userId: params.userId,
+      version: nextVersion,
+      quizSessionId: params.sessionId,
+      deltaSummary: evaluation.deltaSummary,
+      snapshotJson: JSON.stringify(evaluation.newProfile),
+      createdAt: now,
+    })
+
+    await db
+      .update(quizSessions)
+      .set({
+        status: 'completed',
+        score: evaluation.score,
+        aiFeedback: evaluation.deltaSummary,
+        generationLogJson: JSON.stringify(latestLogs),
+        completedAt: now,
+      })
+      .where(eq(quizSessions.id, params.sessionId))
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '批改任务执行失败'
+    const revertedLogs = latestLogs.map((step) =>
+      step.status === 'running'
+        ? { ...step, status: 'error' as const, detail: message, updatedAt: nowIso() }
+        : step
+    )
+    // Revert to in_progress keeping user's saved answers so they can retry without losing progress
+    await db
+      .update(quizSessions)
+      .set({
+        status: 'in_progress',
+        aiFeedback: `批改异常（答卷已保留，可重新提交）：${message}`,
+        generationLogJson: JSON.stringify(revertedLogs),
       })
       .where(eq(quizSessions.id, params.sessionId))
   }

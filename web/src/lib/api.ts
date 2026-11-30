@@ -264,15 +264,17 @@ export const api = {
         generationLogs: AgentStepLog[]
         createdAt: string
       }
+      memoryProfile: MemoryProfileDetail | null
       questions: QuizQuestionItem[]
     }>(`/quizzes/${sessionId}`),
   deleteQuiz: (sessionId: string) => request<{ ok: boolean }>(`/quizzes/${sessionId}`, { method: 'DELETE' }),
   submitQuiz: (sessionId: string, answers: Array<{ questionId: string; userAnswer: string }>) =>
     request<{
-      score: number
-      deltaSummary: string
-      memoryProfile: MemoryProfileDetail
-      questions: QuizQuestionItem[]
+      session: {
+        id: string
+        status: QuizStatus
+        generationLogs: AgentStepLog[]
+      }
     }>(`/quizzes/${sessionId}/submit`, { method: 'POST', body: JSON.stringify({ answers }) }),
 
   listProjectCards: (projectId: string) => request<{ cards: FlashcardItem[] }>(`/projects/${projectId}/cards`),
