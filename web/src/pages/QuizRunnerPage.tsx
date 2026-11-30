@@ -368,7 +368,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
           >
             <CardHeader className="pb-3">
               <div className="flex items-center justify-between gap-2">
-                <Badge variant="outline">
+                <Badge variant="outline" className="min-w-0 max-w-full truncate">
                   第 {idx + 1} 题 · {q.conceptName}
                 </Badge>
                 {isCompleted &&

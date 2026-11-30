@@ -351,10 +351,10 @@ export function ProjectDetailPage({
                     <Card key={concept.conceptId}>
                       <CardContent className="p-4 space-y-2.5">
                         <div className="flex items-start justify-between gap-2">
-                          <div>
+                          <div className="min-w-0 flex-1">
                             <div className="font-semibold text-sm">{concept.name}</div>
                             {concept.description && (
-                              <div className="text-xs text-muted-foreground mt-0.5">{concept.description}</div>
+                              <div className="text-xs text-muted-foreground mt-0.5 break-words">{concept.description}</div>
                             )}
                           </div>
                           <Badge variant={st.variant}>{st.label}</Badge>
