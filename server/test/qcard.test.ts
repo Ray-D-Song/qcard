@@ -126,7 +126,16 @@ function createMockToolRunner(): AiToolRunner {
         }
       }
 
-      // 3. Question Follow-Up Tutor Chat
+      // 3. Auxiliary Model Question Follow-Up Suggestions
+      if (sys.includes('问题建议器')) {
+        return {
+          assistantText: '为什么只有 Leader 能处理写请求？\n如果 Follower 收到写请求会怎样？\nRaft 怎么选出新 Leader？',
+          reasoningSnippet: '',
+          toolCalls: [],
+        }
+      }
+
+      // 4. Question Follow-Up Tutor Chat
       if (sys.includes('AI 错题辅导助教')) {
         const qText = typeof last?.content === 'string' ? last.content : ''
         return {
@@ -378,6 +387,14 @@ describe('QCard POC End-to-End', () => {
       true
     )
 
+    const sugRes = await app.request(`/api/quizzes/questions/${q1Data.questions[1]!.id}/suggestions`, {
+      headers: { Cookie: cookie },
+    })
+    expect(sugRes.status).toBe(200)
+    const sugData = (await sugRes.json()) as { suggestions: string[]; model: string }
+    expect(sugData.suggestions).toHaveLength(3)
+    expect(sugData.suggestions[0]).toContain('Leader')
+
     const chatRes = await app.request(`/api/quizzes/questions/${q1Data.questions[1]!.id}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
@@ -388,6 +405,20 @@ describe('QCard POC End-to-End', () => {
     expect(chatRes.status).toBe(200)
     const chatData = (await chatRes.json()) as { reply: string }
     expect(chatData.reply).toContain('Raft')
+
+    const saveMyAi = await app.request('/api/auth/me/ai-config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        mode: 'cloudflare_ai',
+        model: '@cf/qwen/qwen3.8-27b',
+        auxModel: '@cf/meta/llama-3.1-8b-instruct-fast',
+      }),
+    })
+    expect(saveMyAi.status).toBe(200)
+    const saveMyAiData = (await saveMyAi.json()) as { aiConfig: { model: string; auxModel: string } }
+    expect(saveMyAiData.aiConfig.model).toBe('@cf/qwen/qwen3.8-27b')
+    expect(saveMyAiData.aiConfig.auxModel).toBe('@cf/meta/llama-3.1-8b-instruct-fast')
 
     const genCardsRes = await app.request(`/api/projects/${project.id}/cards/generate`, {
       method: 'POST',

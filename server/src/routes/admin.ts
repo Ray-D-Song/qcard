@@ -1,5 +1,5 @@
 import { zValidator } from '@hono/zod-validator'
-import { AiProviderModeSchema } from '@qcard/shared'
+import { AiProviderModeSchema, DEFAULT_CF_AI_MODEL, DEFAULT_CF_AUX_MODEL } from '@qcard/shared'
 import { desc, eq, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
@@ -14,6 +14,7 @@ const UpdateAdminSettingsSchema = z.object({
   systemAiBaseUrl: z.string().optional(),
   systemAiApiKey: z.string().optional(),
   systemAiModel: z.string().optional(),
+  systemAiAuxModel: z.string().optional(),
 })
 
 async function upsertSetting(db: AppVariables['deps']['db'], key: string, value: string): Promise<void> {
@@ -44,7 +45,8 @@ adminRoutes.get('/settings', async (c) => {
     systemAi: {
       mode: map.get('system_ai_mode') ?? (ai.cfAiBinding ? 'cloudflare_ai' : 'openai_compatible'),
       baseUrl: map.get('system_ai_base_url') ?? ai.aiBaseUrl ?? '',
-      model: map.get('system_ai_model') ?? ai.aiModel ?? '',
+      model: map.get('system_ai_model') || ai.aiModel || DEFAULT_CF_AI_MODEL,
+      auxModel: map.get('system_ai_aux_model') || ai.aiAuxModel || DEFAULT_CF_AUX_MODEL,
       hasApiKey: Boolean(storedApiKey || ai.aiApiKey),
       apiKey: storedApiKey ? '••••••••' : '',
       hasCfBinding: Boolean(ai.cfAiBinding),
@@ -71,6 +73,9 @@ adminRoutes.patch('/settings', zValidator('json', UpdateAdminSettingsSchema), as
   }
   if (typeof body.systemAiModel === 'string') {
     await upsertSetting(db, 'system_ai_model', body.systemAiModel.trim())
+  }
+  if (typeof body.systemAiAuxModel === 'string') {
+    await upsertSetting(db, 'system_ai_aux_model', body.systemAiAuxModel.trim())
   }
   if (typeof body.systemAiApiKey === 'string' && body.systemAiApiKey !== '••••••••') {
     await upsertSetting(db, 'system_ai_api_key', body.systemAiApiKey.trim())

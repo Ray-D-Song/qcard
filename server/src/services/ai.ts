@@ -2,6 +2,7 @@ import {
   type AgentStepLog,
   type ConceptMastery,
   DEFAULT_CF_AI_MODEL,
+  DEFAULT_CF_AUX_MODEL,
   type MemoryProfileData,
   type QuestionType,
   type QuizMode,
@@ -98,10 +99,13 @@ const CreateFlashcardArgsSchema = z.object({
   tags: z.array(z.string()).default([]),
 })
 
+export type AiModelRole = 'primary' | 'auxiliary'
+
 export async function resolveUserAiTarget(
   db: QCardDb,
   userId: string,
-  systemConfig: SystemAiConfig
+  systemConfig: SystemAiConfig,
+  role: AiModelRole = 'primary'
 ): Promise<ResolvedAiTarget> {
   const [userRow] = await db
     .select({ aiConfigJson: users.aiConfigJson })
@@ -111,6 +115,8 @@ export async function resolveUserAiTarget(
 
   const settingsRows = await db.select().from(systemSettings)
   const settingsMap = new Map(settingsRows.map((r) => [r.key, r.value]))
+  const pickModel = (primary?: string, aux?: string, fallback?: string): string =>
+    role === 'auxiliary' ? aux || primary || fallback || '' : primary || fallback || ''
 
   if (userRow?.aiConfigJson) {
     try {
@@ -120,18 +126,21 @@ export async function resolveUserAiTarget(
           kind: 'openai_compatible',
           baseUrl: parsed.baseUrl.replace(/\/+$/, ''),
           apiKey: parsed.apiKey,
-          model: parsed.model || 'gpt-4o-mini',
+          model: pickModel(parsed.model, parsed.auxModel, 'gpt-4o-mini'),
         }
       }
       if (parsed.mode === 'cloudflare_ai') {
-        const model = parsed.model || systemConfig.aiModel || DEFAULT_CF_AI_MODEL
+        const cfModel =
+          role === 'auxiliary'
+            ? parsed.auxModel || systemConfig.aiAuxModel || DEFAULT_CF_AUX_MODEL
+            : parsed.model || systemConfig.aiModel || DEFAULT_CF_AI_MODEL
         if (systemConfig.cfAiBinding) {
-          return { kind: 'cloudflare_binding', model }
+          return { kind: 'cloudflare_binding', model: cfModel }
         }
         if (systemConfig.cfAccountId && systemConfig.cfApiToken) {
           return {
             kind: 'cloudflare_rest',
-            model,
+            model: cfModel,
             cfAccountId: systemConfig.cfAccountId,
             cfApiToken: systemConfig.cfApiToken,
           }
@@ -145,21 +154,25 @@ export async function resolveUserAiTarget(
   const dbMode = settingsMap.get('system_ai_mode')
   const dbBaseUrl = settingsMap.get('system_ai_base_url') || systemConfig.aiBaseUrl
   const dbApiKey = settingsMap.get('system_ai_api_key') || systemConfig.aiApiKey
-  const dbModel = settingsMap.get('system_ai_model') || systemConfig.aiModel
+  const dbPrimaryModel = settingsMap.get('system_ai_model') || systemConfig.aiModel
+  const dbAuxModel = settingsMap.get('system_ai_aux_model') || systemConfig.aiAuxModel
 
   if (dbMode === 'openai_compatible' && dbBaseUrl && dbApiKey) {
     return {
       kind: 'openai_compatible',
       baseUrl: dbBaseUrl.replace(/\/+$/, ''),
       apiKey: dbApiKey,
-      model: dbModel || 'gpt-4o-mini',
+      model: pickModel(dbPrimaryModel, dbAuxModel, 'gpt-4o-mini'),
     }
   }
 
   if (systemConfig.cfAiBinding) {
     return {
       kind: 'cloudflare_binding',
-      model: dbModel || DEFAULT_CF_AI_MODEL,
+      model:
+        role === 'auxiliary'
+          ? dbAuxModel || DEFAULT_CF_AUX_MODEL
+          : dbPrimaryModel || DEFAULT_CF_AI_MODEL,
     }
   }
 
@@ -168,14 +181,17 @@ export async function resolveUserAiTarget(
       kind: 'openai_compatible',
       baseUrl: dbBaseUrl.replace(/\/+$/, ''),
       apiKey: dbApiKey,
-      model: dbModel || 'gpt-4o-mini',
+      model: pickModel(dbPrimaryModel, dbAuxModel, 'gpt-4o-mini'),
     }
   }
 
   if (systemConfig.cfAccountId && systemConfig.cfApiToken) {
     return {
       kind: 'cloudflare_rest',
-      model: dbModel || DEFAULT_CF_AI_MODEL,
+      model:
+        role === 'auxiliary'
+          ? dbAuxModel || DEFAULT_CF_AUX_MODEL
+          : dbPrimaryModel || DEFAULT_CF_AI_MODEL,
       cfAccountId: systemConfig.cfAccountId,
       cfApiToken: systemConfig.cfApiToken,
     }
@@ -1238,4 +1254,74 @@ ${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
     throw new Error('AI 未返回有效回复，请重试')
   }
   return { reply }
+}
+
+/**
+ * Generates 3 tailored quick follow-up prompt options using the fast auxiliary model.
+ */
+export async function aiGenerateQuestionSuggestions(options: {
+  target: ResolvedAiTarget
+  cfAiBinding?: SystemAiConfig['cfAiBinding']
+  runner?: AiToolRunner
+  question: {
+    conceptName: string
+    prompt: string
+    correctAnswer: string
+    userAnswer: string
+    isCorrect: boolean
+    aiGradingNote: string
+  }
+}): Promise<{ suggestions: string[] }> {
+  const runner = options.runner ?? defaultAiToolRunner
+  const systemPrompt = `你是学习助手的问题建议器（辅助模型）。请根据学生刚做完的一道题，生成 3 个最值得继续追问的简短中文问题。
+要求：
+1. 每条不超过 22 个字，口语自然，直击这道题的易错点、概念对比或具体推演。
+2. 优先围绕学生做错的原因（若做对了则围绕延伸变式或边界情况）。
+3. 每行输出 1 个问题，不要编号、不要引号、不要多余解释。`
+
+  const userPrompt = `知识点：${options.question.conceptName}
+题干：${options.question.prompt.slice(0, 400)}
+参考答案：${options.question.correctAnswer}
+学生作答：${options.question.userAnswer || '未作答'}
+结果：${options.question.isCorrect ? '正确' : '错误/需加强'}
+批注：${options.question.aiGradingNote || '无'}`
+
+  const result = await runner.runTurn(
+    options.target,
+    [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    [],
+    options.cfAiBinding
+  )
+
+  const lines = result.assistantText
+    .split('\n')
+    .map((line) =>
+      line
+        .replace(/^[-*•\d.\s、()（）]+/, '')
+        .replace(/^["'「『]+|["'」』]+$/g, '')
+        .trim()
+    )
+    .filter((line) => line.length >= 4 && line.length <= 45)
+    .slice(0, 3)
+
+  if (lines.length > 0) {
+    return { suggestions: lines }
+  }
+
+  return {
+    suggestions: options.question.isCorrect
+      ? [
+          `${options.question.conceptName}有哪些容易考错的变式？`,
+          '这个知识点还有哪些边界条件要注意？',
+          '能出一道进阶例子巩固一下吗？',
+        ]
+      : [
+          `为什么我选的「${(options.question.userAnswer || '答案').slice(0, 10)}」不对？`,
+          `${options.question.conceptName}最核心的判断依据是什么？`,
+          '用一个直白例子帮我彻底搞懂这题',
+        ],
+  }
 }

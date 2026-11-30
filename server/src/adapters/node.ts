@@ -129,6 +129,7 @@ export function createNodeDeps(options?: {
     aiBaseUrl: process.env.AI_BASE_URL,
     aiApiKey: process.env.AI_API_KEY,
     aiModel: process.env.AI_MODEL,
+    aiAuxModel: process.env.AI_AUX_MODEL,
     cfAccountId: process.env.CF_ACCOUNT_ID,
     cfApiToken: process.env.CF_API_TOKEN,
   }

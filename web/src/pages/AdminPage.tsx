@@ -1,4 +1,9 @@
-import { CLOUDFLARE_AI_PRESETS, DEFAULT_CF_AI_MODEL } from '@qcard/shared'
+import {
+  CLOUDFLARE_AI_PRESETS,
+  CLOUDFLARE_AUX_AI_PRESETS,
+  DEFAULT_CF_AI_MODEL,
+  DEFAULT_CF_AUX_MODEL,
+} from '@qcard/shared'
 import { CheckCircle2, ShieldCheck, Users } from 'lucide-react'
 import * as React from 'react'
 import { Badge } from '@/components/ui/badge'
@@ -16,6 +21,7 @@ export function AdminPage() {
   const [systemAiBaseUrl, setSystemAiBaseUrl] = React.useState('')
   const [systemAiApiKey, setSystemAiApiKey] = React.useState('')
   const [systemAiModel, setSystemAiModel] = React.useState(DEFAULT_CF_AI_MODEL)
+  const [systemAiAuxModel, setSystemAiAuxModel] = React.useState(DEFAULT_CF_AUX_MODEL)
   const [hasCfBinding, setHasCfBinding] = React.useState(false)
   const [stats, setStats] = React.useState({ usersCount: 0, projectsCount: 0 })
   const [users, setUsers] = React.useState<
@@ -33,6 +39,7 @@ export function AdminPage() {
       setSystemAiBaseUrl(settingsRes.systemAi.baseUrl)
       setSystemAiApiKey(settingsRes.systemAi.apiKey)
       setSystemAiModel(settingsRes.systemAi.model || DEFAULT_CF_AI_MODEL)
+      setSystemAiAuxModel(settingsRes.systemAi.auxModel || DEFAULT_CF_AUX_MODEL)
       setHasCfBinding(settingsRes.systemAi.hasCfBinding)
       setStats(settingsRes.stats)
       setUsers(usersRes.users)
@@ -61,6 +68,7 @@ export function AdminPage() {
         systemAiBaseUrl,
         systemAiApiKey,
         systemAiModel,
+        systemAiAuxModel,
       })
       setMsg('系统默认 AI 配置已更新')
     } finally {
@@ -139,25 +147,54 @@ export function AdminPage() {
             </div>
 
             {systemAiMode === 'cloudflare_ai' ? (
-              <div className="space-y-2">
-                <label className="text-sm font-medium">默认 Workers AI 模型</label>
-                <div className="flex flex-wrap gap-2">
-                  {CLOUDFLARE_AI_PRESETS.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => setSystemAiModel(p.id)}
-                      className={`text-xs px-3 py-1.5 rounded-lg border cursor-pointer transition-colors ${
-                        systemAiModel === p.id
-                          ? 'bg-primary text-primary-foreground border-primary'
-                          : 'bg-card hover:bg-secondary'
-                      }`}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <div>
+                    <label className="text-sm font-medium block">主模型（Workers AI）</label>
+                    <span className="text-xs text-muted-foreground">用于出题、批改、记忆档案与追问解答</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {CLOUDFLARE_AI_PRESETS.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setSystemAiModel(p.id)}
+                        className={`text-xs px-3 py-1.5 rounded-lg border cursor-pointer transition-colors ${
+                          systemAiModel === p.id
+                            ? 'bg-primary text-primary-foreground border-primary'
+                            : 'bg-card hover:bg-secondary'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                  <Input value={systemAiModel} onChange={(e) => setSystemAiModel(e.target.value)} />
                 </div>
-                <Input value={systemAiModel} onChange={(e) => setSystemAiModel(e.target.value)} />
+
+                <div className="space-y-2 pt-2 border-t">
+                  <div>
+                    <label className="text-sm font-medium block">辅助模型（Workers AI 轻量快模型）</label>
+                    <span className="text-xs text-muted-foreground">用于快速提问选项生成等低延迟轻量任务</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {CLOUDFLARE_AUX_AI_PRESETS.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setSystemAiAuxModel(p.id)}
+                        className={`text-xs px-3 py-1.5 rounded-lg border cursor-pointer transition-colors ${
+                          systemAiAuxModel === p.id
+                            ? 'bg-primary text-primary-foreground border-primary'
+                            : 'bg-card hover:bg-secondary'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                  <Input value={systemAiAuxModel} onChange={(e) => setSystemAiAuxModel(e.target.value)} />
+                </div>
               </div>
             ) : (
               <div className="space-y-3">
@@ -179,11 +216,19 @@ export function AdminPage() {
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-sm font-medium">模型名</label>
+                  <label className="text-sm font-medium">主模型名</label>
                   <Input
-                    placeholder="gpt-4o-mini / deepseek-chat"
+                    placeholder="gpt-4o / deepseek-chat / qwen-plus"
                     value={systemAiModel}
                     onChange={(e) => setSystemAiModel(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-sm font-medium">辅助模型名（快速提问推荐等，选填）</label>
+                  <Input
+                    placeholder="gpt-4o-mini / qwen-turbo（留空则回退主模型）"
+                    value={systemAiAuxModel}
+                    onChange={(e) => setSystemAiAuxModel(e.target.value)}
                   />
                 </div>
               </div>

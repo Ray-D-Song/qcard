@@ -25,6 +25,7 @@ export interface WorkerBindings {
   AI_BASE_URL?: string
   AI_API_KEY?: string
   AI_MODEL?: string
+  AI_AUX_MODEL?: string
   CF_ACCOUNT_ID?: string
   CF_API_TOKEN?: string
 }
@@ -145,6 +146,7 @@ export async function createCloudflareDeps(
     aiBaseUrl: env.AI_BASE_URL,
     aiApiKey: env.AI_API_KEY,
     aiModel: env.AI_MODEL,
+    aiAuxModel: env.AI_AUX_MODEL,
     cfAiBinding: env.AI,
     cfAccountId: env.CF_ACCOUNT_ID,
     cfApiToken: env.CF_API_TOKEN,

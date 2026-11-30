@@ -16,6 +16,7 @@ export interface UserInfo {
     mode: 'system' | 'cloudflare_ai' | 'openai_compatible'
     baseUrl: string
     model: string
+    auxModel?: string
     hasApiKey: boolean
     apiKey: string
   } | null
@@ -142,6 +143,7 @@ export const api = {
         mode: 'system' | 'cloudflare_ai' | 'openai_compatible'
         baseUrl: string
         model: string
+        auxModel: string
         hasApiKey: boolean
         apiKey: string
         hasCfBinding: boolean
@@ -154,6 +156,7 @@ export const api = {
     systemAiBaseUrl?: string
     systemAiApiKey?: string
     systemAiModel?: string
+    systemAiAuxModel?: string
   }) => request<{ ok: boolean }>('/admin/settings', { method: 'PATCH', body: JSON.stringify(data) }),
   adminUsers: () =>
     request<{
@@ -287,6 +290,10 @@ export const api = {
     request<{ reply: string }>(`/quizzes/questions/${questionId}/chat`, {
       method: 'POST',
       body: JSON.stringify({ messages }),
+      signal,
+    }),
+  getQuestionSuggestions: (questionId: string, signal?: AbortSignal) =>
+    request<{ suggestions: string[]; model: string }>(`/quizzes/questions/${questionId}/suggestions`, {
       signal,
     }),
 

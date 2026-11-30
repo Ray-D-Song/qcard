@@ -196,6 +196,7 @@ authRoutes.get('/me', requireAuth, async (c) => {
         mode: parsed.mode ?? 'system',
         baseUrl: parsed.baseUrl ?? '',
         model: parsed.model ?? '',
+        auxModel: parsed.auxModel ?? '',
         hasApiKey: Boolean(parsed.apiKey),
         apiKey: parsed.apiKey ? '••••••••' : '',
       }
@@ -249,6 +250,7 @@ authRoutes.put('/me/ai-config', requireAuth, zValidator('json', UserAiConfigSche
     baseUrl: input.baseUrl?.trim() ?? '',
     apiKey: nextApiKey,
     model: input.model?.trim() ?? '',
+    auxModel: input.auxModel?.trim() ?? '',
   }
 
   await db
@@ -264,6 +266,7 @@ authRoutes.put('/me/ai-config', requireAuth, zValidator('json', UserAiConfigSche
       mode: stored.mode,
       baseUrl: stored.baseUrl,
       model: stored.model,
+      auxModel: stored.auxModel,
       hasApiKey: Boolean(stored.apiKey),
       apiKey: stored.apiKey ? '••••••••' : '',
     },

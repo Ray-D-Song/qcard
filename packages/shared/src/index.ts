@@ -11,19 +11,20 @@ export const UserAiConfigSchema = z.object({
   baseUrl: z.string().url().optional().or(z.literal('')),
   apiKey: z.string().optional().or(z.literal('')),
   model: z.string().optional().or(z.literal('')),
+  auxModel: z.string().optional().or(z.literal('')),
 })
 export type UserAiConfig = z.infer<typeof UserAiConfigSchema>
 
 export const CLOUDFLARE_AI_PRESETS = [
   {
-    id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-    label: 'Llama 3.3 70B Instruct FP8 Fast (默认推荐)',
-    description: '速度快、JSON 结构化输出稳定、标准 Workers AI 额度可用',
+    id: '@cf/qwen/qwen3.8-27b',
+    label: 'Qwen 3.8 27B (主模型默认推荐)',
+    description: '262K 上下文，中文知识库理解、推理与工具调用能力强',
   },
   {
-    id: '@cf/qwen/qwen3.8-27b',
-    label: 'Qwen 3.8 27B (中文/长上下文推荐)',
-    description: '262K 上下文，中文知识库与推理能力强',
+    id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    label: 'Llama 3.3 70B Instruct FP8 Fast',
+    description: '速度快、JSON 结构化输出稳定、标准 Workers AI 额度可用',
   },
   {
     id: '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
@@ -32,7 +33,26 @@ export const CLOUDFLARE_AI_PRESETS = [
   },
 ] as const
 
-export const DEFAULT_CF_AI_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+export const CLOUDFLARE_AUX_AI_PRESETS = [
+  {
+    id: '@cf/meta/llama-3.1-8b-instruct-fast',
+    label: 'Llama 3.1 8B Instruct Fast (辅助模型推荐)',
+    description: '极速低延迟小模型（60K 上下文），适合生成快速提问选项等轻量任务',
+  },
+  {
+    id: '@cf/ibm-granite/granite-4.0-h-micro',
+    label: 'Granite 4.0 H Micro (超轻量极速)',
+    description: '超小参数微模型，轻量文本提取与短选项生成延迟极低',
+  },
+  {
+    id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    label: 'Llama 3.3 70B Instruct FP8 Fast',
+    description: '需要更高质量辅助改写或复杂短问题推荐时可选用',
+  },
+] as const
+
+export const DEFAULT_CF_AI_MODEL = '@cf/qwen/qwen3.8-27b'
+export const DEFAULT_CF_AUX_MODEL = '@cf/meta/llama-3.1-8b-instruct-fast'
 
 export const ConceptStatusSchema = z.enum(['unassessed', 'weak', 'learning', 'mastered'])
 export type ConceptStatus = z.infer<typeof ConceptStatusSchema>

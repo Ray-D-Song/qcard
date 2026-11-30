@@ -9,7 +9,7 @@ import {
   useLocalRuntime,
 } from '@assistant-ui/react'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
-import { Bot, Loader2, RotateCcw, Send, Square, Sparkles, X } from 'lucide-react'
+import { Bot, Loader2, RotateCcw, Send, Square, X } from 'lucide-react'
 import * as React from 'react'
 import remarkGfm from 'remark-gfm'
 import { Badge } from '@/components/ui/badge'
@@ -70,6 +70,21 @@ function extractTextContent(parts: readonly { type: string; text?: string }[]): 
     .trim()
 }
 
+const suggestionsCache = new Map<string, string[]>()
+
+function getFallbackSuggestions(question: QuizQuestionItem): string[] {
+  return question.isCorrect
+    ? [
+        '这道题容易混淆的变式考法有哪些？',
+        '结合原资料再帮我深入梳理一下这个概念',
+      ]
+    : [
+        '为什么我选的答案不对？错在哪里？',
+        '用一个最直观的例子帮我搞懂这道题',
+        '总结这类题下次快速判断的规律',
+      ]
+}
+
 function QuestionFollowUpThread({
   question,
   questionIndex,
@@ -81,6 +96,41 @@ function QuestionFollowUpThread({
   onClear: () => void
   onClose: () => void
 }) {
+  const [suggestions, setSuggestions] = React.useState<string[]>(
+    () => suggestionsCache.get(question.id) ?? []
+  )
+  const [loadingSuggestions, setLoadingSuggestions] = React.useState(
+    () => !suggestionsCache.has(question.id)
+  )
+
+  React.useEffect(() => {
+    const cached = suggestionsCache.get(question.id)
+    if (cached) {
+      setSuggestions(cached)
+      setLoadingSuggestions(false)
+      return
+    }
+    const controller = new AbortController()
+    setLoadingSuggestions(true)
+    api
+      .getQuestionSuggestions(question.id, controller.signal)
+      .then((res) => {
+        const next = res.suggestions.length > 0 ? res.suggestions : getFallbackSuggestions(question)
+        suggestionsCache.set(question.id, next)
+        setSuggestions(next)
+      })
+      .catch((err) => {
+        if ((err as { name?: string })?.name === 'AbortError') return
+        setSuggestions(getFallbackSuggestions(question))
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoadingSuggestions(false)
+        }
+      })
+    return () => controller.abort()
+  }, [question])
+
   const initialMessages = React.useMemo<ThreadMessageLike[]>(() => {
     return loadStoredMessages(question.id).map((m) => ({
       role: m.role,
@@ -111,17 +161,6 @@ function QuestionFollowUpThread({
   )
 
   const runtime = useLocalRuntime(adapter, { initialMessages })
-
-  const suggestions = question.isCorrect
-    ? [
-        '这道题容易混淆的变式考法有哪些？',
-        '结合原资料再帮我深入梳理一下这个概念',
-      ]
-    : [
-        '为什么我选的答案不对？错在哪里？',
-        '用一个最直观的例子帮我搞懂这道题',
-        '总结这类题下次快速判断的规律',
-      ]
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -183,15 +222,24 @@ function QuestionFollowUpThread({
         {/* Thread Messages */}
         <ThreadPrimitive.Viewport className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
           <AuiIf condition={(s) => s.thread.isEmpty}>
-            <div className="py-4 space-y-4">
-              <div className="rounded-xl border border-dashed bg-secondary/25 p-3.5 text-xs text-muted-foreground space-y-1.5">
-                <div className="font-medium text-foreground flex items-center gap-1.5">
-                  <Sparkles className="h-3.5 w-3.5 text-primary" /> 已载入本题题干、批注与知识库原文
-                </div>
-                <p>对哪里有疑问都可以直接追问，比如推理步骤、选项对比或底层原理。</p>
+            <div className="py-2 space-y-2.5">
+              <div className="text-[11px] font-medium text-muted-foreground flex items-center gap-1.5">
+                {loadingSuggestions ? (
+                  <>
+                    <Loader2 className="h-3 w-3 animate-spin text-primary" />
+                    <span>正在生成针对本题的快速提问...</span>
+                  </>
+                ) : (
+                  <span>快速提问</span>
+                )}
               </div>
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-muted-foreground">点击快速提问</div>
+              {loadingSuggestions ? (
+                <div className="flex flex-col gap-1.5">
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} className="h-9 rounded-lg border bg-secondary/40 animate-pulse" />
+                  ))}
+                </div>
+              ) : (
                 <div className="flex flex-col gap-1.5">
                   {suggestions.map((prompt) => (
                     <ThreadPrimitive.Suggestion
@@ -204,7 +252,7 @@ function QuestionFollowUpThread({
                     </ThreadPrimitive.Suggestion>
                   ))}
                 </div>
-              </div>
+              )}
             </div>
           </AuiIf>
 

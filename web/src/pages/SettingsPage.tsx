@@ -1,4 +1,9 @@
-import { CLOUDFLARE_AI_PRESETS, DEFAULT_CF_AI_MODEL } from '@qcard/shared'
+import {
+  CLOUDFLARE_AI_PRESETS,
+  CLOUDFLARE_AUX_AI_PRESETS,
+  DEFAULT_CF_AI_MODEL,
+  DEFAULT_CF_AUX_MODEL,
+} from '@qcard/shared'
 import { CheckCircle2, Cpu, KeyRound } from 'lucide-react'
 import * as React from 'react'
 import { Badge } from '@/components/ui/badge'
@@ -17,6 +22,7 @@ export function SettingsPage() {
   const [baseUrl, setBaseUrl] = React.useState(user?.aiConfig?.baseUrl ?? '')
   const [apiKey, setApiKey] = React.useState(user?.aiConfig?.apiKey ?? '')
   const [model, setModel] = React.useState(user?.aiConfig?.model ?? DEFAULT_CF_AI_MODEL)
+  const [auxModel, setAuxModel] = React.useState(user?.aiConfig?.auxModel ?? DEFAULT_CF_AUX_MODEL)
   const [saving, setSaving] = React.useState(false)
   const [savedMsg, setSavedMsg] = React.useState('')
   const [error, setError] = React.useState('')
@@ -27,6 +33,7 @@ export function SettingsPage() {
       setBaseUrl(user.aiConfig.baseUrl)
       setApiKey(user.aiConfig.apiKey)
       setModel(user.aiConfig.model || DEFAULT_CF_AI_MODEL)
+      setAuxModel(user.aiConfig.auxModel || DEFAULT_CF_AUX_MODEL)
     }
   }, [user])
 
@@ -41,6 +48,7 @@ export function SettingsPage() {
         baseUrl: mode === 'openai_compatible' ? baseUrl : '',
         apiKey: mode === 'openai_compatible' ? apiKey : '',
         model,
+        auxModel,
       })
       await refresh()
       setSavedMsg('个人 AI 模型设置已保存')
@@ -109,28 +117,61 @@ export function SettingsPage() {
             </div>
 
             {mode === 'cloudflare_ai' && (
-              <div className="space-y-3 rounded-xl bg-secondary/50 p-4">
-                <label className="text-sm font-medium block">选择 Workers AI 模型预设</label>
-                <div className="grid gap-2">
-                  {CLOUDFLARE_AI_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => setModel(preset.id)}
-                      className={cn(
-                        'text-left rounded-lg border bg-card p-3 transition-colors cursor-pointer',
-                        model === preset.id ? 'border-primary ring-1 ring-primary' : 'hover:bg-secondary'
-                      )}
-                    >
-                      <div className="font-medium text-sm">{preset.label}</div>
-                      <div className="text-xs text-muted-foreground mt-0.5">{preset.description}</div>
-                      <div className="text-[11px] font-mono text-slate-500 mt-1">{preset.id}</div>
-                    </button>
-                  ))}
+              <div className="space-y-4 rounded-xl bg-secondary/50 p-4">
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="text-sm font-medium block">主模型（Workers AI）</label>
+                    <span className="text-xs text-muted-foreground">用于出题、批改、记忆档案与错题追问</span>
+                  </div>
+                  <div className="grid gap-2">
+                    {CLOUDFLARE_AI_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setModel(preset.id)}
+                        className={cn(
+                          'text-left rounded-lg border bg-card p-3 transition-colors cursor-pointer',
+                          model === preset.id ? 'border-primary ring-1 ring-primary' : 'hover:bg-secondary'
+                        )}
+                      >
+                        <div className="font-medium text-sm">{preset.label}</div>
+                        <div className="text-xs text-muted-foreground mt-0.5">{preset.description}</div>
+                        <div className="text-[11px] font-mono text-slate-500 mt-1">{preset.id}</div>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs text-muted-foreground">或手动输入其它主模型 ID</label>
+                    <Input value={model} onChange={(e) => setModel(e.target.value)} />
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <label className="text-xs text-muted-foreground">或手动输入其它 @cf/... 模型 ID</label>
-                  <Input value={model} onChange={(e) => setModel(e.target.value)} />
+
+                <div className="space-y-2.5 pt-3 border-t border-border/70">
+                  <div>
+                    <label className="text-sm font-medium block">辅助模型（轻量快模型）</label>
+                    <span className="text-xs text-muted-foreground">用于生成快速提问选项等轻量低延迟任务</span>
+                  </div>
+                  <div className="grid gap-2">
+                    {CLOUDFLARE_AUX_AI_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setAuxModel(preset.id)}
+                        className={cn(
+                          'text-left rounded-lg border bg-card p-3 transition-colors cursor-pointer',
+                          auxModel === preset.id ? 'border-primary ring-1 ring-primary' : 'hover:bg-secondary'
+                        )}
+                      >
+                        <div className="font-medium text-sm">{preset.label}</div>
+                        <div className="text-xs text-muted-foreground mt-0.5">{preset.description}</div>
+                        <div className="text-[11px] font-mono text-slate-500 mt-1">{preset.id}</div>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs text-muted-foreground">或手动输入其它辅助模型 ID</label>
+                    <Input value={auxModel} onChange={(e) => setAuxModel(e.target.value)} />
+                  </div>
                 </div>
               </div>
             )}
@@ -158,12 +199,20 @@ export function SettingsPage() {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-sm font-medium">模型名称</label>
+                  <label className="text-sm font-medium">主模型名称（出题 / 批改 / 追问）</label>
                   <Input
                     required
-                    placeholder="gpt-4o-mini / deepseek-chat / gemini-2.5-flash"
+                    placeholder="gpt-4o / deepseek-chat / gemini-2.5-flash"
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium">辅助模型名称（快速提问选项等，选填）</label>
+                  <Input
+                    placeholder="gpt-4o-mini / qwen-turbo（留空则回退主模型）"
+                    value={auxModel}
+                    onChange={(e) => setAuxModel(e.target.value)}
                   />
                 </div>
               </div>

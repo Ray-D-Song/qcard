@@ -22,6 +22,7 @@ export interface SystemAiConfig {
   aiBaseUrl?: string
   aiApiKey?: string
   aiModel?: string
+  aiAuxModel?: string
   cfAiBinding?: CloudflareAiBinding
   cfAccountId?: string
   cfApiToken?: string

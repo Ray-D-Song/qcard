@@ -18,7 +18,12 @@ import {
 } from '../db/schema.js'
 import { newId, nowIso } from '../lib/crypto.js'
 import { requireAuth } from '../middleware/auth.js'
-import { type AiToolRunner, aiFollowUpQuestionChat, resolveUserAiTarget } from '../services/ai.js'
+import {
+  type AiToolRunner,
+  aiFollowUpQuestionChat,
+  aiGenerateQuestionSuggestions,
+  resolveUserAiTarget,
+} from '../services/ai.js'
 import { executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
 
 const STALE_TASK_MS = 10 * 60 * 1000
@@ -530,6 +535,62 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
       return c.json({ reply })
     }
   )
+
+  routes.get('/quizzes/questions/:questionId/suggestions', async (c) => {
+    const { db, ai } = c.get('deps')
+    const user = c.get('user')
+    const questionId = c.req.param('questionId')
+
+    const [question] = await db
+      .select()
+      .from(quizQuestions)
+      .where(and(eq(quizQuestions.id, questionId), eq(quizQuestions.userId, user.id)))
+      .limit(1)
+
+    if (!question) return c.json({ error: '题目不存在' }, 404)
+
+    const [session] = await db
+      .select()
+      .from(quizSessions)
+      .where(and(eq(quizSessions.id, question.sessionId), eq(quizSessions.userId, user.id)))
+      .limit(1)
+
+    if (!session) return c.json({ error: '测验不存在' }, 404)
+    if (session.status !== 'completed') {
+      return c.json({ error: '测验尚未批改完成' }, 400)
+    }
+
+    let target
+    try {
+      target = await resolveUserAiTarget(db, user.id, ai, 'auxiliary')
+    } catch (err) {
+      if (!aiRunner) {
+        return c.json({ error: err instanceof Error ? err.message : 'AI 未配置' }, 400)
+      }
+      target = {
+        kind: 'openai_compatible' as const,
+        model: 'mock-aux',
+        baseUrl: 'http://mock',
+        apiKey: 'mock',
+      }
+    }
+
+    const { suggestions } = await aiGenerateQuestionSuggestions({
+      target,
+      cfAiBinding: ai.cfAiBinding,
+      runner: aiRunner,
+      question: {
+        conceptName: question.conceptName,
+        prompt: question.prompt,
+        correctAnswer: question.correctAnswer,
+        userAnswer: question.userAnswer ?? '',
+        isCorrect: Boolean(question.isCorrect),
+        aiGradingNote: question.aiGradingNote ?? '',
+      },
+    })
+
+    return c.json({ suggestions, model: target.model })
+  })
 
   return routes
 }
