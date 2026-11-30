@@ -35,6 +35,7 @@ export interface RuntimeContextDeps {
   ai: SystemAiConfig
   getSqlJs: () => Promise<SqlJsStatic>
   isSecureCookie: boolean
+  waitUntil?: (promise: Promise<unknown>) => void
 }
 
 export type AppVariables = {

@@ -53,7 +53,7 @@ export function ProjectDetailPage({
     Array<{
       id: string
       mode: string
-      status: string
+      status: 'generating' | 'in_progress' | 'completed' | 'failed'
       questionCount: number
       score: number | null
       aiFeedback: string
@@ -162,7 +162,9 @@ export function ProjectDetailPage({
   }
 
   if (!project) {
-    return (
+    const activeGeneratingQuiz = quizzes.find((q) => q.status === 'generating')
+
+  return (
       <div className="py-12 text-center space-y-3">
         <p className="text-muted-foreground">{error || '项目不存在'}</p>
         <Button variant="outline" onClick={() => navigate('/')}>
@@ -171,6 +173,8 @@ export function ProjectDetailPage({
       </div>
     )
   }
+
+  const activeGeneratingQuiz = quizzes.find((q) => q.status === 'generating')
 
   return (
     <div className="space-y-5">
@@ -203,6 +207,24 @@ export function ProjectDetailPage({
           )}
         </div>
       </div>
+
+      {activeGeneratingQuiz && (
+        <Card
+          onClick={() => navigate(`/projects/${projectId}/quiz/${activeGeneratingQuiz.id}`)}
+          className="border-sky-300 bg-sky-50/70 cursor-pointer hover:bg-sky-50 transition-colors"
+        >
+          <CardContent className="p-4 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-sm">
+              <Sparkles className="h-4 w-4 text-sky-600 animate-pulse shrink-0" />
+              <div>
+                <span className="font-semibold text-sky-900">AI 出题 Agent 正在后台运行中</span>
+                <span className="text-sky-700 ml-2 text-xs">点击查看实时出题过程 →</span>
+              </div>
+            </div>
+            <Badge>出题中</Badge>
+          </CardContent>
+        </Card>
+      )}
 
       {error && (
         <div className="rounded-xl bg-red-50 border border-red-200 text-red-800 px-4 py-3 text-sm flex items-start gap-2">
@@ -319,7 +341,9 @@ export function ProjectDetailPage({
               <div className="grid gap-3 sm:grid-cols-2">
                 {profile.concepts.map((concept) => {
                   const st = statusLabels[concept.status] ?? statusLabels.unassessed!
-                  return (
+                  const activeGeneratingQuiz = quizzes.find((q) => q.status === 'generating')
+
+  return (
                     <Card key={concept.conceptId}>
                       <CardContent className="p-4 space-y-2.5">
                         <div className="flex items-start justify-between gap-2">
@@ -530,8 +554,24 @@ export function ProjectDetailPage({
                         {q.aiFeedback || new Date(q.createdAt).toLocaleString()}
                       </div>
                     </div>
-                    <Badge variant={q.status === 'completed' ? 'success' : 'warning'}>
-                      {q.status === 'completed' ? `${Math.round(q.score ?? 0)} 分` : '进行中'}
+                    <Badge
+                      variant={
+                        q.status === 'completed'
+                          ? 'success'
+                          : q.status === 'failed'
+                            ? 'destructive'
+                            : q.status === 'generating'
+                              ? 'default'
+                              : 'warning'
+                      }
+                    >
+                      {q.status === 'completed'
+                        ? `${Math.round(q.score ?? 0)} 分`
+                        : q.status === 'generating'
+                          ? 'Agent 出题中...'
+                          : q.status === 'failed'
+                            ? '出题失败'
+                            : '进行中'}
                     </Badge>
                   </div>
                 ))}

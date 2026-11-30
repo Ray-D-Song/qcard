@@ -179,17 +179,92 @@ function extractJsonText(raw: string): string {
   return trimmed
 }
 
+export interface AiStreamProgress {
+  receivedChars: number
+  detectedConcepts: string[]
+}
+
 export interface AiCompletionRunner {
   completeJson<T>(
     target: ResolvedAiTarget,
     messages: Array<{ role: 'system' | 'user'; content: string }>,
     schema: z.ZodType<T, z.ZodTypeDef, unknown>,
-    cfAiBinding?: SystemAiConfig['cfAiBinding']
+    cfAiBinding?: SystemAiConfig['cfAiBinding'],
+    onProgress?: (info: AiStreamProgress) => void | Promise<void>
   ): Promise<T>
 }
 
+function detectConceptsInPartialJson(buffer: string): string[] {
+  const found: string[] = []
+  for (const m of buffer.matchAll(/"conceptName"\s*:\s*"([^"]+)"/g)) {
+    if (m[1] && !found.includes(m[1])) {
+      found.push(m[1])
+    }
+  }
+  return found
+}
+
+async function readOpenAiStream(
+  res: Response,
+  onProgress?: (info: AiStreamProgress) => void | Promise<void>
+): Promise<string> {
+  const ctype = res.headers.get('content-type') ?? ''
+  if (!ctype.includes('text/event-stream') || !res.body) {
+    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> }
+    return data.choices?.[0]?.message?.content ?? ''
+  }
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let sseBuffer = ''
+  let content = ''
+  let lastReportAt = 0
+
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    sseBuffer += decoder.decode(value, { stream: true })
+    const lines = sseBuffer.split('\n')
+    sseBuffer = lines.pop() ?? ''
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim()
+      if (!line.startsWith('data:')) continue
+      const payload = line.slice(5).trim()
+      if (!payload || payload === '[DONE]') continue
+      try {
+        const parsed = JSON.parse(payload) as {
+          choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>
+        }
+        const delta = parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content ?? ''
+        if (delta) {
+          content += delta
+          const now = Date.now()
+          if (onProgress && now - lastReportAt >= 600) {
+            lastReportAt = now
+            await onProgress({
+              receivedChars: content.length,
+              detectedConcepts: detectConceptsInPartialJson(content),
+            })
+          }
+        }
+      } catch {
+        // Ignore partial SSE JSON chunks
+      }
+    }
+  }
+
+  if (onProgress) {
+    await onProgress({
+      receivedChars: content.length,
+      detectedConcepts: detectConceptsInPartialJson(content),
+    })
+  }
+  return content
+}
+
 export const defaultAiRunner: AiCompletionRunner = {
-  async completeJson(target, messages, schema, cfAiBinding) {
+  async completeJson(target, messages, schema, cfAiBinding, onProgress) {
     let lastError: unknown
 
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -228,6 +303,7 @@ export const defaultAiRunner: AiCompletionRunner = {
                 messages,
                 response_format: { type: 'json_object' },
                 temperature: 0.3,
+                stream: Boolean(onProgress),
               }),
             }
           )
@@ -235,8 +311,7 @@ export const defaultAiRunner: AiCompletionRunner = {
             const errText = await res.text()
             throw new Error(`Cloudflare AI 请求失败 (${res.status}): ${errText}`)
           }
-          const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> }
-          content = data.choices?.[0]?.message?.content ?? ''
+          content = await readOpenAiStream(res, onProgress)
         } else {
           const endpoint = target.baseUrl!.endsWith('/chat/completions')
             ? target.baseUrl!
@@ -252,14 +327,14 @@ export const defaultAiRunner: AiCompletionRunner = {
               messages,
               response_format: { type: 'json_object' },
               temperature: 0.3,
+              stream: Boolean(onProgress),
             }),
           })
           if (!res.ok) {
             const errText = await res.text()
             throw new Error(`AI 服务请求失败 (${res.status}): ${errText}`)
           }
-          const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> }
-          content = data.choices?.[0]?.message?.content ?? ''
+          content = await readOpenAiStream(res, onProgress)
         }
 
         const parsedJson = JSON.parse(extractJsonText(content))
@@ -273,11 +348,11 @@ export const defaultAiRunner: AiCompletionRunner = {
   },
 }
 
-function selectContextChunks(
+export function selectContextWithMeta(
   chunks: Array<{ heading: string; content: string }>,
   priorityKeywords: string[] = [],
   maxTotalChars = 14_000
-): string {
+): { context: string; headings: string[]; chunkCount: number; totalChars: number } {
   const scored = chunks.map((chunk, idx) => {
     const text = `${chunk.heading}\n${chunk.content}`.toLowerCase()
     const hits = priorityKeywords.reduce(
@@ -293,13 +368,30 @@ function selectContextChunks(
 
   let total = 0
   const selected: string[] = []
+  const headings: string[] = []
   for (const item of scored) {
     const formatted = `### [${item.chunk.heading}]\n${item.chunk.content}`
     if (total + formatted.length > maxTotalChars && selected.length > 0) break
     selected.push(formatted)
+    if (item.chunk.heading && !headings.includes(item.chunk.heading)) {
+      headings.push(item.chunk.heading)
+    }
     total += formatted.length
   }
-  return selected.join('\n\n---\n\n')
+  return {
+    context: selected.join('\n\n---\n\n'),
+    headings,
+    chunkCount: selected.length,
+    totalChars: total,
+  }
+}
+
+function selectContextChunks(
+  chunks: Array<{ heading: string; content: string }>,
+  priorityKeywords: string[] = [],
+  maxTotalChars = 14_000
+): string {
+  return selectContextWithMeta(chunks, priorityKeywords, maxTotalChars).context
 }
 
 export async function aiGenerateQuiz(options: {
@@ -312,6 +404,8 @@ export async function aiGenerateQuiz(options: {
   focusTopic?: string
   chunks: Array<{ heading: string; content: string }>
   currentProfile: MemoryProfileData | null
+  precomputedContext?: string
+  onProgress?: (info: AiStreamProgress) => void | Promise<void>
 }): Promise<z.infer<typeof GeneratedQuizPayloadSchema>> {
   const runner = options.runner ?? defaultAiRunner
   const weakConcepts =
@@ -323,7 +417,7 @@ export async function aiGenerateQuiz(options: {
     ...(options.focusTopic ? [options.focusTopic] : []),
     ...weakConcepts.slice(0, 5).map((c) => c.name),
   ]
-  const context = selectContextChunks(options.chunks, priorityKeywords)
+  const context = options.precomputedContext ?? selectContextChunks(options.chunks, priorityKeywords)
 
   const modeInstruction =
     options.mode === 'diagnostic'
@@ -371,7 +465,8 @@ ${context}
       { role: 'user', content: userPrompt },
     ],
     GeneratedQuizPayloadSchema,
-    options.cfAiBinding
+    options.cfAiBinding,
+    options.onProgress
   )
 }
 

@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS quiz_sessions (
   question_count INTEGER NOT NULL,
   score REAL,
   ai_feedback TEXT NOT NULL DEFAULT '',
+  generation_log_json TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL,
   completed_at TEXT
 );
@@ -174,4 +175,8 @@ export const SCHEMA_STATEMENTS: string[] = SCHEMA_DDL.trim()
 
 export function ensureSqliteSchema(sqlite: DatabaseSync): void {
   sqlite.exec(SCHEMA_DDL)
+  const cols = sqlite.prepare('PRAGMA table_info(quiz_sessions)').all() as Array<{ name?: string }>
+  if (!cols.some((c) => c.name === 'generation_log_json')) {
+    sqlite.exec("ALTER TABLE quiz_sessions ADD COLUMN generation_log_json TEXT NOT NULL DEFAULT '[]';")
+  }
 }

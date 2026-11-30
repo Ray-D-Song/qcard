@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS quiz_sessions (
   question_count INTEGER NOT NULL,
   score REAL,
   ai_feedback TEXT NOT NULL DEFAULT '',
+  generation_log_json TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL,
   completed_at TEXT
 );

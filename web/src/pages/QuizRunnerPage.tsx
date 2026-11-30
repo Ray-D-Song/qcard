@@ -1,4 +1,16 @@
-import { ArrowLeft, BrainCircuit, CheckCircle2, Sparkles, XCircle } from 'lucide-react'
+import type { AgentStepLog, QuizStatus } from '@qcard/shared'
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Bot,
+  BrainCircuit,
+  CheckCircle2,
+  Circle,
+  Loader2,
+  Sparkles,
+  Trash2,
+  XCircle,
+} from 'lucide-react'
 import * as React from 'react'
 import { RichContent } from '@/components/RichContent'
 import { Badge } from '@/components/ui/badge'
@@ -15,9 +27,12 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
   const [session, setSession] = React.useState<{
     id: string
     mode: string
-    status: 'in_progress' | 'completed'
+    status: QuizStatus
+    questionCount: number
     score: number | null
     aiFeedback: string
+    generationLogs: AgentStepLog[]
+    createdAt: string
   } | null>(null)
   const [questions, setQuestions] = React.useState<QuizQuestionItem[]>([])
   const [answers, setAnswers] = React.useState<Record<string, string>>({})
@@ -26,23 +41,51 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
   const [loading, setLoading] = React.useState(true)
   const [submitting, setSubmitting] = React.useState(false)
   const [generatingCards, setGeneratingCards] = React.useState(false)
+  const [elapsedSec, setElapsedSec] = React.useState(0)
   const [error, setError] = React.useState('')
 
+  const fetchQuiz = React.useCallback(async () => {
+    const res = await api.getQuiz(sessionId)
+    setSession(res.session)
+    setQuestions(res.questions)
+    setAnswers((prev) => {
+      if (Object.keys(prev).length > 0) return prev
+      const init: Record<string, string> = {}
+      for (const q of res.questions) {
+        if (q.userAnswer) init[q.id] = q.userAnswer
+      }
+      return init
+    })
+    return res
+  }, [sessionId])
+
   React.useEffect(() => {
-    api
-      .getQuiz(sessionId)
-      .then((res) => {
-        setSession(res.session)
-        setQuestions(res.questions)
-        const init: Record<string, string> = {}
-        for (const q of res.questions) {
-          if (q.userAnswer) init[q.id] = q.userAnswer
-        }
-        setAnswers(init)
-      })
+    setLoading(true)
+    fetchQuiz()
       .catch((err) => setError(err instanceof Error ? err.message : '加载测验失败'))
       .finally(() => setLoading(false))
-  }, [sessionId])
+  }, [fetchQuiz])
+
+  // Poll every 1s while Agent background task is generating questions
+  React.useEffect(() => {
+    if (session?.status !== 'generating') return
+    const pollTimer = window.setInterval(() => {
+      void fetchQuiz().catch(() => {})
+    }, 1000)
+    return () => window.clearInterval(pollTimer)
+  }, [session?.status, fetchQuiz])
+
+  // Live elapsed timer while generating
+  React.useEffect(() => {
+    if (session?.status !== 'generating') return
+    const updateElapsed = () => {
+      const start = new Date(session.createdAt).getTime()
+      setElapsedSec(Math.max(0, Math.round((Date.now() - start) / 1000)))
+    }
+    updateElapsed()
+    const timer = window.setInterval(updateElapsed, 1000)
+    return () => window.clearInterval(timer)
+  }, [session?.status, session?.createdAt])
 
   const answeredCount = questions.filter((q) => (answers[q.id] ?? '').trim().length > 0).length
 
@@ -88,8 +131,136 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
     }
   }
 
-  if (loading) return <div className="py-12 text-center text-muted-foreground">正在加载题目...</div>
+  const handleDeleteFailed = async () => {
+    await api.deleteQuiz(sessionId)
+    navigate(`/projects/${projectId}`)
+  }
+
+  if (loading) return <div className="py-12 text-center text-muted-foreground">正在连接测验状态...</div>
   if (!session) return <div className="py-12 text-center text-red-600">{error || '测验不存在'}</div>
+
+  const logs = session.generationLogs ?? []
+  const doneSteps = logs.filter((l) => l.status === 'done').length
+  const agentProgress = logs.length > 0 ? Math.round((doneSteps / logs.length) * 100) : 15
+
+  if (session.status === 'generating' || session.status === 'failed') {
+    const isFailed = session.status === 'failed'
+    return (
+      <div className="space-y-5 max-w-2xl mx-auto">
+        <div className="flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => navigate(`/projects/${projectId}`)}
+            className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground cursor-pointer"
+          >
+            <ArrowLeft className="h-4 w-4" /> 返回项目
+          </button>
+          <Badge variant={isFailed ? 'destructive' : 'default'}>
+            {isFailed ? '出题任务失败' : `后台出题中 · ${elapsedSec}s`}
+          </Badge>
+        </div>
+
+        <Card className={cn(isFailed ? 'border-red-200' : 'border-sky-200 bg-gradient-to-b from-sky-50/70 to-white')}>
+          <CardHeader>
+            <div className="flex items-center gap-2.5">
+              <div
+                className={cn(
+                  'h-10 w-10 rounded-xl flex items-center justify-center',
+                  isFailed ? 'bg-red-100 text-red-600' : 'bg-sky-600 text-white'
+                )}
+              >
+                {isFailed ? <AlertTriangle className="h-5 w-5" /> : <Bot className="h-5 w-5 animate-pulse" />}
+              </div>
+              <div>
+                <CardTitle className="text-lg">
+                  {isFailed ? 'AI 出题 Agent 执行中断' : 'AI 出题 Agent 正在为你命题'}
+                </CardTitle>
+                <CardDescription>
+                  {isFailed
+                    ? session.aiFeedback || '请检查 AI 模型配置后重新发起'
+                    : '任务已在服务端后台运行，刷新或离开页面后重新进入仍可恢复进度'}
+                </CardDescription>
+              </div>
+            </div>
+          </CardHeader>
+
+          <CardContent className="space-y-5">
+            {!isFailed && (
+              <div className="space-y-1.5">
+                <div className="flex justify-between text-xs text-muted-foreground">
+                  <span>Agent 执行进度</span>
+                  <span>
+                    {doneSteps} / {logs.length || 4} 阶段
+                  </span>
+                </div>
+                <Progress value={Math.max(12, agentProgress)} />
+              </div>
+            )}
+
+            <div className="space-y-3">
+              {logs.map((step) => (
+                <div
+                  key={step.step}
+                  className={cn(
+                    'rounded-xl border p-3.5 transition-colors bg-card',
+                    step.status === 'running' && 'border-sky-400 ring-1 ring-sky-200',
+                    step.status === 'error' && 'border-red-300 bg-red-50/50'
+                  )}
+                >
+                  <div className="flex items-start gap-2.5">
+                    <div className="mt-0.5 shrink-0">
+                      {step.status === 'done' ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                      ) : step.status === 'running' ? (
+                        <Loader2 className="h-4 w-4 text-sky-600 animate-spin" />
+                      ) : step.status === 'error' ? (
+                        <XCircle className="h-4 w-4 text-red-600" />
+                      ) : (
+                        <Circle className="h-4 w-4 text-slate-300" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-sm">{step.title}</span>
+                        <span className="text-[11px] text-muted-foreground">
+                          {step.status === 'done'
+                            ? '完成'
+                            : step.status === 'running'
+                              ? '执行中'
+                              : step.status === 'error'
+                                ? '失败'
+                                : '等待中'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-muted-foreground leading-relaxed">{step.detail}</p>
+                      {step.items && step.items.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {step.items.map((item, idx) => (
+                            <Badge key={idx} variant="secondary" className="text-[11px] font-normal">
+                              {item}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {isFailed && (
+              <div className="flex gap-2">
+                <Button onClick={() => navigate(`/projects/${projectId}`)}>返回项目重新出题</Button>
+                <Button variant="outline" className="text-red-600" onClick={() => void handleDeleteFailed()}>
+                  <Trash2 className="h-4 w-4" /> 删除记录
+                </Button>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    )
+  }
 
   const isCompleted = session.status === 'completed'
 

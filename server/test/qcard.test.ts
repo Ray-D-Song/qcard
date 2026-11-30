@@ -93,6 +93,32 @@ function extractCookie(res: Response): string {
   return raw.split(';')[0] ?? ''
 }
 
+async function waitForQuizReady(
+  app: ReturnType<typeof createApp>,
+  sessionId: string,
+  cookie: string
+) {
+  for (let i = 0; i < 40; i++) {
+    const res = await app.request(`/api/quizzes/${sessionId}`, {
+      headers: { Cookie: cookie },
+    })
+    const data = (await res.json()) as {
+      session: {
+        id: string
+        mode: string
+        status: string
+        generationLogs: Array<{ step: string; status: string }>
+      }
+      questions: Array<{ id: string }>
+    }
+    if (data.session.status !== 'generating') {
+      return data
+    }
+    await new Promise((r) => setTimeout(r, 15))
+  }
+  throw new Error('Timed out waiting for quiz generation')
+}
+
 describe('QCard POC End-to-End', () => {
   it('enforces first-user admin, registration toggle, and tenant isolation', async () => {
     const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
@@ -211,18 +237,21 @@ describe('QCard POC End-to-End', () => {
     })
     expect(upRes.status).toBe(201)
 
-    // Start quiz with no Memory Profile -> automatically runs diagnostic
+    // Start quiz with no Memory Profile -> returns 202 and runs diagnostic Agent in background
     const q1Res = await app.request(`/api/projects/${project.id}/quizzes`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
       body: JSON.stringify({ questionCount: 4 }),
     })
-    expect(q1Res.status).toBe(201)
-    const q1Data = (await q1Res.json()) as {
-      session: { id: string; mode: string }
-      questions: Array<{ id: string }>
-    }
-    expect(q1Data.session.mode).toBe('diagnostic')
+    expect(q1Res.status).toBe(202)
+    const q1Created = (await q1Res.json()) as { session: { id: string; mode: string; status: string } }
+    expect(q1Created.session.mode).toBe('diagnostic')
+    expect(q1Created.session.status).toBe('generating')
+
+    const q1Data = await waitForQuizReady(app, q1Created.session.id, cookie)
+    expect(q1Data.session.status).toBe('in_progress')
+    expect(q1Data.session.generationLogs).toHaveLength(4)
+    expect(q1Data.session.generationLogs.every((l) => l.status === 'done')).toBe(true)
     expect(q1Data.questions).toHaveLength(2)
 
     // Submit answers (first right, second wrong) -> Memory Profile v1
@@ -288,11 +317,10 @@ describe('QCard POC End-to-End', () => {
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
       body: JSON.stringify({ mode: 'weak_focus', questionCount: 4 }),
     })
-    const q2Data = (await q2Res.json()) as {
-      session: { id: string; mode: string }
-      questions: Array<{ id: string }>
-    }
-    expect(q2Data.session.mode).toBe('weak_focus')
+    expect(q2Res.status).toBe(202)
+    const q2Created = (await q2Res.json()) as { session: { id: string; mode: string } }
+    expect(q2Created.session.mode).toBe('weak_focus')
+    const q2Data = await waitForQuizReady(app, q2Created.session.id, cookie)
 
     const sub2Res = await app.request(`/api/quizzes/${q2Data.session.id}/submit`, {
       method: 'POST',
@@ -434,15 +462,11 @@ describe('QCard POC End-to-End', () => {
       headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
       body: JSON.stringify({ questionCount: 3 }),
     })
-    const qData = (await qRes.json()) as { questions: Array<{ id: string }> }
-    await app.request(`/api/quizzes/${qData.questions[0] ? '' : ''}`, { method: 'GET' })
+    expect(qRes.status).toBe(202)
+    const qCreated = (await qRes.json()) as { session: { id: string } }
+    const qData = await waitForQuizReady(app, qCreated.session.id, cookie1)
 
-    const quizListRes = await app.request(`/api/projects/${project.id}/quizzes`, {
-      headers: { Cookie: cookie1 },
-    })
-    const { quizzes } = (await quizListRes.json()) as { quizzes: Array<{ id: string }> }
-
-    await app.request(`/api/quizzes/${quizzes[0]!.id}/submit`, {
+    await app.request(`/api/quizzes/${qCreated.session.id}/submit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
       body: JSON.stringify({ answers: [{ questionId: qData.questions[0]!.id, userAnswer: '正确' }] }),

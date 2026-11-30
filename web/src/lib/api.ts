@@ -1,4 +1,4 @@
-import type { ConceptMastery, ReviewRating, UserAiConfig } from '@qcard/shared'
+import type { AgentStepLog, ConceptMastery, QuizStatus, ReviewRating, UserAiConfig } from '@qcard/shared'
 
 export interface UserInfo {
   id: string
@@ -228,10 +228,11 @@ export const api = {
       quizzes: Array<{
         id: string
         mode: 'diagnostic' | 'practice' | 'weak_focus'
-        status: 'in_progress' | 'completed'
+        status: QuizStatus
         questionCount: number
         score: number | null
         aiFeedback: string
+        generationLogs: AgentStepLog[]
         createdAt: string
         completedAt: string | null
       }>
@@ -241,8 +242,14 @@ export const api = {
     data: { mode?: 'diagnostic' | 'practice' | 'weak_focus'; questionCount: number; focusTopic?: string }
   ) =>
     request<{
-      session: { id: string; projectId: string; mode: string; status: string; questionCount: number }
-      questions: QuizQuestionItem[]
+      session: {
+        id: string
+        projectId: string
+        mode: string
+        status: QuizStatus
+        questionCount: number
+        generationLogs: AgentStepLog[]
+      }
     }>(`/projects/${projectId}/quizzes`, { method: 'POST', body: JSON.stringify(data) }),
   getQuiz: (sessionId: string) =>
     request<{
@@ -250,13 +257,16 @@ export const api = {
         id: string
         projectId: string
         mode: 'diagnostic' | 'practice' | 'weak_focus'
-        status: 'in_progress' | 'completed'
+        status: QuizStatus
         questionCount: number
         score: number | null
         aiFeedback: string
+        generationLogs: AgentStepLog[]
+        createdAt: string
       }
       questions: QuizQuestionItem[]
     }>(`/quizzes/${sessionId}`),
+  deleteQuiz: (sessionId: string) => request<{ ok: boolean }>(`/quizzes/${sessionId}`, { method: 'DELETE' }),
   submitQuiz: (sessionId: string, answers: Array<{ questionId: string; userAnswer: string }>) =>
     request<{
       score: number

@@ -124,10 +124,14 @@ export const quizSessions = sqliteTable('quiz_sessions', {
     .notNull()
     .references(() => users.id, { onDelete: 'cascade' }),
   mode: text('mode').$type<'diagnostic' | 'practice' | 'weak_focus'>().notNull(),
-  status: text('status').$type<'in_progress' | 'completed'>().notNull().default('in_progress'),
+  status: text('status')
+    .$type<'generating' | 'in_progress' | 'completed' | 'failed'>()
+    .notNull()
+    .default('in_progress'),
   questionCount: integer('question_count').notNull(),
   score: real('score'),
   aiFeedback: text('ai_feedback').notNull().default(''),
+  generationLogJson: text('generation_log_json').notNull().default('[]'),
   createdAt: text('created_at').notNull(),
   completedAt: text('completed_at'),
 })

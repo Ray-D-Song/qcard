@@ -3,8 +3,11 @@ import { type WorkerBindings, createCloudflareDeps } from '../adapters/cloudflar
 import { createApp } from '../app.js'
 
 const app = createApp((c) => {
-  const env = (c as unknown as { env: WorkerBindings }).env
-  return createCloudflareDeps(env, c.req.url)
+  const ctxObj = c as unknown as { env: WorkerBindings; executionCtx?: ExecutionContext }
+  const waitUntil = ctxObj.executionCtx
+    ? (p: Promise<unknown>) => ctxObj.executionCtx!.waitUntil(p)
+    : undefined
+  return createCloudflareDeps(ctxObj.env, c.req.url, waitUntil)
 })
 
 export default {

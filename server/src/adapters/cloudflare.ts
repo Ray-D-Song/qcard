@@ -62,6 +62,12 @@ async function ensureD1Ready(d1: D1Database, envJwtSecret?: string): Promise<str
       if ((results?.length ?? 0) < 2) {
         await d1.batch(SCHEMA_STATEMENTS.map((stmt) => d1.prepare(stmt)))
       }
+      const cols = await d1.prepare('PRAGMA table_info(quiz_sessions)').all<{ name: string }>()
+      if (!cols.results?.some((c) => c.name === 'generation_log_json')) {
+        await d1
+          .prepare("ALTER TABLE quiz_sessions ADD COLUMN generation_log_json TEXT NOT NULL DEFAULT '[]'")
+          .run()
+      }
     })().catch((err) => {
       cachedSchemaInit = null
       throw err
@@ -117,7 +123,8 @@ function getWorkerSqlJs(): Promise<SqlJsStatic> {
 
 export async function createCloudflareDeps(
   env: WorkerBindings,
-  requestUrl: string
+  requestUrl: string,
+  waitUntil?: (promise: Promise<unknown>) => void
 ): Promise<RuntimeContextDeps> {
   const jwtSecret = await ensureD1Ready(env.DB, env.JWT_SECRET)
   const db = drizzle(env.DB, { schema }) as unknown as QCardDb
@@ -139,5 +146,6 @@ export async function createCloudflareDeps(
     },
     getSqlJs: getWorkerSqlJs,
     isSecureCookie: isHttps,
+    waitUntil,
   }
 }

@@ -138,5 +138,10 @@ export function createNodeDeps(options?: {
     },
     getSqlJs: getNodeSqlJs,
     isSecureCookie: process.env.NODE_ENV === 'production' && process.env.COOKIE_SECURE !== 'false',
+    waitUntil: (promise) => {
+      promise.catch((err) => {
+        console.error('[QCard Background Task Error]', err)
+      })
+    },
   }
 }
