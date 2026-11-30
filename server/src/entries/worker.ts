@@ -1,6 +1,18 @@
 import type { ExecutionContext } from '@cloudflare/workers-types'
+import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers'
 import { type WorkerBindings, createCloudflareDeps } from '../adapters/cloudflare.js'
+import type { QuizJobParams } from '../adapters/types.js'
 import { createApp } from '../app.js'
+import { executeQuizAgentJob } from '../workflows/quiz-workflow.js'
+
+export class QuizWorkflow extends WorkflowEntrypoint<WorkerBindings, QuizJobParams> {
+  async run(event: WorkflowEvent<QuizJobParams>, step: WorkflowStep): Promise<void> {
+    const deps = await createCloudflareDeps(this.env, 'https://workflow.local')
+    await executeQuizAgentJob(deps, event.payload, {
+      do: (name, fn) => step.do(name, fn as never) as Promise<never>,
+    })
+  }
+}
 
 const app = createApp((c) => {
   const ctxObj = c as unknown as { env: WorkerBindings; executionCtx?: ExecutionContext }

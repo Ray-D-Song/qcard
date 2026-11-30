@@ -19,7 +19,7 @@ import {
 import { newId, nowIso } from '../lib/crypto.js'
 import { requireAuth } from '../middleware/auth.js'
 import {
-  type AiCompletionRunner,
+  type AiToolRunner,
   aiGenerateFlashcards,
   resolveUserAiTarget,
 } from '../services/ai.js'
@@ -63,7 +63,7 @@ function serializeCard(row: typeof flashcards.$inferSelect) {
   }
 }
 
-export function createCardRoutes(aiRunner?: AiCompletionRunner) {
+export function createCardRoutes(aiRunner?: AiToolRunner) {
   const routes = new Hono<{ Variables: AppVariables }>()
   routes.use('*', requireAuth)
 
@@ -137,7 +137,11 @@ export function createCardRoutes(aiRunner?: AiCompletionRunner) {
       if (!project) return c.json({ error: '项目不存在' }, 404)
 
       const chunks = await db
-        .select({ heading: documentChunks.heading, content: documentChunks.content })
+        .select({
+          chunkIndex: documentChunks.chunkIndex,
+          heading: documentChunks.heading,
+          content: documentChunks.content,
+        })
         .from(documentChunks)
         .where(and(eq(documentChunks.projectId, projectId), eq(documentChunks.userId, user.id)))
         .orderBy(asc(documentChunks.chunkIndex))

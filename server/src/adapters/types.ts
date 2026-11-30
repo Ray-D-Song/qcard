@@ -27,6 +27,15 @@ export interface SystemAiConfig {
   cfApiToken?: string
 }
 
+export interface QuizJobParams {
+  sessionId: string
+  projectId: string
+  userId: string
+  mode: 'diagnostic' | 'practice' | 'weak_focus'
+  questionCount: number
+  focusTopic?: string
+}
+
 export interface RuntimeContextDeps {
   runtime: 'node' | 'cloudflare'
   db: QCardDb
@@ -36,6 +45,7 @@ export interface RuntimeContextDeps {
   getSqlJs: () => Promise<SqlJsStatic>
   isSecureCookie: boolean
   waitUntil?: (promise: Promise<unknown>) => void
+  dispatchQuizJob?: (params: QuizJobParams) => Promise<void>
 }
 
 export type AppVariables = {

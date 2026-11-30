@@ -1,4 +1,5 @@
 import {
+  type AgentStepLog,
   type ConceptMastery,
   DEFAULT_CF_AI_MODEL,
   type MemoryProfileData,
@@ -8,7 +9,6 @@ import {
   computeConceptStatus,
 } from '@qcard/shared'
 import { eq } from 'drizzle-orm'
-import { jsonrepair } from 'jsonrepair'
 import { z } from 'zod'
 import type { QCardDb, SystemAiConfig } from '../adapters/types.js'
 import { systemSettings, users } from '../db/schema.js'
@@ -22,60 +22,80 @@ export interface ResolvedAiTarget {
   cfApiToken?: string
 }
 
-const GeneratedQuizPayloadSchema = z.object({
-  questions: z
-    .array(
-      z.object({
-        conceptName: z.string().min(1),
-        conceptDescription: z.string().default(''),
-        questionType: z.enum(['mcq', 'boolean', 'short_answer']),
-        prompt: z.string().min(1),
-        options: z.array(z.string()).default([]),
-        correctAnswer: z.string().min(1),
-        explanation: z.string().default(''),
-      })
-    )
-    .min(1),
+export interface AgentToolDefinition {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+}
+
+export interface AgentToolCall {
+  id: string
+  name: string
+  arguments: Record<string, unknown>
+}
+
+export type AgentChatMessage =
+  | { role: 'system' | 'user'; content: string }
+  | {
+      role: 'assistant'
+      content: string | null
+      tool_calls?: Array<{
+        id: string
+        type: 'function'
+        function: { name: string; arguments: string }
+      }>
+    }
+  | { role: 'tool'; tool_call_id: string; name: string; content: string }
+
+export interface AgentTurnResult {
+  assistantText: string
+  reasoningSnippet: string
+  toolCalls: AgentToolCall[]
+}
+
+export interface AiToolRunner {
+  runTurn(
+    target: ResolvedAiTarget,
+    messages: AgentChatMessage[],
+    tools: AgentToolDefinition[],
+    cfAiBinding?: SystemAiConfig['cfAiBinding']
+  ): Promise<AgentTurnResult>
+}
+
+const AddQuestionArgsSchema = z.object({
+  conceptName: z.string().min(1),
+  conceptDescription: z.string().default(''),
+  questionType: z.enum(['mcq', 'boolean', 'short_answer']),
+  prompt: z.string().min(1),
+  options: z.array(z.string()).default([]),
+  correctAnswer: z.string().min(1),
+  explanation: z.string().default(''),
 })
 
-const EvaluatedQuizPayloadSchema = z.object({
+const GradeQuestionArgsSchema = z.object({
+  questionId: z.string().min(1),
+  isCorrect: z.boolean(),
+  gradingNote: z.string().default(''),
+})
+
+const UpdateConceptMasteryArgsSchema = z.object({
+  name: z.string().min(1),
+  description: z.string().default(''),
+  suggestedMastery: z.number().min(0).max(100),
+  misconceptions: z.array(z.string()).default([]),
+})
+
+const CommitMemoryProfileArgsSchema = z.object({
   overallSummary: z.string().min(1),
   deltaSummary: z.string().default(''),
-  questionGrades: z
-    .array(
-      z.object({
-        questionId: z.string(),
-        isCorrect: z.boolean(),
-        scoreRatio: z.number().min(0).max(1).default(0),
-        gradingNote: z.string().default(''),
-      })
-    )
-    .default([]),
-  conceptUpdates: z
-    .array(
-      z.object({
-        name: z.string().min(1),
-        description: z.string().default(''),
-        masteryDelta: z.number().optional(),
-        suggestedMastery: z.number().min(0).max(100),
-        misconceptions: z.array(z.string()).default([]),
-      })
-    )
-    .default([]),
 })
 
-const GeneratedCardsPayloadSchema = z.object({
-  cards: z
-    .array(
-      z.object({
-        conceptName: z.string().min(1),
-        cardType: z.enum(['basic', 'cloze']).default('basic'),
-        front: z.string().min(1),
-        back: z.string().min(1),
-        tags: z.array(z.string()).default([]),
-      })
-    )
-    .min(1),
+const CreateFlashcardArgsSchema = z.object({
+  conceptName: z.string().min(1),
+  cardType: z.enum(['basic', 'cloze']).default('basic'),
+  front: z.string().min(1),
+  back: z.string().min(1),
+  tags: z.array(z.string()).default([]),
 })
 
 export async function resolveUserAiTarget(
@@ -166,358 +186,549 @@ export async function resolveUserAiTarget(
   )
 }
 
-function extractJsonText(raw: string): string {
-  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
-  const fenceMatch = withoutThink.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  if (fenceMatch?.[1]) {
-    return fenceMatch[1].trim()
+function parseToolArgs(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>
   }
-  const firstBrace = withoutThink.indexOf('{')
-  const lastBrace = withoutThink.lastIndexOf('}')
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    return withoutThink.slice(firstBrace, lastBrace + 1)
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!trimmed) return {}
+    return JSON.parse(trimmed) as Record<string, unknown>
   }
-  return withoutThink
+  return {}
 }
 
-function parseJsonWithRepair(raw: string): unknown {
-  const extracted = extractJsonText(raw)
-  try {
-    return JSON.parse(extracted)
-  } catch {
-    return JSON.parse(jsonrepair(extracted))
-  }
-}
-
-export interface AiStreamProgress {
-  receivedChars: number
-  detectedConcepts: string[]
-}
-
-export interface AiCompletionRunner {
-  completeJson<T>(
-    target: ResolvedAiTarget,
-    messages: Array<{ role: 'system' | 'user'; content: string }>,
-    schema: z.ZodType<T, z.ZodTypeDef, unknown>,
-    cfAiBinding?: SystemAiConfig['cfAiBinding'],
-    onProgress?: (info: AiStreamProgress) => void | Promise<void>
-  ): Promise<T>
-}
-
-function detectConceptsInPartialJson(buffer: string): string[] {
-  const found: string[] = []
-  for (const m of buffer.matchAll(/"conceptName"\s*:\s*"([^"]+)"/g)) {
-    if (m[1] && !found.includes(m[1])) {
-      found.push(m[1])
-    }
-  }
-  return found
-}
-
-async function readSseBody(
-  body: ReadableStream<Uint8Array>,
-  onProgress?: (info: AiStreamProgress) => void | Promise<void>
-): Promise<string> {
-  const reader = body.getReader()
-  const decoder = new TextDecoder()
-  let sseBuffer = ''
-  let content = ''
-  let reasoningChars = 0
-  let lastReportAt = 0
-
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    sseBuffer += decoder.decode(value, { stream: true })
-    const lines = sseBuffer.split('\n')
-    sseBuffer = lines.pop() ?? ''
-
-    for (const rawLine of lines) {
-      const line = rawLine.trim()
-      if (!line.startsWith('data:')) continue
-      const payload = line.slice(5).trim()
-      if (!payload || payload === '[DONE]') continue
-      try {
-        const parsed = JSON.parse(payload) as {
-          response?: string
-          choices?: Array<{
-            delta?: { content?: string; reasoning_content?: string }
-            message?: { content?: string }
-          }>
-        }
-        const delta =
-          parsed.choices?.[0]?.delta?.content ??
-          parsed.choices?.[0]?.message?.content ??
-          (typeof parsed.response === 'string' ? parsed.response : '')
-        const reasoningDelta = parsed.choices?.[0]?.delta?.reasoning_content ?? ''
-        if (reasoningDelta) reasoningChars += reasoningDelta.length
-        if (delta) content += delta
-
-        const totalChars = content.length + reasoningChars
-        const now = Date.now()
-        if (onProgress && totalChars > 0 && now - lastReportAt >= 650) {
-          lastReportAt = now
-          await onProgress({
-            receivedChars: totalChars,
-            detectedConcepts: detectConceptsInPartialJson(content),
-          })
-        }
-      } catch {
-        // Ignore partial SSE JSON chunks
-      }
-    }
-  }
-
-  if (onProgress) {
-    await onProgress({
-      receivedChars: content.length + reasoningChars,
-      detectedConcepts: detectConceptsInPartialJson(content),
+function extractThinkSnippet(rawText: string): { cleanText: string; reasoning: string } {
+  const thinks: string[] = []
+  const cleanText = rawText
+    .replace(/<think>([\s\S]*?)<\/think>/gi, (_full, inner: string) => {
+      if (inner.trim()) thinks.push(inner.trim())
+      return ''
     })
+    .trim()
+  return {
+    cleanText,
+    reasoning: thinks.join('\n').slice(0, 240),
   }
-  return content
 }
 
-async function readOpenAiStream(
-  res: Response,
-  onProgress?: (info: AiStreamProgress) => void | Promise<void>
-): Promise<string> {
-  const ctype = res.headers.get('content-type') ?? ''
-  if (!ctype.includes('text/event-stream') || !res.body) {
-    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> }
-    return data.choices?.[0]?.message?.content ?? ''
+function normalizeProviderResponse(resp: unknown): AgentTurnResult {
+  const data = (resp ?? {}) as {
+    response?: string | null
+    tool_calls?: Array<{
+      id?: string
+      name?: string
+      arguments?: unknown
+      function?: { name?: string; arguments?: unknown }
+    }>
+    choices?: Array<{
+      message?: {
+        content?: string | null
+        reasoning_content?: string | null
+        tool_calls?: Array<{
+          id?: string
+          name?: string
+          arguments?: unknown
+          function?: { name?: string; arguments?: unknown }
+        }>
+      }
+    }>
   }
-  return readSseBody(res.body, onProgress)
+
+  const msg = data.choices?.[0]?.message
+  const rawContent = msg?.content ?? (typeof data.response === 'string' ? data.response : '') ?? ''
+  const { cleanText, reasoning } = extractThinkSnippet(rawContent)
+  const rawReasoning = msg?.reasoning_content?.trim() || reasoning
+  const rawCalls = msg?.tool_calls ?? data.tool_calls ?? []
+
+  const toolCalls: AgentToolCall[] = []
+  for (let i = 0; i < rawCalls.length; i++) {
+    const tc = rawCalls[i]!
+    const name = tc.function?.name ?? tc.name ?? ''
+    if (!name) continue
+    const rawArgs = tc.function ? tc.function.arguments : tc.arguments
+    try {
+      toolCalls.push({
+        id: tc.id || `call_${crypto.randomUUID().slice(0, 8)}_${i}`,
+        name,
+        arguments: parseToolArgs(rawArgs),
+      })
+    } catch {
+      // Skip unparseable tool call so caller can inform model via tool error if needed
+    }
+  }
+
+  return {
+    assistantText: cleanText,
+    reasoningSnippet: rawReasoning.slice(0, 240),
+    toolCalls,
+  }
 }
 
-export const defaultAiRunner: AiCompletionRunner = {
-  async completeJson(target, messages, schema, cfAiBinding, onProgress) {
-    let lastError: unknown
-    const startedAt = Date.now()
+export const defaultAiToolRunner: AiToolRunner = {
+  async runTurn(target, messages, tools, cfAiBinding) {
+    const openAiTools = tools.map((t) => ({
+      type: 'function' as const,
+      function: {
+        name: t.name,
+        description: t.description,
+        parameters: t.parameters,
+      },
+    }))
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (attempt > 0 && Date.now() - startedAt > 12_000) {
-        break
-      }
-      try {
-        let content = ''
-
-        if (target.kind === 'cloudflare_binding') {
-          if (!cfAiBinding) throw new Error('Cloudflare AI binding 不可用')
-          const input: Record<string, unknown> = {
-            messages,
-            response_format: { type: 'json_object' },
-            max_tokens: 3072,
-            temperature: 0.3,
-          }
-          if (target.model.includes('qwen3.8')) {
-            input.reasoning_effort = 'low'
-          }
-          if (onProgress) {
-            input.stream = true
-          }
-
-          const resp = (await cfAiBinding.run(target.model, input)) as
-            | ReadableStream<Uint8Array>
-            | { response?: unknown; choices?: Array<{ message?: { content?: string } }> }
-
-          if (resp instanceof ReadableStream) {
-            content = await readSseBody(resp, onProgress)
-          } else if (typeof resp?.response === 'string') {
-            content = resp.response
-          } else if (resp?.response && typeof resp.response === 'object') {
-            content = JSON.stringify(resp.response)
-          } else if (resp?.choices?.[0]?.message?.content) {
-            content = resp.choices[0].message.content
-          } else {
-            content = JSON.stringify(resp)
-          }
-        } else if (target.kind === 'cloudflare_rest') {
-          const res = await fetch(
-            `https://api.cloudflare.com/client/v4/accounts/${target.cfAccountId}/ai/v1/chat/completions`,
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${target.cfApiToken}`,
-              },
-              body: JSON.stringify({
-                model: target.model,
-                messages,
-                response_format: { type: 'json_object' },
-                max_tokens: 3072,
-                temperature: 0.3,
-                stream: Boolean(onProgress),
-              }),
-            }
-          )
-          if (!res.ok) {
-            const errText = await res.text()
-            throw new Error(`Cloudflare AI 请求失败 (${res.status}): ${errText}`)
-          }
-          content = await readOpenAiStream(res, onProgress)
-        } else {
-          const endpoint = target.baseUrl!.endsWith('/chat/completions')
-            ? target.baseUrl!
-            : `${target.baseUrl}/chat/completions`
-          const res = await fetch(endpoint, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${target.apiKey}`,
-            },
-            body: JSON.stringify({
-              model: target.model,
-              messages,
-              response_format: { type: 'json_object' },
-              max_tokens: 3072,
-              temperature: 0.3,
-              stream: Boolean(onProgress),
-            }),
-          })
-          if (!res.ok) {
-            const errText = await res.text()
-            throw new Error(`AI 服务请求失败 (${res.status}): ${errText}`)
-          }
-          content = await readOpenAiStream(res, onProgress)
-        }
-
-        const parsedJson = parseJsonWithRepair(content)
-        return schema.parse(parsedJson)
-      } catch (err) {
-        lastError = err
-      }
+    if (target.kind === 'cloudflare_binding') {
+      if (!cfAiBinding) throw new Error('Cloudflare AI binding 不可用')
+      const resp = await cfAiBinding.run(target.model, {
+        messages,
+        tools: openAiTools,
+        max_tokens: 4096,
+        temperature: 0.3,
+      })
+      return normalizeProviderResponse(resp)
     }
 
-    throw lastError instanceof Error ? lastError : new Error('AI 返回结构解析失败')
+    const endpoint =
+      target.kind === 'cloudflare_rest'
+        ? `https://api.cloudflare.com/client/v4/accounts/${target.cfAccountId}/ai/v1/chat/completions`
+        : target.baseUrl!.endsWith('/chat/completions')
+          ? target.baseUrl!
+          : `${target.baseUrl}/chat/completions`
+
+    const apiKey = target.kind === 'cloudflare_rest' ? target.cfApiToken : target.apiKey
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: target.model,
+        messages,
+        tools: openAiTools,
+        tool_choice: 'auto',
+        max_tokens: 4096,
+        temperature: 0.3,
+      }),
+    })
+
+    if (!res.ok) {
+      const errText = await res.text()
+      throw new Error(`AI 服务请求失败 (${res.status}): ${errText}`)
+    }
+
+    const json = await res.json()
+    return normalizeProviderResponse(json)
   },
 }
 
-export function selectContextWithMeta(
-  chunks: Array<{ heading: string; content: string }>,
-  priorityKeywords: string[] = [],
-  maxTotalChars = 7_500
-): { context: string; headings: string[]; chunkCount: number; totalChars: number } {
-  const scored = chunks.map((chunk, idx) => {
-    const text = `${chunk.heading}\n${chunk.content}`.toLowerCase()
-    const hits = priorityKeywords.reduce(
-      (acc, kw) => (kw && text.includes(kw.toLowerCase()) ? acc + 1 : acc),
-      0
+export interface KnowledgeChunkItem {
+  chunkIndex: number
+  heading: string
+  content: string
+  filename?: string
+}
+
+function buildKnowledgeTools(): AgentToolDefinition[] {
+  return [
+    {
+      name: 'list_knowledge_sections',
+      description: '列出项目知识库中的所有文档章节目录和分块索引，便于决定接下来读取哪些章节。',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+    {
+      name: 'read_knowledge_chunks',
+      description: '按分块索引读取知识库完整原文内容（含 Markdown 配图链接）。每次最多传入 4 个索引。',
+      parameters: {
+        type: 'object',
+        properties: {
+          indices: {
+            type: 'array',
+            items: { type: 'integer' },
+            description: '要读取的分块编号数组，例如 [0, 1, 2]',
+          },
+        },
+        required: ['indices'],
+      },
+    },
+    {
+      name: 'search_knowledge',
+      description: '按关键词在全部知识库分块中检索相关段落，返回命中的分块索引及摘要。',
+      parameters: {
+        type: 'object',
+        properties: {
+          keyword: { type: 'string', description: '检索关键词' },
+        },
+        required: ['keyword'],
+      },
+    },
+  ]
+}
+
+function executeKnowledgeTool(
+  name: string,
+  args: Record<string, unknown>,
+  chunks: KnowledgeChunkItem[]
+): { handled: boolean; resultText: string; logSummary?: string } {
+  if (name === 'list_knowledge_sections') {
+    const toc = chunks.map(
+      (c, idx) =>
+        `[${idx}] ${c.filename ? `${c.filename} / ` : ''}${c.heading || '正文'} (${c.content.length}字)`
     )
-    return { chunk, idx, hits }
-  })
-
-  if (priorityKeywords.length > 0) {
-    scored.sort((a, b) => b.hits - a.hits || a.idx - b.idx)
-  }
-
-  let total = 0
-  const selected: string[] = []
-  const headings: string[] = []
-  for (const item of scored) {
-    const formatted = `### [${item.chunk.heading}]\n${item.chunk.content}`
-    if (total + formatted.length > maxTotalChars && selected.length > 0) break
-    selected.push(formatted)
-    if (item.chunk.heading && !headings.includes(item.chunk.heading)) {
-      headings.push(item.chunk.heading)
+    return {
+      handled: true,
+      resultText: JSON.stringify({ totalChunks: chunks.length, sections: toc }),
+      logSummary: `查看知识库目录（共 ${chunks.length} 个分块）`,
     }
-    total += formatted.length
   }
-  return {
-    context: selected.join('\n\n---\n\n'),
-    headings,
-    chunkCount: selected.length,
-    totalChars: total,
+
+  if (name === 'read_knowledge_chunks') {
+    const rawIndices = Array.isArray(args.indices) ? args.indices : []
+    const indices = rawIndices
+      .map((v) => Number(v))
+      .filter((n) => Number.isInteger(n) && n >= 0 && n < chunks.length)
+      .slice(0, 4)
+    const items = indices.map((idx) => ({
+      index: idx,
+      heading: chunks[idx]!.heading,
+      content: chunks[idx]!.content,
+    }))
+    return {
+      handled: true,
+      resultText: JSON.stringify({ chunks: items }),
+      logSummary: `阅读分块 ${indices.map((i) => `[${i}] ${chunks[i]!.heading}`).join('、')}`,
+    }
+  }
+
+  if (name === 'search_knowledge') {
+    const keyword = String(args.keyword ?? '').trim().toLowerCase()
+    const matches = chunks
+      .map((c, idx) => ({ idx, heading: c.heading, content: c.content }))
+      .filter((c) => !keyword || c.heading.toLowerCase().includes(keyword) || c.content.toLowerCase().includes(keyword))
+      .slice(0, 8)
+      .map((c) => ({
+        index: c.idx,
+        heading: c.heading,
+        snippet: c.content.slice(0, 220),
+      }))
+    return {
+      handled: true,
+      resultText: JSON.stringify({ keyword, matches }),
+      logSummary: `检索关键词「${keyword}」命中 ${matches.length} 处`,
+    }
+  }
+
+  return { handled: false, resultText: '' }
+}
+
+function appendAssistantAndToolMessages(
+  messages: AgentChatMessage[],
+  turn: AgentTurnResult,
+  toolOutputs: Array<{ id: string; name: string; output: string }>
+) {
+  messages.push({
+    role: 'assistant',
+    content: turn.assistantText || null,
+    tool_calls: turn.toolCalls.map((tc) => ({
+      id: tc.id,
+      type: 'function',
+      function: { name: tc.name, arguments: JSON.stringify(tc.arguments) },
+    })),
+  })
+  for (const out of toolOutputs) {
+    messages.push({
+      role: 'tool',
+      tool_call_id: out.id,
+      name: out.name,
+      content: out.output,
+    })
   }
 }
 
-function selectContextChunks(
-  chunks: Array<{ heading: string; content: string }>,
-  priorityKeywords: string[] = [],
-  maxTotalChars = 14_000
-): string {
-  return selectContextWithMeta(chunks, priorityKeywords, maxTotalChars).context
+export interface AgentStepExecutor {
+  do<T>(name: string, fn: () => Promise<T>): Promise<T>
 }
 
-export async function aiGenerateQuiz(options: {
+export interface GeneratedQuestionRecord {
+  conceptName: string
+  conceptDescription: string
+  questionType: QuestionType
+  prompt: string
+  options: string[]
+  correctAnswer: string
+  explanation: string
+}
+
+export async function runQuizAgent(options: {
   target: ResolvedAiTarget
   cfAiBinding?: SystemAiConfig['cfAiBinding']
-  runner?: AiCompletionRunner
+  runner?: AiToolRunner
+  stepExecutor?: AgentStepExecutor
   projectTitle: string
   mode: QuizMode
   questionCount: number
   focusTopic?: string
-  chunks: Array<{ heading: string; content: string }>
+  chunks: KnowledgeChunkItem[]
   currentProfile: MemoryProfileData | null
-  precomputedContext?: string
-  onProgress?: (info: AiStreamProgress) => void | Promise<void>
-}): Promise<z.infer<typeof GeneratedQuizPayloadSchema>> {
-  const runner = options.runner ?? defaultAiRunner
+  onQuestionAdded?: (question: GeneratedQuestionRecord, orderIndex: number) => Promise<void>
+  onLogUpdate?: (logs: AgentStepLog[]) => Promise<void>
+}): Promise<{ questions: GeneratedQuestionRecord[]; summary: string }> {
+  const runner = options.runner ?? defaultAiToolRunner
+  const stepExec: AgentStepExecutor = options.stepExecutor ?? {
+    do: async (_name, fn) => fn(),
+  }
+
   const weakConcepts =
     options.currentProfile?.concepts
       .filter((c) => c.status === 'weak' || c.status === 'unassessed' || c.status === 'learning')
       .sort((a, b) => a.mastery - b.mastery) ?? []
 
-  const priorityKeywords = [
-    ...(options.focusTopic ? [options.focusTopic] : []),
-    ...weakConcepts.slice(0, 5).map((c) => c.name),
+  const ts0 = new Date().toISOString()
+  let logs: AgentStepLog[] = [
+    {
+      step: 'agent_planning',
+      title: '初始化出题 Agent 与策略',
+      status: 'done',
+      detail:
+        options.mode === 'diagnostic'
+          ? `无历史记忆档案，启动摸底诊断 Agent（目标 ${options.questionCount} 题，知识库共 ${options.chunks.length} 个分块）`
+          : `已读取记忆档案（综合掌握度 ${Math.round(options.currentProfile?.overallMastery ?? 0)}%），模型：${options.target.model}`,
+      items: weakConcepts.slice(0, 5).map((c) => `关注薄弱点：${c.name} (${Math.round(c.mastery)}%)`),
+      updatedAt: ts0,
+    },
+    {
+      step: 'agent_exploring',
+      title: 'Agent 自主检索与阅读资料',
+      status: 'running',
+      detail: '等待 Agent 调用知识库工具...',
+      updatedAt: ts0,
+    },
+    {
+      step: 'agent_drafting',
+      title: 'Agent 调用工具逐题生成题目',
+      status: 'pending',
+      detail: `目标 ${options.questionCount} 题`,
+      updatedAt: ts0,
+    },
+    {
+      step: 'agent_finalizing',
+      title: '完成测验构建并就绪',
+      status: 'pending',
+      detail: '等待 Agent 调用 finish_quiz...',
+      updatedAt: ts0,
+    },
   ]
-  const context = options.precomputedContext ?? selectContextChunks(options.chunks, priorityKeywords)
 
-  const modeInstruction =
+  const patchLog = async (stepName: string, patch: Partial<AgentStepLog>) => {
+    const now = new Date().toISOString()
+    logs = logs.map((s) => (s.step === stepName ? { ...s, ...patch, updatedAt: now } : s))
+    if (options.onLogUpdate) {
+      await options.onLogUpdate(logs)
+    }
+  }
+
+  await options.onLogUpdate?.(logs)
+
+  const tools: AgentToolDefinition[] = [
+    ...buildKnowledgeTools(),
+    {
+      name: 'add_quiz_question',
+      description: '向当前测验添加一道结构化题目（每次调用添加 1 道题，严格校验字段）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          conceptName: { type: 'string', description: '知识点名称（3-20字）' },
+          conceptDescription: { type: 'string', description: '一句话说明该知识点' },
+          questionType: { type: 'string', enum: ['mcq', 'boolean', 'short_answer'] },
+          prompt: {
+            type: 'string',
+            description: '题干；若资料包含关联图片链接 ![描述](/api/projects/.../assets/...)，可原样放入题干中',
+          },
+          options: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'mcq 提供 4 个选项；boolean 提供 ["正确", "错误"]；short_answer 提供 []',
+          },
+          correctAnswer: {
+            type: 'string',
+            description: 'mcq 必须与 options 某一项完全一致；boolean 为 "正确" 或 "错误"；short_answer 为参考要点',
+          },
+          explanation: { type: 'string', description: '详细解析与资料依据' },
+        },
+        required: ['conceptName', 'questionType', 'prompt', 'options', 'correctAnswer', 'explanation'],
+      },
+    },
+    {
+      name: 'finish_quiz',
+      description: '当所有题目都已通过 add_quiz_question 添加完毕后调用此工具结束出题。',
+      parameters: {
+        type: 'object',
+        properties: {
+          summary: { type: 'string', description: '本次出题覆盖知识点总结' },
+        },
+        required: ['summary'],
+      },
+    },
+  ]
+
+  const modePrompt =
     options.mode === 'diagnostic'
-      ? '这是首次【摸底测验】，请均匀覆盖资料的核心概念（从基础到关键细节），用于诊断学习者当前知识掌握程度。'
+      ? '这是首次【摸底诊断测验】，请先调用 list_knowledge_sections 浏览完整资料目录，再用 read_knowledge_chunks 抽样阅读不同章节，均匀覆盖核心知识点来出题。'
       : options.mode === 'weak_focus'
-        ? `这是【薄弱项强化测验】，请重点针对记忆档案中的薄弱/未掌握概念出题：${weakConcepts.map((c) => `${c.name}(${c.mastery}%)`).join('、') || '核心概念'}。`
-        : '这是【综合做题巩固】，请结合资料与当前记忆档案，出题检验理解深度与应用能力。'
+        ? `这是【薄弱项强化测验】，请重点检索并阅读这些薄弱知识点所在章节：${weakConcepts.map((c) => `${c.name}(${c.mastery}%)`).join('、') || '核心概念'}。`
+        : '这是【综合巩固做题】，请结合记忆档案自主阅读不同章节并出题。'
 
-  const profileHint = options.currentProfile
-    ? `当前记忆档案概览（总掌握度 ${options.currentProfile.overallMastery}%）：\n${JSON.stringify(
-        options.currentProfile.concepts.slice(0, 15).map((c) => ({
-          name: c.name,
-          mastery: c.mastery,
-          status: c.status,
-          misconceptions: c.misconceptions,
-        }))
-      )}`
-    : '当前尚无记忆档案。'
+  const messages: AgentChatMessage[] = [
+    {
+      role: 'system',
+      content: `你是 QCard 的自主出题 Agent。你必须通过调用工具完成任务，绝对不要直接在回复里输出 JSON 文本！
+工作流程：
+1. 先调用 list_knowledge_sections 了解资料全貌，再按需调用 read_knowledge_chunks 或 search_knowledge 阅读相关内容（不要凭空编造）。
+2. 每构思好一道题，就调用 add_quiz_question 工具写入题库，直到达到目标题数 ${options.questionCount} 题。
+3. 全部出完后调用 finish_quiz 工具结束任务。
+语言要求：与资料主要语言保持一致；题型请混合 mcq、boolean 与少量 short_answer。`,
+    },
+    {
+      role: 'user',
+      content: `项目：${options.projectTitle}
+策略：${modePrompt}
+${options.focusTopic ? `指定考核主题：${options.focusTopic}\n` : ''}目标题数：${options.questionCount} 题
+${options.currentProfile ? `当前记忆档案（掌握度 ${Math.round(options.currentProfile.overallMastery)}%）：${JSON.stringify(options.currentProfile.concepts.slice(0, 12))}` : '当前尚无记忆档案。'}
 
-  const systemPrompt = `你是 QCard 的 AI 导师与出题专家。严格输出合法 JSON（不要 Markdown 代码块外多余文字）。
-必须使用与资料主要语言一致的语言出题（中文资料用中文，英文资料用英文）。
-每道题必须包含字段：
-- conceptName: 简短清晰的知识点名称（3-20字）
-- conceptDescription: 一句话说明该知识点
-- questionType: "mcq"（四选一单选）、"boolean"（判断题）或 "short_answer"（简答题）
-- prompt: 题干（若参考资料包含与本题直接相关的图片链接如 ![描述](/api/projects/.../assets/...)，请原样保留该 Markdown 图片语法在题干中）
-- options: 当 questionType 为 "mcq" 时提供 4 个选项文本数组；为 "boolean" 时提供 ["正确", "错误"]；为 "short_answer" 时为 []
-- correctAnswer: 当 mcq 时必须与 options 中某一项完全一致；当 boolean 时为 "正确" 或 "错误"；当 short_answer 时为简洁标准答案要点
-- explanation: 详细解析与资料依据`
+请开始调用工具查看资料并逐题出题。`,
+    },
+  ]
 
-  const userPrompt = `项目：${options.projectTitle}
-模式：${modeInstruction}
-${options.focusTopic ? `指定专题：${options.focusTopic}\n` : ''}目标题数：${options.questionCount} 题（混合单选、判断与少量简答题）
-${profileHint}
+  const addedQuestions: GeneratedQuestionRecord[] = []
+  const exploreLogs: string[] = []
+  let quizSummary = ''
+  let finished = false
+  let nudged = false
+  const maxTurns = Math.max(12, options.questionCount + 8)
 
-参考资料内容：
-${context}
+  for (let turn = 0; turn < maxTurns && !finished; turn++) {
+    const turnResult = await stepExec.do(`quiz-agent-turn-${turn}`, async () =>
+      runner.runTurn(options.target, messages, tools, options.cfAiBinding)
+    )
 
-请返回 JSON 对象：{ "questions": [ ... ] }`
+    if (turnResult.toolCalls.length === 0) {
+      if (addedQuestions.length >= Math.min(1, options.questionCount)) {
+        finished = true
+        quizSummary = turnResult.assistantText || `已完成 ${addedQuestions.length} 道题目`
+        break
+      }
+      if (!nudged) {
+        nudged = true
+        messages.push({ role: 'assistant', content: turnResult.assistantText || '...' })
+        messages.push({
+          role: 'user',
+          content: '请不要直接回复文字，请立即调用 list_knowledge_sections / read_knowledge_chunks / add_quiz_question 工具来完成出题。',
+        })
+        continue
+      }
+      throw new Error('AI 未能调用出题工具生成题目，请更换支持 Tool Calling 的模型或重试')
+    }
 
-  return runner.completeJson(
-    options.target,
-    [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
-    ],
-    GeneratedQuizPayloadSchema,
-    options.cfAiBinding,
-    options.onProgress
-  )
+    const toolOutputs: Array<{ id: string; name: string; output: string }> = []
+    for (const tc of turnResult.toolCalls) {
+      const kRes = executeKnowledgeTool(tc.name, tc.arguments, options.chunks)
+      if (kRes.handled) {
+        if (kRes.logSummary) exploreLogs.push(kRes.logSummary)
+        toolOutputs.push({ id: tc.id, name: tc.name, output: kRes.resultText })
+        continue
+      }
+
+      if (tc.name === 'add_quiz_question') {
+        const parsed = AddQuestionArgsSchema.safeParse(tc.arguments)
+        if (!parsed.success) {
+          toolOutputs.push({
+            id: tc.id,
+            name: tc.name,
+            output: JSON.stringify({ ok: false, error: parsed.error.message }),
+          })
+          continue
+        }
+
+        const q = parsed.data
+        const orderIndex = addedQuestions.length
+        addedQuestions.push(q)
+        await options.onQuestionAdded?.(q, orderIndex)
+        toolOutputs.push({
+          id: tc.id,
+          name: tc.name,
+          output: JSON.stringify({
+            ok: true,
+            addedCount: addedQuestions.length,
+            remaining: Math.max(0, options.questionCount - addedQuestions.length),
+          }),
+        })
+        continue
+      }
+
+      if (tc.name === 'finish_quiz') {
+        if (addedQuestions.length === 0) {
+          toolOutputs.push({
+            id: tc.id,
+            name: tc.name,
+            output: JSON.stringify({ ok: false, error: '尚未添加任何题目，请先调用 add_quiz_question' }),
+          })
+          continue
+        }
+        quizSummary = String(tc.arguments.summary ?? `已生成 ${addedQuestions.length} 道题目`)
+        finished = true
+        toolOutputs.push({ id: tc.id, name: tc.name, output: JSON.stringify({ ok: true }) })
+        continue
+      }
+
+      toolOutputs.push({
+        id: tc.id,
+        name: tc.name,
+        output: JSON.stringify({ error: `未知工具: ${tc.name}` }),
+      })
+    }
+
+    appendAssistantAndToolMessages(messages, turnResult, toolOutputs)
+
+    await patchLog('agent_exploring', {
+      status: addedQuestions.length > 0 ? 'done' : 'running',
+      detail:
+        exploreLogs.length > 0
+          ? `已执行 ${exploreLogs.length} 次资料检索与阅读`
+          : turnResult.reasoningSnippet || 'Agent 正在定位知识库章节...',
+      items: exploreLogs.slice(-6),
+    })
+
+    if (addedQuestions.length > 0) {
+      await patchLog('agent_drafting', {
+        status: finished ? 'done' : 'running',
+        detail: `已通过 add_quiz_question 生成 ${addedQuestions.length} / ${options.questionCount} 题（模型：${options.target.model}）`,
+        items: addedQuestions.map((q, idx) => `第 ${idx + 1} 题 · ${q.conceptName}`),
+      })
+    }
+  }
+
+  if (addedQuestions.length === 0) {
+    throw new Error('Agent 未能成功添加任何题目，请检查资料内容或模型配置')
+  }
+
+  await patchLog('agent_exploring', { status: 'done' })
+  await patchLog('agent_drafting', {
+    status: 'done',
+    detail: `共生成 ${addedQuestions.length} 道题目`,
+    items: addedQuestions.map((q, idx) => `第 ${idx + 1} 题 · ${q.conceptName}`),
+  })
+  await patchLog('agent_finalizing', {
+    status: 'done',
+    detail: quizSummary || `共 ${addedQuestions.length} 道题目已就绪，可以开始作答`,
+  })
+
+  return { questions: addedQuestions, summary: quizSummary }
 }
 
 export async function aiEvaluateAndReviseProfile(options: {
   target: ResolvedAiTarget
   cfAiBinding?: SystemAiConfig['cfAiBinding']
-  runner?: AiCompletionRunner
+  runner?: AiToolRunner
   projectTitle: string
   currentProfile: MemoryProfileData | null
   questionsWithAnswers: Array<{
@@ -535,45 +746,116 @@ export async function aiEvaluateAndReviseProfile(options: {
   deltaSummary: string
   score: number
 }> {
-  const runner = options.runner ?? defaultAiRunner
-
-  const systemPrompt = `你是 QCard 的 AI 学习评估师，负责批改测验并构建或修正用户的「记忆档案（Memory Profile）」。
-严格输出合法 JSON：
-{
-  "overallSummary": "面向学习者的总体评价与下一步学习建议",
-  "deltaSummary": "本次测验相对于上一版记忆档案的关键变化摘要（若为首次摸底则总结摸底结论）",
-  "questionGrades": [
-    { "questionId": "...", "isCorrect": true/false, "scoreRatio": 0~1, "gradingNote": "批改点评" }
-  ],
-  "conceptUpdates": [
+  const runner = options.runner ?? defaultAiToolRunner
+  const tools: AgentToolDefinition[] = [
     {
-      "name": "知识点名称（尽量与原档案或题目的 conceptName 保持一致）",
-      "description": "知识点简要描述",
-      "suggestedMastery": 0~100 的整数,
-      "misconceptions": ["若答错或理解有偏差，指出具体误区；无误区则为空数组"]
-    }
+      name: 'grade_question',
+      description: '为指定题目评判正误并给出批改点评。',
+      parameters: {
+        type: 'object',
+        properties: {
+          questionId: { type: 'string' },
+          isCorrect: { type: 'boolean' },
+          gradingNote: { type: 'string' },
+        },
+        required: ['questionId', 'isCorrect', 'gradingNote'],
+      },
+    },
+    {
+      name: 'update_concept_mastery',
+      description: '更新或新增某个知识点的掌握度与误区诊断。',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          description: { type: 'string' },
+          suggestedMastery: { type: 'number', minimum: 0, maximum: 100 },
+          misconceptions: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['name', 'suggestedMastery', 'misconceptions'],
+      },
+    },
+    {
+      name: 'commit_memory_profile',
+      description: '在完成所有题目批改和知识点更新后，提交总体评价与档案变更摘要。',
+      parameters: {
+        type: 'object',
+        properties: {
+          overallSummary: { type: 'string' },
+          deltaSummary: { type: 'string' },
+        },
+        required: ['overallSummary', 'deltaSummary'],
+      },
+    },
   ]
-}`
 
-  const userPrompt = `项目：${options.projectTitle}
+  const messages: AgentChatMessage[] = [
+    {
+      role: 'system',
+      content: `你是 QCard 的 AI 学习评估 Agent，负责批改作答并构建或修正用户的「记忆档案（Memory Profile）」。
+请通过调用工具完成评估（不要输出纯文本 JSON）：
+1. 对每道题调用 grade_question（简答题请按语义要点评判）。
+2. 对每个涉及的知识点调用 update_concept_mastery 更新掌握度（0~100）和误区。
+3. 最后调用 commit_memory_profile 提交总体评价与本次变更摘要。`,
+    },
+    {
+      role: 'user',
+      content: `项目：${options.projectTitle}
 现有记忆档案：${options.currentProfile ? JSON.stringify(options.currentProfile) : '无（首次摸底建档）'}
 
 本次作答详情：
-${JSON.stringify(options.questionsWithAnswers, null, 2)}
+${JSON.stringify(options.questionsWithAnswers, null, 2)}`,
+    },
+  ]
 
-请仔细核对每题答案（对简答题请基于语义要点评判，给出 0~1 的 scoreRatio，>=0.6 记为 isCorrect=true），并更新所有涉及到的知识点掌握度。`
+  const aiGradeMap = new Map<string, { isCorrect: boolean; gradingNote: string }>()
+  const conceptUpdates: Array<z.infer<typeof UpdateConceptMasteryArgsSchema>> = []
+  let overallSummary = ''
+  let deltaSummary = ''
+  let committed = false
 
-  const aiResult = await runner.completeJson(
-    options.target,
-    [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
-    ],
-    EvaluatedQuizPayloadSchema,
-    options.cfAiBinding
-  )
+  for (let turn = 0; turn < 10 && !committed; turn++) {
+    const turnResult = await runner.runTurn(options.target, messages, tools, options.cfAiBinding)
+    if (turnResult.toolCalls.length === 0) break
 
-  const aiGradeMap = new Map(aiResult.questionGrades.map((g) => [g.questionId, g]))
+    const toolOutputs: Array<{ id: string; name: string; output: string }> = []
+    for (const tc of turnResult.toolCalls) {
+      if (tc.name === 'grade_question') {
+        const parsed = GradeQuestionArgsSchema.safeParse(tc.arguments)
+        if (parsed.success) {
+          aiGradeMap.set(parsed.data.questionId, {
+            isCorrect: parsed.data.isCorrect,
+            gradingNote: parsed.data.gradingNote,
+          })
+          toolOutputs.push({ id: tc.id, name: tc.name, output: '{"ok":true}' })
+        } else {
+          toolOutputs.push({ id: tc.id, name: tc.name, output: JSON.stringify({ error: parsed.error.message }) })
+        }
+      } else if (tc.name === 'update_concept_mastery') {
+        const parsed = UpdateConceptMasteryArgsSchema.safeParse(tc.arguments)
+        if (parsed.success) {
+          conceptUpdates.push(parsed.data)
+          toolOutputs.push({ id: tc.id, name: tc.name, output: '{"ok":true}' })
+        } else {
+          toolOutputs.push({ id: tc.id, name: tc.name, output: JSON.stringify({ error: parsed.error.message }) })
+        }
+      } else if (tc.name === 'commit_memory_profile') {
+        const parsed = CommitMemoryProfileArgsSchema.safeParse(tc.arguments)
+        if (parsed.success) {
+          overallSummary = parsed.data.overallSummary
+          deltaSummary = parsed.data.deltaSummary
+          committed = true
+          toolOutputs.push({ id: tc.id, name: tc.name, output: '{"ok":true}' })
+        } else {
+          toolOutputs.push({ id: tc.id, name: tc.name, output: JSON.stringify({ error: parsed.error.message }) })
+        }
+      } else {
+        toolOutputs.push({ id: tc.id, name: tc.name, output: '{"error":"unknown tool"}' })
+      }
+    }
+    appendAssistantAndToolMessages(messages, turnResult, toolOutputs)
+  }
+
   const grades = options.questionsWithAnswers.map((q) => {
     const graded = aiGradeMap.get(q.id)
     if (q.questionType === 'mcq' || q.questionType === 'boolean') {
@@ -594,14 +876,12 @@ ${JSON.stringify(options.questionsWithAnswers, null, 2)}
   const correctTotal = grades.filter((g) => g.isCorrect).length
   const score = Math.round((correctTotal / Math.max(1, grades.length)) * 100)
 
-  // Merge updated concepts with existing profile concepts so untouched concepts are preserved
   const now = new Date().toISOString()
   const conceptMap = new Map<string, ConceptMastery>()
   for (const existing of options.currentProfile?.concepts ?? []) {
     conceptMap.set(existing.name.toLowerCase(), { ...existing })
   }
 
-  // Track attempts/correct counts from this quiz per concept
   const quizConceptStats = new Map<string, { attempts: number; correct: number }>()
   for (const q of options.questionsWithAnswers) {
     const key = q.conceptName.toLowerCase()
@@ -613,7 +893,7 @@ ${JSON.stringify(options.questionsWithAnswers, null, 2)}
     })
   }
 
-  for (const update of aiResult.conceptUpdates) {
+  for (const update of conceptUpdates) {
     const key = update.name.toLowerCase()
     const prev = conceptMap.get(key)
     const quizStat = quizConceptStats.get(key) ?? { attempts: 1, correct: 0 }
@@ -642,7 +922,6 @@ ${JSON.stringify(options.questionsWithAnswers, null, 2)}
     })
   }
 
-  // Ensure every tested concept is present even if AI omitted one from conceptUpdates
   for (const q of options.questionsWithAnswers) {
     const key = q.conceptName.toLowerCase()
     if (!conceptMap.has(key)) {
@@ -668,14 +947,16 @@ ${JSON.stringify(options.questionsWithAnswers, null, 2)}
       ? Math.round(concepts.reduce((sum, c) => sum + c.mastery, 0) / concepts.length)
       : score
 
+  const fallbackSummary = `本次测验得分 ${score}%，当前综合掌握度 ${overallMastery}%。`
+
   return {
     grades,
     newProfile: {
       overallMastery,
-      summary: aiResult.overallSummary,
+      summary: overallSummary || fallbackSummary,
       concepts,
     },
-    deltaSummary: aiResult.deltaSummary || aiResult.overallSummary,
+    deltaSummary: deltaSummary || overallSummary || fallbackSummary,
     score,
   }
 }
@@ -683,59 +964,127 @@ ${JSON.stringify(options.questionsWithAnswers, null, 2)}
 export async function aiGenerateFlashcards(options: {
   target: ResolvedAiTarget
   cfAiBinding?: SystemAiConfig['cfAiBinding']
-  runner?: AiCompletionRunner
+  runner?: AiToolRunner
   projectTitle: string
   count: number
   preferWeak: boolean
   cardTypes: Array<'basic' | 'cloze'>
-  chunks: Array<{ heading: string; content: string }>
+  chunks: KnowledgeChunkItem[]
   profile: MemoryProfileData | null
   existingFronts: string[]
-}): Promise<z.infer<typeof GeneratedCardsPayloadSchema>> {
-  const runner = options.runner ?? defaultAiRunner
+}): Promise<{ cards: Array<z.infer<typeof CreateFlashcardArgsSchema>> }> {
+  const runner = options.runner ?? defaultAiToolRunner
   const sortedConcepts = [...(options.profile?.concepts ?? [])].sort((a, b) => a.mastery - b.mastery)
-  const priorityConcepts = options.preferWeak
-    ? sortedConcepts.filter((c) => c.mastery < 80)
-    : sortedConcepts
-  const keywords = priorityConcepts.slice(0, 6).map((c) => c.name)
-  const context = selectContextChunks(options.chunks, keywords)
-
   const allowCloze = options.cardTypes.includes('cloze')
   const allowBasic = options.cardTypes.includes('basic')
 
-  const systemPrompt = `你是 QCard 的 Anki 制卡专家，遵循间隔重复制卡原则（原子化、最小信息原则、清晰准确）。
-严格输出合法 JSON：
-{
-  "cards": [
+  const tools: AgentToolDefinition[] = [
+    ...buildKnowledgeTools(),
     {
-      "conceptName": "关联知识点名称",
-      "cardType": "basic" 或 "cloze",
-      "front": "问题正面；若为 cloze 则使用 Anki 挖空语法如：TCP 三次握手是为了同步双方的 {{c1::序列号(ISN)}} 并确认双向通信能力。若资料中有关联图片 ![描述](/api/projects/.../assets/...)，可原样附带在正面或背面",
-      "back": "答案背面；若为 cloze 则写简洁补充解析或关键提示",
-      "tags": ["标签1", "标签2"]
-    }
+      name: 'create_flashcard',
+      description: '创建一张 Anki 记忆卡。每次调用创建 1 张卡片。',
+      parameters: {
+        type: 'object',
+        properties: {
+          conceptName: { type: 'string' },
+          cardType: {
+            type: 'string',
+            enum: [allowBasic ? 'basic' : null, allowCloze ? 'cloze' : null].filter(Boolean),
+          },
+          front: {
+            type: 'string',
+            description:
+              '正面内容；cloze 请使用 {{c1::答案}} 语法；若有关联图片可原样附带 ![描述](/api/projects/.../assets/...)',
+          },
+          back: { type: 'string', description: '背面答案或解析提示' },
+          tags: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['conceptName', 'cardType', 'front', 'back', 'tags'],
+      },
+    },
+    {
+      name: 'finish_flashcards',
+      description: '当所有 Anki 记忆卡创建完毕后调用此工具结束。',
+      parameters: {
+        type: 'object',
+        properties: { summary: { type: 'string' } },
+        required: ['summary'],
+      },
+    },
   ]
-}
-允许的 cardType：${[allowBasic ? 'basic' : null, allowCloze ? 'cloze' : null].filter(Boolean).join('、')}。`
 
-  const userPrompt = `项目：${options.projectTitle}
-目标卡片数量：${options.count} 张
-记忆档案（优先针对低掌握度和存在误区的知识点制卡）：
-${options.profile ? JSON.stringify(sortedConcepts.slice(0, 15)) : '暂无记忆档案，请覆盖核心概念'}
+  const messages: AgentChatMessage[] = [
+    {
+      role: 'system',
+      content: `你是 QCard 的 Anki 制卡 Agent（遵循最小信息原则与原子化制卡原则）。
+请通过调用工具完成任务，不要直接输出 JSON：
+1. 先用 list_knowledge_sections 与 read_knowledge_chunks 阅读薄弱知识点对应的原文与配图。
+2. 逐张调用 create_flashcard 创建 ${options.count} 张高质量卡片（避免与已有卡片重复）。
+3. 完成后调用 finish_flashcards。`,
+    },
+    {
+      role: 'user',
+      content: `项目：${options.projectTitle}
+目标卡片数：${options.count} 张
+${options.preferWeak ? '优先制卡策略：优先针对低掌握度和存在误区的知识点' : '覆盖范围：综合全项目'}
+记忆档案：${options.profile ? JSON.stringify(sortedConcepts.slice(0, 15)) : '暂无档案'}
+已有卡片正面（避免重复）：${options.existingFronts.slice(0, 25).join(' | ') || '无'}`,
+    },
+  ]
 
-已有卡片正面（请避免重复）：
-${options.existingFronts.slice(0, 30).join('\n') || '无'}
+  const cards: Array<z.infer<typeof CreateFlashcardArgsSchema>> = []
+  let finished = false
+  const maxTurns = Math.max(10, options.count + 6)
 
-资料原文节选：
-${context}`
+  for (let turn = 0; turn < maxTurns && !finished; turn++) {
+    const turnResult = await runner.runTurn(options.target, messages, tools, options.cfAiBinding)
+    if (turnResult.toolCalls.length === 0) break
 
-  return runner.completeJson(
-    options.target,
-    [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
-    ],
-    GeneratedCardsPayloadSchema,
-    options.cfAiBinding
-  )
+    const toolOutputs: Array<{ id: string; name: string; output: string }> = []
+    for (const tc of turnResult.toolCalls) {
+      const kRes = executeKnowledgeTool(tc.name, tc.arguments, options.chunks)
+      if (kRes.handled) {
+        toolOutputs.push({ id: tc.id, name: tc.name, output: kRes.resultText })
+        continue
+      }
+
+      if (tc.name === 'create_flashcard') {
+        const parsed = CreateFlashcardArgsSchema.safeParse(tc.arguments)
+        if (parsed.success) {
+          cards.push(parsed.data)
+          toolOutputs.push({
+            id: tc.id,
+            name: tc.name,
+            output: JSON.stringify({
+              ok: true,
+              createdCount: cards.length,
+              remaining: Math.max(0, options.count - cards.length),
+            }),
+          })
+        } else {
+          toolOutputs.push({
+            id: tc.id,
+            name: tc.name,
+            output: JSON.stringify({ ok: false, error: parsed.error.message }),
+          })
+        }
+        continue
+      }
+
+      if (tc.name === 'finish_flashcards') {
+        finished = true
+        toolOutputs.push({ id: tc.id, name: tc.name, output: '{"ok":true}' })
+        continue
+      }
+
+      toolOutputs.push({ id: tc.id, name: tc.name, output: '{"error":"unknown tool"}' })
+    }
+    appendAssistantAndToolMessages(messages, turnResult, toolOutputs)
+  }
+
+  if (cards.length === 0) {
+    throw new Error('AI 未能通过工具创建任何 Anki 卡片，请重试')
+  }
+
+  return { cards }
 }

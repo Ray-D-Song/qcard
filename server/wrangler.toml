@@ -19,5 +19,10 @@ database_name = "qcard-db"
 binding = "BUCKET"
 bucket_name = "qcard-uploads"
 
+[[workflows]]
+name = "qcard-quiz-workflow"
+binding = "QUIZ_WORKFLOW"
+class_name = "QuizWorkflow"
+
 [vars]
 AI_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"

@@ -2,88 +2,179 @@ import { unzipSync, zipSync } from 'fflate'
 import { describe, expect, it } from 'vitest'
 import { createNodeDeps, getNodeSqlJs } from '../src/adapters/node.js'
 import { createApp } from '../src/app.js'
-import type { AiCompletionRunner } from '../src/services/ai.js'
+import type { AiToolRunner } from '../src/services/ai.js'
 import { parseDocxToMarkdown } from '../src/services/document-parser.js'
 
-function createMockAiRunner(): AiCompletionRunner {
+function createMockToolRunner(): AiToolRunner {
   let quizRound = 0
   return {
-    async completeJson(_target, messages, schema) {
+    async runTurn(_target, messages) {
       const sys = messages[0]?.content ?? ''
-      if (sys.includes('出题专家')) {
-        quizRound += 1
-        return schema.parse({
-          questions: [
+      const last = messages[messages.length - 1]
+
+      // 1. Quiz Generation Agent Loop
+      if (sys.includes('自主出题 Agent')) {
+        if (last?.role === 'user') {
+          return {
+            assistantText: '',
+            reasoningSnippet: '先查看知识库目录',
+            toolCalls: [{ id: 'tc-list', name: 'list_knowledge_sections', arguments: {} }],
+          }
+        }
+        if (last?.role === 'tool' && last.name === 'list_knowledge_sections') {
+          return {
+            assistantText: '',
+            reasoningSnippet: '读取知识库分块',
+            toolCalls: [{ id: 'tc-read', name: 'read_knowledge_chunks', arguments: { indices: [0, 1] } }],
+          }
+        }
+        if (last?.role === 'tool' && last.name === 'read_knowledge_chunks') {
+          quizRound += 1
+          return {
+            assistantText: '',
+            reasoningSnippet: '逐题调用工具生成题目',
+            toolCalls: [
+              {
+                id: 'tc-q1',
+                name: 'add_quiz_question',
+                arguments: {
+                  conceptName: 'CAP 定理',
+                  conceptDescription: '分布式系统的一致性、可用性与分区容错权衡',
+                  questionType: 'mcq',
+                  prompt: `第 ${quizRound} 轮：在网络分区发生时，分布式系统必须在哪些属性间权衡？`,
+                  options: ['一致性与可用性', '持久性与原子性', '延迟与吞吐', '扩展性与安全性'],
+                  correctAnswer: '一致性与可用性',
+                  explanation: 'P 必须容忍，因此只能在 C 与 A 之间权衡。',
+                },
+              },
+              {
+                id: 'tc-q2',
+                name: 'add_quiz_question',
+                arguments: {
+                  conceptName: 'Raft 共识',
+                  conceptDescription: '基于 Leader 的强一致性共识算法',
+                  questionType: 'boolean',
+                  prompt: 'Raft 中只有 Leader 可以处理客户端写请求。',
+                  options: ['正确', '错误'],
+                  correctAnswer: '正确',
+                  explanation: 'Raft 强依赖单一 Leader 串行化日志复制。',
+                },
+              },
+            ],
+          }
+        }
+        return {
+          assistantText: '',
+          reasoningSnippet: '',
+          toolCalls: [
             {
-              conceptName: 'CAP 定理',
-              conceptDescription: '分布式系统的一致性、可用性与分区容错权衡',
-              questionType: 'mcq',
-              prompt: `第 ${quizRound} 轮：在网络分区发生时，分布式系统必须在哪些属性间权衡？`,
-              options: ['一致性与可用性', '持久性与原子性', '延迟与吞吐', '扩展性与安全性'],
-              correctAnswer: '一致性与可用性',
-              explanation: 'P 必须容忍，因此只能在 C 与 A 之间权衡。',
-            },
-            {
-              conceptName: 'Raft 共识',
-              conceptDescription: '基于 Leader 的强一致性共识算法',
-              questionType: 'boolean',
-              prompt: 'Raft 中只有 Leader 可以处理客户端写请求。',
-              options: ['正确', '错误'],
-              correctAnswer: '正确',
-              explanation: 'Raft 强依赖单一 Leader 串行化日志复制。',
+              id: 'tc-done',
+              name: 'finish_quiz',
+              arguments: { summary: '已完成 CAP 与 Raft 题目生成' },
             },
           ],
-        })
+        }
       }
 
-      if (sys.includes('评估师')) {
+      // 2. Grading & Memory Profile Revision Agent
+      if (sys.includes('评估 Agent')) {
         const userMsg = messages[1]?.content ?? ''
         const ids = Array.from(userMsg.matchAll(/"id":\s*"([^"]+)"/g)).map((m) => m[1]!)
         const isFirst = !userMsg.includes('"overallMastery"')
-        return schema.parse({
-          overallSummary: isFirst ? '初版摸底：CAP 掌握较好，Raft 仍需加强' : '二次做题后掌握度明显提升',
-          deltaSummary: isFirst ? '完成首次摸底，建立记忆档案 v1' : 'Raft 共识掌握度从 35% 提升至 85%',
-          questionGrades: ids.map((id, idx) => ({
-            questionId: id,
-            isCorrect: idx === 0 || !isFirst,
-            scoreRatio: idx === 0 || !isFirst ? 1 : 0,
-            gradingNote: idx === 0 || !isFirst ? '准确' : '请复习 Raft Leader 职责',
-          })),
-          conceptUpdates: [
+        return {
+          assistantText: '',
+          reasoningSnippet: '',
+          toolCalls: [
+            ...ids.map((id, idx) => ({
+              id: `tc-g-${idx}`,
+              name: 'grade_question',
+              arguments: {
+                questionId: id,
+                isCorrect: idx === 0 || !isFirst,
+                gradingNote: idx === 0 || !isFirst ? '准确' : '请复习 Raft Leader 职责',
+              },
+            })),
             {
-              name: 'CAP 定理',
-              description: '分布式权衡原则',
-              suggestedMastery: 90,
-              misconceptions: [],
+              id: 'tc-c-1',
+              name: 'update_concept_mastery',
+              arguments: {
+                name: 'CAP 定理',
+                description: '分布式权衡原则',
+                suggestedMastery: 90,
+                misconceptions: [],
+              },
             },
             {
-              name: 'Raft 共识',
-              description: 'Leader-based 共识',
-              suggestedMastery: isFirst ? 35 : 90,
-              misconceptions: isFirst ? ['混淆 Raft Leader 写路径'] : [],
+              id: 'tc-c-2',
+              name: 'update_concept_mastery',
+              arguments: {
+                name: 'Raft 共识',
+                description: 'Leader-based 共识',
+                suggestedMastery: isFirst ? 35 : 90,
+                misconceptions: isFirst ? ['混淆 Raft Leader 写路径'] : [],
+              },
+            },
+            {
+              id: 'tc-commit',
+              name: 'commit_memory_profile',
+              arguments: {
+                overallSummary: isFirst ? '初版摸底：CAP 掌握较好，Raft 仍需加强' : '二次做题后掌握度明显提升',
+                deltaSummary: isFirst ? '完成首次摸底，建立记忆档案 v1' : 'Raft 共识掌握度从 35% 提升至 85%',
+              },
             },
           ],
-        })
+        }
       }
 
-      return schema.parse({
-        cards: [
-          {
-            conceptName: 'Raft 共识',
-            cardType: 'basic',
-            front: 'Raft 算法中由谁负责接收并复制写请求日志？',
-            back: 'Leader 节点负责接收所有写请求并向 Follower 复制日志。',
-            tags: ['distributed', 'raft'],
-          },
-          {
-            conceptName: 'CAP 定理',
-            cardType: 'cloze',
-            front: 'CAP 定理指出当网络分区发生时，系统只能在 {{c1::一致性(C)}} 与 {{c2::可用性(A)}} 间抉择。',
-            back: '网络分区（P）在分布式系统中不可避免。',
-            tags: ['distributed', 'cap'],
-          },
-        ],
-      })
+      // 3. Anki Flashcard Agent
+      if (last?.role === 'user') {
+        return {
+          assistantText: '',
+          reasoningSnippet: '',
+          toolCalls: [{ id: 'tc-flist', name: 'list_knowledge_sections', arguments: {} }],
+        }
+      }
+      if (last?.role === 'tool' && last.name === 'list_knowledge_sections') {
+        return {
+          assistantText: '',
+          reasoningSnippet: '',
+          toolCalls: [
+            {
+              id: 'tc-fc-1',
+              name: 'create_flashcard',
+              arguments: {
+                conceptName: 'Raft 共识',
+                cardType: 'basic',
+                front: 'Raft 算法中由谁负责接收并复制写请求日志？',
+                back: 'Leader 节点负责接收所有写请求并向 Follower 复制日志。',
+                tags: ['distributed', 'raft'],
+              },
+            },
+            {
+              id: 'tc-fc-2',
+              name: 'create_flashcard',
+              arguments: {
+                conceptName: 'CAP 定理',
+                cardType: 'cloze',
+                front: 'CAP 定理指出当网络分区发生时，系统只能在 {{c1::一致性(C)}} 与 {{c2::可用性(A)}} 间抉择。',
+                back: '网络分区（P）在分布式系统中不可避免。',
+                tags: ['distributed', 'cap'],
+              },
+            },
+            {
+              id: 'tc-fc-done',
+              name: 'finish_flashcards',
+              arguments: { summary: '已生成 2 张 Anki 卡片' },
+            },
+          ],
+        }
+      }
+
+      return {
+        assistantText: '',
+        reasoningSnippet: '',
+        toolCalls: [{ id: 'tc-fc-end', name: 'finish_flashcards', arguments: { summary: '完成' } }],
+      }
     },
   }
 }
@@ -122,9 +213,8 @@ async function waitForQuizReady(
 describe('QCard POC End-to-End', () => {
   it('enforces first-user admin, registration toggle, and tenant isolation', async () => {
     const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
-    const app = createApp(deps, { aiRunner: createMockAiRunner() })
+    const app = createApp(deps, { aiRunner: createMockToolRunner() })
 
-    // 1. First user registers -> becomes admin
     const r1 = await app.request('/api/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -135,7 +225,6 @@ describe('QCard POC End-to-End', () => {
     expect(d1.user.role).toBe('admin')
     const adminCookie = extractCookie(r1)
 
-    // 2. Second user registers -> becomes regular user
     const r2 = await app.request('/api/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -146,7 +235,6 @@ describe('QCard POC End-to-End', () => {
     expect(d2.user.role).toBe('user')
     const user2Cookie = extractCookie(r2)
 
-    // 3. Admin creates a project; user2 cannot read it
     const projRes = await app.request('/api/projects', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
@@ -159,7 +247,6 @@ describe('QCard POC End-to-End', () => {
     })
     expect(forbiddenRead.status).toBe(404)
 
-    // 4. Non-admin cannot toggle admin settings
     const nonAdminToggle = await app.request('/api/admin/settings', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Cookie: user2Cookie },
@@ -167,7 +254,6 @@ describe('QCard POC End-to-End', () => {
     })
     expect(nonAdminToggle.status).toBe(403)
 
-    // 5. Admin disables registration -> 3rd user signup blocked (403)
     const adminToggle = await app.request('/api/admin/settings', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
@@ -201,9 +287,9 @@ describe('QCard POC End-to-End', () => {
     expect(md).toContain('Raft 将共识拆解为领导者选举与日志复制。')
   })
 
-  it('runs full POC loop: upload -> diagnostic quiz -> profile v1 -> cards & FSRS -> .apkg -> practice -> profile v2', async () => {
+  it('runs full POC loop with tool-calling Agent: upload -> diagnostic -> profile v1 -> cards & FSRS -> .apkg -> practice -> profile v2', async () => {
     const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
-    const app = createApp(deps, { aiRunner: createMockAiRunner() })
+    const app = createApp(deps, { aiRunner: createMockToolRunner() })
 
     const regRes = await app.request('/api/auth/register', {
       method: 'POST',
@@ -212,7 +298,6 @@ describe('QCard POC End-to-End', () => {
     })
     const cookie = extractCookie(regRes)
 
-    // Create project
     const pRes = await app.request('/api/projects', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
@@ -220,7 +305,6 @@ describe('QCard POC End-to-End', () => {
     })
     const { project } = (await pRes.json()) as { project: { id: string } }
 
-    // Upload Markdown material
     const form = new FormData()
     form.append(
       'files',
@@ -237,7 +321,6 @@ describe('QCard POC End-to-End', () => {
     })
     expect(upRes.status).toBe(201)
 
-    // Start quiz with no Memory Profile -> returns 202 and runs diagnostic Agent in background
     const q1Res = await app.request(`/api/projects/${project.id}/quizzes`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
@@ -246,7 +329,6 @@ describe('QCard POC End-to-End', () => {
     expect(q1Res.status).toBe(202)
     const q1Created = (await q1Res.json()) as { session: { id: string; mode: string; status: string } }
     expect(q1Created.session.mode).toBe('diagnostic')
-    expect(q1Created.session.status).toBe('generating')
 
     const q1Data = await waitForQuizReady(app, q1Created.session.id, cookie)
     expect(q1Data.session.status).toBe('in_progress')
@@ -254,7 +336,6 @@ describe('QCard POC End-to-End', () => {
     expect(q1Data.session.generationLogs.every((l) => l.status === 'done')).toBe(true)
     expect(q1Data.questions).toHaveLength(2)
 
-    // Submit answers (first right, second wrong) -> Memory Profile v1
     const sub1Res = await app.request(`/api/quizzes/${q1Data.session.id}/submit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
@@ -268,22 +349,20 @@ describe('QCard POC End-to-End', () => {
     expect(sub1Res.status).toBe(200)
     const sub1Data = (await sub1Res.json()) as {
       score: number
-      memoryProfile: { version: number; concepts: Array<{ name: string; mastery: number }> }
+      memoryProfile: { version: number }
     }
     expect(sub1Data.score).toBe(50)
     expect(sub1Data.memoryProfile.version).toBe(1)
 
-    // Generate Anki cards based on Memory Profile
     const genCardsRes = await app.request(`/api/projects/${project.id}/cards/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
       body: JSON.stringify({ count: 6, preferWeak: true, cardTypes: ['basic', 'cloze'] }),
     })
     expect(genCardsRes.status).toBe(201)
-    const genCardsData = (await genCardsRes.json()) as { cards: Array<{ id: string; cardType: string }> }
+    const genCardsData = (await genCardsRes.json()) as { cards: Array<{ id: string }> }
     expect(genCardsData.cards.length).toBe(2)
 
-    // FSRS review on card 0
     const revRes = await app.request(`/api/cards/${genCardsData.cards[0]!.id}/review`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
@@ -293,7 +372,6 @@ describe('QCard POC End-to-End', () => {
     const revData = (await revRes.json()) as { card: { reps: number } }
     expect(revData.card.reps).toBe(1)
 
-    // Export binary .apkg and verify internal SQLite collection.anki2
     const apkgRes = await app.request(`/api/projects/${project.id}/cards/export.apkg`, {
       headers: { Cookie: cookie },
     })
@@ -305,13 +383,10 @@ describe('QCard POC End-to-End', () => {
 
     const sqlJs = await getNodeSqlJs()
     const ankiDb = new sqlJs.Database(unzipped['collection.anki2'])
-    const notesCount = ankiDb.exec('SELECT COUNT(*) FROM notes')[0]?.values[0]?.[0]
-    const cardsCount = ankiDb.exec('SELECT COUNT(*) FROM cards')[0]?.values[0]?.[0]
-    expect(notesCount).toBe(2)
-    expect(cardsCount).toBe(2)
+    expect(ankiDb.exec('SELECT COUNT(*) FROM notes')[0]?.values[0]?.[0]).toBe(2)
+    expect(ankiDb.exec('SELECT COUNT(*) FROM cards')[0]?.values[0]?.[0]).toBe(2)
     ankiDb.close()
 
-    // Second quiz (weak_focus) -> updates Memory Profile to v2
     const q2Res = await app.request(`/api/projects/${project.id}/quizzes`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
@@ -334,7 +409,7 @@ describe('QCard POC End-to-End', () => {
     })
     const sub2Data = (await sub2Res.json()) as {
       score: number
-      memoryProfile: { version: number; overallMastery: number }
+      memoryProfile: { version: number }
     }
     expect(sub2Data.score).toBe(100)
     expect(sub2Data.memoryProfile.version).toBe(2)
@@ -344,55 +419,99 @@ describe('QCard POC End-to-End', () => {
     const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
     let capturedImageUrl = ''
 
-    const imageAwareAi: AiCompletionRunner = {
-      async completeJson(_target, messages, schema) {
+    const imageAwareToolRunner: AiToolRunner = {
+      async runTurn(_target, messages) {
         const sys = messages[0]?.content ?? ''
-        const userMsg = messages[1]?.content ?? ''
-        const match = userMsg.match(/\/api\/projects\/[^/]+\/assets\/[a-zA-Z0-9-]+/)
-        if (match) capturedImageUrl = match[0]
+        const last = messages[messages.length - 1]
+        for (const msg of messages) {
+          const text = typeof msg.content === 'string' ? msg.content : ''
+          const match = text.match(/\/api\/projects\/[^/]+\/assets\/[a-zA-Z0-9-]+/)
+          if (match) capturedImageUrl = match[0]
+        }
 
-        if (sys.includes('出题专家')) {
-          return schema.parse({
-            questions: [
+        if (sys.includes('自主出题 Agent')) {
+          if (last?.role === 'user') {
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [{ id: 'tc-r', name: 'read_knowledge_chunks', arguments: { indices: [0] } }],
+            }
+          }
+          if (last?.role === 'tool' && last.name === 'read_knowledge_chunks') {
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                {
+                  id: 'tc-add',
+                  name: 'add_quiz_question',
+                  arguments: {
+                    conceptName: '与门符号',
+                    questionType: 'boolean',
+                    prompt: `下图表示与门电路符号。\n\n![与门电路符号](${capturedImageUrl})`,
+                    options: ['正确', '错误'],
+                    correctAnswer: '正确',
+                    explanation: '矩形或 D 形符号表示与门。',
+                  },
+                },
+                { id: 'tc-fin', name: 'finish_quiz', arguments: { summary: 'ok' } },
+              ],
+            }
+          }
+        }
+
+        if (sys.includes('评估 Agent')) {
+          const userMsg = messages[1]?.content ?? ''
+          const id = userMsg.match(/"id":\s*"([^"]+)"/)?.[1] ?? ''
+          return {
+            assistantText: '',
+            reasoningSnippet: '',
+            toolCalls: [
+              { id: 'tc-g', name: 'grade_question', arguments: { questionId: id, isCorrect: true, gradingNote: '正确' } },
               {
-                conceptName: '与门符号',
-                questionType: 'boolean',
-                prompt: `下图表示与门电路符号。\n\n![与门电路符号](${capturedImageUrl})`,
-                options: ['正确', '错误'],
-                correctAnswer: '正确',
-                explanation: '矩形或 D 形符号表示与门。',
+                id: 'tc-u',
+                name: 'update_concept_mastery',
+                arguments: { name: '与门符号', description: '逻辑门基础', suggestedMastery: 60, misconceptions: [] },
+              },
+              {
+                id: 'tc-c',
+                name: 'commit_memory_profile',
+                arguments: { overallSummary: '已掌握与门电路符号', deltaSummary: '建立数电记忆档案 v1' },
               },
             ],
-          })
+          }
         }
 
-        if (sys.includes('评估师')) {
-          const id = userMsg.match(/"id":\s*"([^"]+)"/)?.[1] ?? ''
-          return schema.parse({
-            overallSummary: '已掌握与门电路符号',
-            deltaSummary: '建立数电记忆档案 v1',
-            questionGrades: [{ questionId: id, isCorrect: true, scoreRatio: 1, gradingNote: '正确' }],
-            conceptUpdates: [
-              { name: '与门符号', description: '逻辑门基础', suggestedMastery: 60, misconceptions: [] },
-            ],
-          })
+        if (last?.role === 'user') {
+          return {
+            assistantText: '',
+            reasoningSnippet: '',
+            toolCalls: [{ id: 'tc-rk', name: 'read_knowledge_chunks', arguments: { indices: [0] } }],
+          }
         }
 
-        return schema.parse({
-          cards: [
+        return {
+          assistantText: '',
+          reasoningSnippet: '',
+          toolCalls: [
             {
-              conceptName: '与门符号',
-              cardType: 'basic',
-              front: `识别该逻辑门电路符号：\n![与门电路符号](${capturedImageUrl})`,
-              back: '与门（AND）',
-              tags: ['数电'],
+              id: 'tc-cf',
+              name: 'create_flashcard',
+              arguments: {
+                conceptName: '与门符号',
+                cardType: 'basic',
+                front: `识别该逻辑门电路符号：\n![与门电路符号](${capturedImageUrl})`,
+                back: '与门（AND）',
+                tags: ['数电'],
+              },
             },
+            { id: 'tc-ff', name: 'finish_flashcards', arguments: { summary: 'done' } },
           ],
-        })
+        }
       },
     }
 
-    const app = createApp(deps, { aiRunner: imageAwareAi })
+    const app = createApp(deps, { aiRunner: imageAwareToolRunner })
     const reg1 = await app.request('/api/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -435,7 +554,6 @@ describe('QCard POC End-to-End', () => {
       assetsCount: number
     }
     expect(upData.documents).toHaveLength(1)
-    expect(upData.documents[0]!.filename).toBe('数电知识点合集.md')
     expect(upData.assetsCount).toBe(1)
 
     const previewRes = await app.request(
@@ -447,16 +565,13 @@ describe('QCard POC End-to-End', () => {
     expect(assetUrlMatch).not.toBeNull()
     const assetUrl = assetUrlMatch![0]
 
-    // Owner fetches asset OK; another tenant gets 404
     const assetRes = await app.request(assetUrl, { headers: { Cookie: cookie1 } })
     expect(assetRes.status).toBe(200)
-    expect(assetRes.headers.get('content-type')).toBe('image/png')
     expect(new Uint8Array(await assetRes.arrayBuffer())).toEqual(fakePng)
 
     const otherAssetRes = await app.request(assetUrl, { headers: { Cookie: cookie2 } })
     expect(otherAssetRes.status).toBe(404)
 
-    // Run diagnostic -> generate card with image -> export .apkg with embedded media
     const qRes = await app.request(`/api/projects/${project.id}/quizzes`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie1 },

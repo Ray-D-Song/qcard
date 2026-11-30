@@ -6,13 +6,13 @@ import { authRoutes } from './routes/auth.js'
 import { createCardRoutes } from './routes/cards.js'
 import { projectRoutes } from './routes/projects.js'
 import { createQuizRoutes } from './routes/quizzes.js'
-import type { AiCompletionRunner } from './services/ai.js'
+import type { AiToolRunner } from './services/ai.js'
 
 export function createApp(
   depsProvider:
     | RuntimeContextDeps
     | ((c: { req: { url: string }; env?: unknown }) => RuntimeContextDeps | Promise<RuntimeContextDeps>),
-  options?: { aiRunner?: AiCompletionRunner }
+  options?: { aiRunner?: AiToolRunner }
 ) {
   const app = new Hono<{ Variables: AppVariables }>()
 

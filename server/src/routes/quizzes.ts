@@ -20,66 +20,14 @@ import {
 import { newId, nowIso } from '../lib/crypto.js'
 import { requireAuth } from '../middleware/auth.js'
 import {
-  type AiCompletionRunner,
+  type AiToolRunner,
   aiEvaluateAndReviseProfile,
-  aiGenerateQuiz,
   resolveUserAiTarget,
-  selectContextWithMeta,
 } from '../services/ai.js'
+import { executeQuizAgentJob } from '../workflows/quiz-workflow.js'
 
-function createInitialLogs(mode: QuizMode, questionCount: number): AgentStepLog[] {
-  const ts = nowIso()
-  const modeName =
-    mode === 'diagnostic' ? '摸底诊断' : mode === 'weak_focus' ? '薄弱点强化' : '综合巩固'
-  return [
-    {
-      step: 'analyzing_profile',
-      title: '分析记忆档案与出题策略',
-      status: 'running',
-      detail: `确定出题模式：${modeName}（目标 ${questionCount} 题）`,
-      updatedAt: ts,
-    },
-    {
-      step: 'selecting_context',
-      title: '检索知识库相关章节',
-      status: 'pending',
-      detail: '等待检索资料分块...',
-      updatedAt: ts,
-    },
-    {
-      step: 'drafting_questions',
-      title: 'AI Agent 构思并生成题目',
-      status: 'pending',
-      detail: '等待调用模型命题...',
-      updatedAt: ts,
-    },
-    {
-      step: 'saving_questions',
-      title: '校验题目结构并入库',
-      status: 'pending',
-      detail: '等待题目生成完毕...',
-      updatedAt: ts,
-    },
-  ]
-}
-
-async function saveGenerationLogs(db: QCardDb, sessionId: string, logs: AgentStepLog[]) {
-  await db
-    .update(quizSessions)
-    .set({ generationLogJson: JSON.stringify(logs) })
-    .where(eq(quizSessions.id, sessionId))
-}
-
-function updateLogStep(
-  logs: AgentStepLog[],
-  step: string,
-  patch: Partial<AgentStepLog>
-): AgentStepLog[] {
-  const ts = nowIso()
-  return logs.map((item) => (item.step === step ? { ...item, ...patch, updatedAt: ts } : item))
-}
-
-const STALE_GENERATING_MS = 50_000
+// Workflows steps can run for minutes; only mark truly abandoned jobs after 10 minutes of inactivity
+const STALE_GENERATING_MS = 10 * 60 * 1000
 
 async function reconcileStaleSession(
   db: QCardDb,
@@ -99,8 +47,7 @@ async function reconcileStaleSession(
     return { session, logs }
   }
 
-  const timeoutMsg =
-    '后台出题超时（超过 Cloudflare Workers 单次后台执行限制）。建议减少单次题量，或切换为响应更快的 @cf/meta/llama-3.3-70b-instruct-fp8-fast 后重试。'
+  const timeoutMsg = '后台出题任务超过 10 分钟未有进展，已自动标记为失败，请重试。'
   logs = logs.map((step) =>
     step.status === 'running'
       ? { ...step, status: 'error' as const, detail: timeoutMsg, updatedAt: nowIso() }
@@ -127,7 +74,7 @@ async function reconcileStaleSession(
   }
 }
 
-export function createQuizRoutes(aiRunner?: AiCompletionRunner) {
+export function createQuizRoutes(aiRunner?: AiToolRunner) {
   const routes = new Hono<{ Variables: AppVariables }>()
   routes.use('*', requireAuth)
 
@@ -168,45 +115,63 @@ export function createQuizRoutes(aiRunner?: AiCompletionRunner) {
     if (!project) return c.json({ error: '项目不存在' }, 404)
 
     const chunks = await db
-      .select({ heading: documentChunks.heading, content: documentChunks.content })
+      .select({ id: documentChunks.id })
       .from(documentChunks)
       .where(and(eq(documentChunks.projectId, projectId), eq(documentChunks.userId, user.id)))
-      .orderBy(asc(documentChunks.chunkIndex))
+      .limit(1)
 
     if (chunks.length === 0) {
       return c.json({ error: '请先上传学习资料，再开始生成题目' }, 400)
     }
 
     const [profileRow] = await db
-      .select()
+      .select({ id: memoryProfiles.id })
       .from(memoryProfiles)
       .where(and(eq(memoryProfiles.projectId, projectId), eq(memoryProfiles.userId, user.id)))
       .limit(1)
 
-    const currentProfile: MemoryProfileData | null = profileRow
-      ? {
-          overallMastery: profileRow.overallMastery,
-          summary: profileRow.summary,
-          concepts: JSON.parse(profileRow.conceptsJson),
-        }
-      : null
+    const effectiveMode: QuizMode = !profileRow ? 'diagnostic' : (body.mode ?? 'practice')
 
-    // Force diagnostic mode on cold start when there is no memory profile yet
-    const effectiveMode: QuizMode = !currentProfile ? 'diagnostic' : (body.mode ?? 'practice')
-
-    let target
     try {
-      target = await resolveUserAiTarget(db, user.id, ai)
+      await resolveUserAiTarget(db, user.id, ai)
     } catch (err) {
       if (!aiRunner) {
         return c.json({ error: err instanceof Error ? err.message : 'AI 未配置' }, 400)
       }
-      target = { kind: 'openai_compatible' as const, model: 'mock', baseUrl: 'http://mock', apiKey: 'mock' }
     }
 
     const sessionId = newId()
     const now = nowIso()
-    let logs = createInitialLogs(effectiveMode, body.questionCount)
+    const initialLogs: AgentStepLog[] = [
+      {
+        step: 'agent_planning',
+        title: '初始化出题 Agent 与策略',
+        status: 'running',
+        detail: '正在调度持久工作流...',
+        updatedAt: now,
+      },
+      {
+        step: 'agent_exploring',
+        title: 'Agent 自主检索与阅读资料',
+        status: 'pending',
+        detail: '等待检索知识库目录...',
+        updatedAt: now,
+      },
+      {
+        step: 'agent_drafting',
+        title: 'Agent 调用工具逐题生成题目',
+        status: 'pending',
+        detail: `目标 ${body.questionCount} 题`,
+        updatedAt: now,
+      },
+      {
+        step: 'agent_finalizing',
+        title: '完成测验构建并就绪',
+        status: 'pending',
+        detail: '等待 Agent 完成...',
+        updatedAt: now,
+      },
+    ]
 
     await db.insert(quizSessions).values({
       id: sessionId,
@@ -215,140 +180,25 @@ export function createQuizRoutes(aiRunner?: AiCompletionRunner) {
       mode: effectiveMode,
       status: 'generating',
       questionCount: body.questionCount,
-      generationLogJson: JSON.stringify(logs),
+      generationLogJson: JSON.stringify(initialLogs),
       createdAt: now,
     })
 
-    const runAgentJob = async () => {
-      try {
-        // Step 1: Analyze memory profile & select focus keywords
-        const weakConcepts =
-          currentProfile?.concepts
-            .filter((item) => item.status === 'weak' || item.status === 'unassessed' || item.status === 'learning')
-            .sort((a, b) => a.mastery - b.mastery) ?? []
-
-        const priorityKeywords = [
-          ...(body.focusTopic ? [body.focusTopic] : []),
-          ...weakConcepts.slice(0, 5).map((item) => item.name),
-        ]
-
-        logs = updateLogStep(logs, 'analyzing_profile', {
-          status: 'done',
-          detail: currentProfile
-            ? `已读取记忆档案 v${profileRow!.version}（综合掌握度 ${Math.round(currentProfile.overallMastery)}%）`
-            : '无历史记忆档案，启用冷启动摸底诊断策略',
-          items: priorityKeywords.length > 0 ? priorityKeywords.map((k) => `关注点：${k}`) : undefined,
-        })
-        logs = updateLogStep(logs, 'selecting_context', {
-          status: 'running',
-          detail: `正在从 ${chunks.length} 个知识分块中匹配核心段落...`,
-        })
-        await saveGenerationLogs(db, sessionId, logs)
-
-        // Step 2: Select knowledge chunks & report headings
-        const ctxMeta = selectContextWithMeta(chunks, priorityKeywords)
-        logs = updateLogStep(logs, 'selecting_context', {
-          status: 'done',
-          detail: `已选取 ${ctxMeta.chunkCount} 个核心分块（共 ${ctxMeta.totalChars.toLocaleString()} 字）`,
-          items: ctxMeta.headings.slice(0, 8),
-        })
-        logs = updateLogStep(logs, 'drafting_questions', {
-          status: 'running',
-          detail: `正在调用模型 ${target.model} 生成 ${body.questionCount} 道题目...`,
-        })
-        await saveGenerationLogs(db, sessionId, logs)
-
-        // Step 3: Call AI model (streaming concept detection when supported)
-        const generated = await aiGenerateQuiz({
-          target,
-          cfAiBinding: ai.cfAiBinding,
-          runner: aiRunner,
-          projectTitle: project.title,
-          mode: effectiveMode,
-          questionCount: body.questionCount,
-          focusTopic: body.focusTopic,
-          chunks,
-          currentProfile,
-          precomputedContext: ctxMeta.context,
-          onProgress: async (info) => {
-            const conceptItems = info.detectedConcepts.map((name, i) => `第 ${i + 1} 题 · ${name}`)
-            logs = updateLogStep(logs, 'drafting_questions', {
-              status: 'running',
-              detail:
-                conceptItems.length > 0
-                  ? `模型 ${target.model} 已构思 ${conceptItems.length}/${body.questionCount} 题（已接收 ${info.receivedChars} 字符）...`
-                  : `模型 ${target.model} 正在输出题目（已接收 ${info.receivedChars} 字符）...`,
-              items: conceptItems.length > 0 ? conceptItems : undefined,
-            })
-            await saveGenerationLogs(db, sessionId, logs)
-          },
-        })
-
-        logs = updateLogStep(logs, 'drafting_questions', {
-          status: 'done',
-          detail: `模型 ${target.model} 已生成 ${generated.questions.length} 道题目`,
-          items: generated.questions.map((q, i) => `第 ${i + 1} 题 · ${q.conceptName}`),
-        })
-        logs = updateLogStep(logs, 'saving_questions', {
-          status: 'running',
-          detail: '正在校验选项并写入测验题库...',
-        })
-        await saveGenerationLogs(db, sessionId, logs)
-
-        // Step 4: Save questions & flip session status to in_progress
-        for (let i = 0; i < generated.questions.length; i++) {
-          const q = generated.questions[i]!
-          await db.insert(quizQuestions).values({
-            id: newId(),
-            sessionId,
-            projectId,
-            userId: user.id,
-            orderIndex: i,
-            conceptName: q.conceptName,
-            questionType: q.questionType,
-            prompt: q.prompt,
-            optionsJson: JSON.stringify(q.options),
-            correctAnswer: q.correctAnswer,
-            explanation: q.explanation,
-          })
-        }
-
-        logs = updateLogStep(logs, 'saving_questions', {
-          status: 'done',
-          detail: `共 ${generated.questions.length} 道题目已就绪，可以开始作答`,
-        })
-
-        await db
-          .update(quizSessions)
-          .set({
-            status: 'in_progress',
-            questionCount: generated.questions.length,
-            generationLogJson: JSON.stringify(logs),
-          })
-          .where(eq(quizSessions.id, sessionId))
-      } catch (err) {
-        const message = err instanceof Error ? err.message : '出题任务执行失败'
-        logs = logs.map((step) =>
-          step.status === 'running'
-            ? { ...step, status: 'error' as const, detail: message, updatedAt: nowIso() }
-            : step
-        )
-        await db
-          .update(quizSessions)
-          .set({
-            status: 'failed',
-            aiFeedback: message,
-            generationLogJson: JSON.stringify(logs),
-          })
-          .where(eq(quizSessions.id, sessionId))
-      }
+    const jobParams = {
+      sessionId,
+      projectId,
+      userId: user.id,
+      mode: effectiveMode,
+      questionCount: body.questionCount,
+      focusTopic: body.focusTopic,
     }
 
-    const jobPromise = runAgentJob()
-    if (deps.waitUntil) {
-      deps.waitUntil(jobPromise)
+    if (deps.dispatchQuizJob && !aiRunner) {
+      await deps.dispatchQuizJob(jobParams)
     } else {
-      void jobPromise
+      const p = executeQuizAgentJob({ db, ai }, jobParams, undefined, aiRunner)
+      if (deps.waitUntil) deps.waitUntil(p)
+      else void p
     }
 
     return c.json(
@@ -359,7 +209,7 @@ export function createQuizRoutes(aiRunner?: AiCompletionRunner) {
           mode: effectiveMode,
           status: 'generating' as const,
           questionCount: body.questionCount,
-          generationLogs: logs,
+          generationLogs: initialLogs,
           createdAt: now,
         },
       },

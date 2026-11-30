@@ -1,15 +1,23 @@
-import type { D1Database, R2Bucket } from '@cloudflare/workers-types'
+import type { D1Database, R2Bucket, Workflow } from '@cloudflare/workers-types'
 import { drizzle } from 'drizzle-orm/d1'
 import initSqlJs, { type SqlJsStatic } from 'sql.js'
 import sqlWasmModule from 'sql.js/dist/sql-wasm.wasm'
 import { SCHEMA_STATEMENTS } from '../db/migrate.js'
 import * as schema from '../db/schema.js'
-import type { CloudflareAiBinding, QCardDb, RuntimeContextDeps, StorageAdapter } from './types.js'
+import { executeQuizAgentJob } from '../workflows/quiz-workflow.js'
+import type {
+  CloudflareAiBinding,
+  QCardDb,
+  QuizJobParams,
+  RuntimeContextDeps,
+  StorageAdapter,
+} from './types.js'
 
 export interface WorkerBindings {
   DB: D1Database
   BUCKET?: R2Bucket
   AI?: CloudflareAiBinding
+  QUIZ_WORKFLOW?: Workflow<QuizJobParams>
   ASSETS?: { fetch(request: Request): Promise<Response> }
   JWT_SECRET?: string
   AI_BASE_URL?: string
@@ -131,21 +139,32 @@ export async function createCloudflareDeps(
   const storage = env.BUCKET ? new R2StorageAdapter(env.BUCKET) : new NoopStorageAdapter()
   const isHttps = requestUrl.startsWith('https://')
 
+  const aiConfig = {
+    aiBaseUrl: env.AI_BASE_URL,
+    aiApiKey: env.AI_API_KEY,
+    aiModel: env.AI_MODEL,
+    cfAiBinding: env.AI,
+    cfAccountId: env.CF_ACCOUNT_ID,
+    cfApiToken: env.CF_API_TOKEN,
+  }
+
   return {
     runtime: 'cloudflare',
     db,
     storage,
     jwtSecret,
-    ai: {
-      aiBaseUrl: env.AI_BASE_URL,
-      aiApiKey: env.AI_API_KEY,
-      aiModel: env.AI_MODEL,
-      cfAiBinding: env.AI,
-      cfAccountId: env.CF_ACCOUNT_ID,
-      cfApiToken: env.CF_API_TOKEN,
-    },
+    ai: aiConfig,
     getSqlJs: getWorkerSqlJs,
     isSecureCookie: isHttps,
     waitUntil,
+    dispatchQuizJob: async (params) => {
+      if (env.QUIZ_WORKFLOW) {
+        await env.QUIZ_WORKFLOW.create({ id: params.sessionId, params })
+        return
+      }
+      const p = executeQuizAgentJob({ db, ai: aiConfig }, params)
+      if (waitUntil) waitUntil(p)
+      else void p
+    },
   }
 }

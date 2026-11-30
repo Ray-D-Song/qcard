@@ -7,6 +7,7 @@ import { drizzle } from 'drizzle-orm/sqlite-proxy'
 import initSqlJs, { type SqlJsStatic } from 'sql.js'
 import * as schema from '../db/schema.js'
 import { ensureSqliteSchema } from '../db/migrate.js'
+import { executeQuizAgentJob } from '../workflows/quiz-workflow.js'
 import type { QCardDb, RuntimeContextDeps, StorageAdapter } from './types.js'
 
 const require = createRequire(import.meta.url)
@@ -124,23 +125,30 @@ export function createNodeDeps(options?: {
     ? new MemoryStorageAdapter()
     : new FsStorageAdapter(options?.uploadsDir ?? process.env.UPLOADS_DIR ?? join(dataDir, 'uploads'))
 
+  const aiConfig = {
+    aiBaseUrl: process.env.AI_BASE_URL,
+    aiApiKey: process.env.AI_API_KEY,
+    aiModel: process.env.AI_MODEL,
+    cfAccountId: process.env.CF_ACCOUNT_ID,
+    cfApiToken: process.env.CF_API_TOKEN,
+  }
+
   return {
     runtime: 'node',
     db,
     storage,
     jwtSecret: options?.jwtSecret ?? process.env.JWT_SECRET ?? 'qcard-dev-secret-change-me-in-production',
-    ai: {
-      aiBaseUrl: process.env.AI_BASE_URL,
-      aiApiKey: process.env.AI_API_KEY,
-      aiModel: process.env.AI_MODEL,
-      cfAccountId: process.env.CF_ACCOUNT_ID,
-      cfApiToken: process.env.CF_API_TOKEN,
-    },
+    ai: aiConfig,
     getSqlJs: getNodeSqlJs,
     isSecureCookie: process.env.NODE_ENV === 'production' && process.env.COOKIE_SECURE !== 'false',
     waitUntil: (promise) => {
       promise.catch((err) => {
         console.error('[QCard Background Task Error]', err)
+      })
+    },
+    dispatchQuizJob: async (params) => {
+      executeQuizAgentJob({ db, ai: aiConfig }, params).catch((err) => {
+        console.error('[QCard Node Quiz Job Error]', err)
       })
     },
   }
