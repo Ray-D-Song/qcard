@@ -223,35 +223,36 @@ function QuestionFollowUpThread({
         <ThreadPrimitive.Viewport className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
           <AuiIf condition={(s) => s.thread.isEmpty}>
             <div className="py-2 space-y-2.5">
-              <div className="text-[11px] font-medium text-muted-foreground flex items-center gap-1.5">
-                {loadingSuggestions ? (
-                  <>
-                    <Loader2 className="h-3 w-3 animate-spin text-primary" />
-                    <span>正在生成针对本题的快速提问...</span>
-                  </>
-                ) : (
-                  <span>快速提问</span>
-                )}
-              </div>
               {loadingSuggestions ? (
-                <div className="flex flex-col gap-1.5">
-                  {[0, 1, 2].map((i) => (
-                    <div key={i} className="h-9 rounded-lg border bg-secondary/40 animate-pulse" />
-                  ))}
+                <div className="space-y-2.5" aria-hidden="true">
+                  <div className="h-3.5 w-14 rounded bg-muted animate-pulse" />
+                  <div className="flex flex-col gap-1.5">
+                    {['w-4/5', 'w-3/4', 'w-2/3'].map((barWidth, i) => (
+                      <div
+                        key={i}
+                        className="h-9 rounded-lg border border-border/60 bg-muted/40 px-3 flex items-center animate-pulse"
+                      >
+                        <div className={cn('h-3 rounded bg-muted-foreground/15', barWidth)} />
+                      </div>
+                    ))}
+                  </div>
                 </div>
               ) : (
-                <div className="flex flex-col gap-1.5">
-                  {suggestions.map((prompt) => (
-                    <ThreadPrimitive.Suggestion
-                      key={prompt}
-                      prompt={prompt}
-                      send
-                      className="text-left text-xs px-3 py-2 rounded-lg border bg-background hover:bg-primary/5 hover:border-primary/40 transition-colors cursor-pointer"
-                    >
-                      {prompt}
-                    </ThreadPrimitive.Suggestion>
-                  ))}
-                </div>
+                <>
+                  <div className="text-[11px] font-medium text-muted-foreground">快速提问</div>
+                  <div className="flex flex-col gap-1.5">
+                    {suggestions.map((prompt) => (
+                      <ThreadPrimitive.Suggestion
+                        key={prompt}
+                        prompt={prompt}
+                        send
+                        className="text-left text-xs px-3 py-2 rounded-lg border bg-background hover:bg-primary/5 hover:border-primary/40 transition-colors cursor-pointer"
+                      >
+                        {prompt}
+                      </ThreadPrimitive.Suggestion>
+                    ))}
+                  </div>
+                </>
               )}
             </div>
           </AuiIf>
