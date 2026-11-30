@@ -9,7 +9,7 @@ import {
   useLocalRuntime,
 } from '@assistant-ui/react'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
-import { Bot, Loader2, RotateCcw, Send, Square, X } from 'lucide-react'
+import { Loader2, RotateCcw, Send, Square, X } from 'lucide-react'
 import * as React from 'react'
 import remarkGfm from 'remark-gfm'
 import { Badge } from '@/components/ui/badge'
@@ -168,18 +168,10 @@ function QuestionFollowUpThread({
         {/* Header */}
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-b shrink-0">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
-              <Bot className="h-4 w-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="font-semibold text-sm truncate">错题 AI 追问</span>
-                <Badge variant={question.isCorrect ? 'success' : 'destructive'} className="text-[10px] px-1.5 py-0">
-                  第 {questionIndex} 题
-                </Badge>
-              </div>
-              <div className="text-[11px] text-muted-foreground truncate">{question.conceptName}</div>
-            </div>
+            <Badge variant={question.isCorrect ? 'success' : 'destructive'} className="text-[11px]">
+              第 {questionIndex} 题
+            </Badge>
+            <span className="font-medium text-sm text-foreground truncate">{question.conceptName}</span>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
