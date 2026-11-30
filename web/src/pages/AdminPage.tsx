@@ -10,39 +10,68 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
+import { getCached, setCached } from '@/lib/cache'
+
+interface AdminDashboardCache {
+  registrationEnabled: boolean
+  systemAi: {
+    mode: 'system' | 'cloudflare_ai' | 'openai_compatible'
+    baseUrl: string
+    apiKey: string
+    model: string
+    auxModel: string
+    hasCfBinding: boolean
+  }
+  stats: { usersCount: number; projectsCount: number }
+  users: Array<{ id: string; email: string; name: string; role: 'admin' | 'user'; createdAt: string }>
+}
 
 export function AdminPage() {
-  const [registrationEnabled, setRegistrationEnabled] = React.useState(true)
+  const cached = getCached<AdminDashboardCache>('admin:dashboard')
+  const [registrationEnabled, setRegistrationEnabled] = React.useState(cached?.registrationEnabled ?? true)
   const [systemAiMode, setSystemAiMode] = React.useState<'system' | 'cloudflare_ai' | 'openai_compatible'>(
-    'cloudflare_ai'
+    cached?.systemAi.mode ?? 'cloudflare_ai'
   )
-  const [systemAiBaseUrl, setSystemAiBaseUrl] = React.useState('')
-  const [systemAiApiKey, setSystemAiApiKey] = React.useState('')
-  const [systemAiModel, setSystemAiModel] = React.useState(DEFAULT_CF_AI_MODEL)
-  const [systemAiAuxModel, setSystemAiAuxModel] = React.useState(DEFAULT_CF_AUX_MODEL)
-  const [hasCfBinding, setHasCfBinding] = React.useState(false)
-  const [stats, setStats] = React.useState({ usersCount: 0, projectsCount: 0 })
-  const [users, setUsers] = React.useState<
-    Array<{ id: string; email: string; name: string; role: 'admin' | 'user'; createdAt: string }>
-  >([])
-  const [loading, setLoading] = React.useState(true)
+  const [systemAiBaseUrl, setSystemAiBaseUrl] = React.useState(cached?.systemAi.baseUrl ?? '')
+  const [systemAiApiKey, setSystemAiApiKey] = React.useState(cached?.systemAi.apiKey ?? '')
+  const [systemAiModel, setSystemAiModel] = React.useState(cached?.systemAi.model || DEFAULT_CF_AI_MODEL)
+  const [systemAiAuxModel, setSystemAiAuxModel] = React.useState(cached?.systemAi.auxModel || DEFAULT_CF_AUX_MODEL)
+  const [hasCfBinding, setHasCfBinding] = React.useState(cached?.systemAi.hasCfBinding ?? false)
+  const [stats, setStats] = React.useState(cached?.stats ?? { usersCount: 0, projectsCount: 0 })
+  const [users, setUsers] = React.useState<AdminDashboardCache['users']>(cached?.users ?? [])
+  const [loading, setLoading] = React.useState(!cached)
   const [saving, setSaving] = React.useState(false)
   const [msg, setMsg] = React.useState('')
 
   const load = React.useCallback(async () => {
     try {
       const [settingsRes, usersRes] = await Promise.all([api.adminSettings(), api.adminUsers()])
-      setRegistrationEnabled(settingsRes.registrationEnabled)
-      setSystemAiMode(settingsRes.systemAi.mode)
-      setSystemAiBaseUrl(settingsRes.systemAi.baseUrl)
-      setSystemAiApiKey(settingsRes.systemAi.apiKey)
-      setSystemAiModel(settingsRes.systemAi.model || DEFAULT_CF_AI_MODEL)
-      setSystemAiAuxModel(settingsRes.systemAi.auxModel || DEFAULT_CF_AUX_MODEL)
-      setHasCfBinding(settingsRes.systemAi.hasCfBinding)
-      setStats(settingsRes.stats)
-      setUsers(usersRes.users)
+      const next: AdminDashboardCache = {
+        registrationEnabled: settingsRes.registrationEnabled,
+        systemAi: {
+          mode: settingsRes.systemAi.mode,
+          baseUrl: settingsRes.systemAi.baseUrl,
+          apiKey: settingsRes.systemAi.apiKey,
+          model: settingsRes.systemAi.model || DEFAULT_CF_AI_MODEL,
+          auxModel: settingsRes.systemAi.auxModel || DEFAULT_CF_AUX_MODEL,
+          hasCfBinding: settingsRes.systemAi.hasCfBinding,
+        },
+        stats: settingsRes.stats,
+        users: usersRes.users,
+      }
+      setRegistrationEnabled(next.registrationEnabled)
+      setSystemAiMode(next.systemAi.mode)
+      setSystemAiBaseUrl(next.systemAi.baseUrl)
+      setSystemAiApiKey(next.systemAi.apiKey)
+      setSystemAiModel(next.systemAi.model)
+      setSystemAiAuxModel(next.systemAi.auxModel)
+      setHasCfBinding(next.systemAi.hasCfBinding)
+      setStats(next.stats)
+      setUsers(next.users)
+      setCached('admin:dashboard', next)
     } finally {
       setLoading(false)
     }
@@ -55,6 +84,7 @@ export function AdminPage() {
   const handleToggleRegistration = async (checked: boolean) => {
     setRegistrationEnabled(checked)
     await api.updateAdminSettings({ registrationEnabled: checked })
+    void load()
     setMsg(checked ? '已开启新用户注册' : '已关闭新用户注册')
   }
 
@@ -70,6 +100,7 @@ export function AdminPage() {
         systemAiModel,
         systemAiAuxModel,
       })
+      void load()
       setMsg('系统默认 AI 配置已更新')
     } finally {
       setSaving(false)
@@ -77,7 +108,20 @@ export function AdminPage() {
   }
 
   if (loading) {
-    return <div className="py-10 text-center text-muted-foreground">加载管理控制台...</div>
+    return (
+      <div className="space-y-6 max-w-3xl" aria-hidden="true">
+        <div className="space-y-2">
+          <Skeleton className="h-7 w-44" />
+          <Skeleton className="h-4 w-72" />
+        </div>
+        <div className="grid grid-cols-2 gap-4">
+          <Skeleton className="h-24 rounded-xl" />
+          <Skeleton className="h-24 rounded-xl" />
+        </div>
+        <Skeleton className="h-24 rounded-xl" />
+        <Skeleton className="h-80 rounded-xl" />
+      </div>
+    )
   }
 
   return (

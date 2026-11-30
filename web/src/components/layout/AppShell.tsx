@@ -49,29 +49,31 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
       {/* Desktop Sidebar */}
       <aside
         className={cn(
-          'hidden md:flex md:flex-col md:fixed md:inset-y-0 border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-all duration-200 z-30',
+          'hidden md:flex md:flex-col md:fixed md:inset-y-0 border-r border-sidebar-border bg-sidebar text-sidebar-foreground overflow-x-hidden transition-[width] duration-300 ease-out z-30',
           collapsed ? 'md:w-16' : 'md:w-64'
         )}
       >
         <div
           className={cn(
-            'flex items-center h-16 border-b border-sidebar-border',
+            'flex items-center h-16 border-b border-sidebar-border transition-all duration-300',
             collapsed ? 'justify-center px-2' : 'justify-between px-4'
           )}
         >
-          {!collapsed && (
-            <button
-              type="button"
-              onClick={() => navigate('/')}
-              className="flex items-center gap-2.5 min-w-0 cursor-pointer text-left"
-            >
-              <BrandLogoMark size="md" className="shadow-xs rounded-[10px]" />
-              <div className="min-w-0">
-                <div className="font-bold text-base tracking-tight truncate">QCard</div>
-                <div className="text-[11px] text-muted-foreground truncate">AI 知识库 · Anki</div>
-              </div>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className={cn(
+              'flex items-center gap-2.5 min-w-0 cursor-pointer text-left overflow-hidden transition-all duration-300 ease-out',
+              collapsed ? 'max-w-0 opacity-0 pointer-events-none' : 'max-w-[180px] opacity-100'
+            )}
+            tabIndex={collapsed ? -1 : undefined}
+          >
+            <BrandLogoMark size="md" className="shadow-xs rounded-[10px]" />
+            <div className="min-w-0 whitespace-nowrap">
+              <div className="font-bold text-base tracking-tight truncate">QCard</div>
+              <div className="text-[11px] text-muted-foreground truncate">AI 知识库 · Anki</div>
+            </div>
+          </button>
           <button
             type="button"
             onClick={toggleCollapsed}
@@ -83,7 +85,7 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
           </button>
         </div>
 
-        <nav className={cn('flex-1 space-y-1', collapsed ? 'p-2' : 'p-3')}>
+        <nav className={cn('flex-1 space-y-1 transition-all duration-300', collapsed ? 'p-2' : 'p-3')}>
           {navItems.map((item) => {
             const Icon = item.icon
             return (
@@ -93,16 +95,23 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
                 title={collapsed ? item.label : undefined}
                 onClick={() => navigate(item.href)}
                 className={cn(
-                  'relative w-full flex items-center rounded-lg text-sm font-medium transition-colors cursor-pointer',
+                  'relative w-full flex items-center rounded-lg text-sm font-medium transition-all duration-200 cursor-pointer overflow-hidden',
                   collapsed ? 'justify-center p-2.5' : 'justify-between px-3.5 py-2.5',
                   item.active
                     ? 'bg-sidebar-primary text-sidebar-primary-foreground shadow-xs'
                     : 'text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
                 )}
               >
-                <span className="flex items-center gap-2.5">
+                <span className="flex items-center min-w-0">
                   <Icon className="h-4 w-4 shrink-0" />
-                  {!collapsed && <span>{item.label}</span>}
+                  <span
+                    className={cn(
+                      'whitespace-nowrap overflow-hidden transition-all duration-300 ease-out',
+                      collapsed ? 'max-w-0 opacity-0 ml-0' : 'max-w-[140px] opacity-100 ml-2.5'
+                    )}
+                  >
+                    {item.label}
+                  </span>
                 </span>
                 {typeof item.badge === 'number' &&
                   item.badge > 0 &&
@@ -111,7 +120,7 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
                   ) : (
                     <span
                       className={cn(
-                        'px-2 py-0.5 text-xs rounded-full font-semibold',
+                        'px-2 py-0.5 text-xs rounded-full font-semibold shrink-0 transition-opacity duration-200',
                         item.active
                           ? 'bg-white/20 text-sidebar-primary-foreground'
                           : 'bg-primary/10 text-primary'
@@ -127,18 +136,21 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
 
         <div
           className={cn(
-            'border-t border-sidebar-border flex items-center gap-2',
-            collapsed ? 'p-2 justify-center' : 'p-4 justify-between'
+            'border-t border-sidebar-border flex items-center transition-all duration-300',
+            collapsed ? 'p-2 justify-center gap-0' : 'p-4 justify-between gap-2'
           )}
         >
-          {!collapsed && (
-            <div className="min-w-0">
-              <div className="text-sm font-medium truncate">{user?.name}</div>
-              <div className="text-xs text-muted-foreground truncate">
-                {user?.role === 'admin' ? '管理员' : '成员'} · {user?.email}
-              </div>
+          <div
+            className={cn(
+              'min-w-0 overflow-hidden whitespace-nowrap transition-all duration-300 ease-out',
+              collapsed ? 'max-w-0 opacity-0' : 'max-w-[170px] opacity-100'
+            )}
+          >
+            <div className="text-sm font-medium truncate">{user?.name}</div>
+            <div className="text-xs text-muted-foreground truncate">
+              {user?.role === 'admin' ? '管理员' : '成员'} · {user?.email}
             </div>
-          )}
+          </div>
           <button
             type="button"
             onClick={() => void logout()}
@@ -177,7 +189,7 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
       </header>
 
       {/* Main Content */}
-      <main className={cn('flex-1 pb-24 md:pb-10 transition-all duration-200', collapsed ? 'md:pl-16' : 'md:pl-64')}>
+      <main className={cn('flex-1 pb-24 md:pb-10 transition-[padding] duration-300 ease-out', collapsed ? 'md:pl-16' : 'md:pl-64')}>
         <div className="max-w-7xl mx-auto px-4 py-5 md:px-8 md:py-7">{children}</div>
       </main>
 

@@ -20,7 +20,9 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Textarea } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
+import { Skeleton } from '@/components/ui/skeleton'
 import { type MemoryProfileDetail, type QuizQuestionItem, api } from '@/lib/api'
+import { getCached, invalidateCached, setCached } from '@/lib/cache'
 import { useRouter } from '@/lib/router'
 import { cn } from '@/lib/utils'
 
@@ -79,9 +81,8 @@ function AgentTimeline({ logs }: { logs: AgentStepLog[] }) {
   )
 }
 
-export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; sessionId: string }) {
-  const { navigate } = useRouter()
-  const [session, setSession] = React.useState<{
+interface QuizRunnerCache {
+  session: {
     id: string
     mode: string
     status: QuizStatus
@@ -90,17 +91,48 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
     aiFeedback: string
     generationLogs: AgentStepLog[]
     createdAt: string
-  } | null>(null)
-  const [questions, setQuestions] = React.useState<QuizQuestionItem[]>([])
-  const [answers, setAnswers] = React.useState<Record<string, string>>({})
-  const [updatedProfile, setUpdatedProfile] = React.useState<MemoryProfileDetail | null>(null)
-  const [loading, setLoading] = React.useState(true)
+  }
+  questions: QuizQuestionItem[]
+  memoryProfile: MemoryProfileDetail | null
+}
+
+export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; sessionId: string }) {
+  const { navigate } = useRouter()
+  const cacheKey = `quiz:${sessionId}`
+  const cached = getCached<QuizRunnerCache>(cacheKey)
+
+  const [session, setSession] = React.useState<QuizRunnerCache['session'] | null>(() => cached?.session ?? null)
+  const [questions, setQuestions] = React.useState<QuizQuestionItem[]>(() => cached?.questions ?? [])
+  const [answers, setAnswers] = React.useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {}
+    for (const q of cached?.questions ?? []) {
+      if (q.userAnswer) init[q.id] = q.userAnswer
+    }
+    return init
+  })
+  const [updatedProfile, setUpdatedProfile] = React.useState<MemoryProfileDetail | null>(
+    () => cached?.memoryProfile ?? null
+  )
+  const [loading, setLoading] = React.useState(() => !cached)
   const [submitting, setSubmitting] = React.useState(false)
   const [generatingCards, setGeneratingCards] = React.useState(false)
   const [elapsedSec, setElapsedSec] = React.useState(0)
   const [phaseStartedAt, setPhaseStartedAt] = React.useState<number>(() => Date.now())
   const [activeChatQuestionId, setActiveChatQuestionId] = React.useState<string | null>(null)
+  const [renderedChatId, setRenderedChatId] = React.useState<string | null>(null)
+  const [chatVisible, setChatVisible] = React.useState(false)
   const [error, setError] = React.useState('')
+
+  React.useEffect(() => {
+    if (activeChatQuestionId) {
+      setRenderedChatId(activeChatQuestionId)
+      const raf = window.requestAnimationFrame(() => setChatVisible(true))
+      return () => window.cancelAnimationFrame(raf)
+    }
+    setChatVisible(false)
+    const timer = window.setTimeout(() => setRenderedChatId(null), 280)
+    return () => window.clearTimeout(timer)
+  }, [activeChatQuestionId])
 
   const fetchQuiz = React.useCallback(async () => {
     const res = await api.getQuiz(sessionId)
@@ -108,6 +140,15 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
     setQuestions(res.questions)
     if (res.memoryProfile) {
       setUpdatedProfile(res.memoryProfile)
+    }
+    setCached<QuizRunnerCache>(cacheKey, {
+      session: res.session,
+      questions: res.questions,
+      memoryProfile: res.memoryProfile ?? null,
+    })
+    if (res.session.status === 'completed') {
+      invalidateCached(`project:${projectId}`)
+      invalidateCached('projects')
     }
     setAnswers((prev) => {
       if (Object.keys(prev).length > 0) return prev
@@ -118,10 +159,18 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
       return init
     })
     return res
-  }, [sessionId])
+  }, [sessionId, cacheKey, projectId])
 
   React.useEffect(() => {
-    setLoading(true)
+    const existing = getCached<QuizRunnerCache>(cacheKey)
+    if (existing) {
+      setSession(existing.session)
+      setQuestions(existing.questions)
+      if (existing.memoryProfile) setUpdatedProfile(existing.memoryProfile)
+      setLoading(false)
+    } else {
+      setLoading(true)
+    }
     fetchQuiz()
       .then((res) => {
         const logs = res.session.generationLogs ?? []
@@ -130,7 +179,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
       })
       .catch((err) => setError(err instanceof Error ? err.message : '加载测验失败'))
       .finally(() => setLoading(false))
-  }, [fetchQuiz])
+  }, [cacheKey, fetchQuiz])
 
   const isBackgroundActive = session?.status === 'generating' || session?.status === 'grading'
 
@@ -166,16 +215,22 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
       }))
       const res = await api.submitQuiz(sessionId, payload)
       setPhaseStartedAt(Date.now())
-      setSession((prev) =>
-        prev
-          ? {
-              ...prev,
-              status: res.session.status,
-              aiFeedback: '',
-              generationLogs: res.session.generationLogs,
-            }
-          : null
-      )
+      invalidateCached(`project:${projectId}`)
+      setSession((prev) => {
+        if (!prev) return null
+        const nextSession = {
+          ...prev,
+          status: res.session.status,
+          aiFeedback: '',
+          generationLogs: res.session.generationLogs,
+        }
+        setCached<QuizRunnerCache>(cacheKey, {
+          session: nextSession,
+          questions,
+          memoryProfile: updatedProfile,
+        })
+        return nextSession
+      })
       window.scrollTo({ top: 0, behavior: 'smooth' })
     } catch (err) {
       setError(err instanceof Error ? err.message : '提交批改失败')
@@ -188,6 +243,8 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
     setGeneratingCards(true)
     try {
       await api.generateCards(projectId, { count: 10, preferWeak: true, cardTypes: ['basic', 'cloze'] })
+      invalidateCached(`project:${projectId}`)
+      invalidateCached('projects')
       navigate(`/projects/${projectId}`)
     } catch (err) {
       setError(err instanceof Error ? err.message : '制卡失败')
@@ -198,10 +255,32 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
 
   const handleDeleteFailed = async () => {
     await api.deleteQuiz(sessionId)
+    invalidateCached(cacheKey)
+    invalidateCached(`project:${projectId}`)
     navigate(`/projects/${projectId}`)
   }
 
-  if (loading) return <div className="py-12 text-center text-muted-foreground">正在连接测验状态...</div>
+  if (loading) {
+    return (
+      <div className="space-y-5 max-w-2xl mx-auto" aria-hidden="true">
+        <div className="flex justify-between">
+          <Skeleton className="h-5 w-20" />
+          <Skeleton className="h-5 w-24 rounded-full" />
+        </div>
+        <Skeleton className="h-16 w-full rounded-xl" />
+        {[0, 1, 2].map((i) => (
+          <Card key={i} className="p-5 space-y-3">
+            <Skeleton className="h-5 w-36 rounded-full" />
+            <Skeleton className="h-5 w-4/5" />
+            <div className="space-y-2 pt-1">
+              <Skeleton className="h-11 w-full rounded-xl" />
+              <Skeleton className="h-11 w-full rounded-xl" />
+            </div>
+          </Card>
+        ))}
+      </div>
+    )
+  }
   if (!session) return <div className="py-12 text-center text-red-600">{error || '测验不存在'}</div>
 
   const logs = session.generationLogs ?? []
@@ -290,9 +369,18 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
   const isCompleted = session.status === 'completed'
   const activeChatIdx = activeChatQuestionId ? questions.findIndex((q) => q.id === activeChatQuestionId) : -1
   const activeChatQuestion = isCompleted && activeChatIdx >= 0 ? questions[activeChatIdx]! : null
+  const renderedChatIdx = renderedChatId ? questions.findIndex((q) => q.id === renderedChatId) : -1
+  const renderedChatQuestion = isCompleted && renderedChatIdx >= 0 ? questions[renderedChatIdx]! : null
 
   return (
-    <div className={cn('mx-auto', activeChatQuestion ? 'max-w-6xl lg:flex lg:items-start lg:gap-6' : 'max-w-2xl')}>
+    <div
+      className={cn(
+        'mx-auto transition-[max-width,gap] duration-300 ease-out',
+        renderedChatQuestion
+          ? cn('max-w-6xl lg:flex lg:items-start', chatVisible ? 'lg:gap-6' : 'lg:gap-0')
+          : 'max-w-2xl'
+      )}
+    >
       <div className="flex-1 min-w-0 space-y-5">
       <div className="flex items-center justify-between gap-3">
         <button
@@ -474,29 +562,44 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
       )}
       </div>
 
-      {activeChatQuestion && (
+      {renderedChatQuestion && (
         <>
           {/* Desktop Right Docked Chat Panel */}
-          <aside className="hidden lg:block lg:w-[420px] xl:w-[460px] shrink-0 lg:sticky lg:top-6 lg:h-[calc(100dvh-3.5rem)] rounded-xl border bg-card shadow-md overflow-hidden">
-            <QuestionFollowUpChat
-              question={activeChatQuestion}
-              questionIndex={activeChatIdx + 1}
-              onClose={() => setActiveChatQuestionId(null)}
-            />
+          <aside
+            className={cn(
+              'hidden lg:block shrink-0 lg:sticky lg:top-6 lg:h-[calc(100dvh-3.5rem)] rounded-xl overflow-hidden transition-all duration-300 ease-out',
+              chatVisible
+                ? 'lg:w-[420px] xl:w-[460px] opacity-100 translate-x-0 border bg-card shadow-md'
+                : 'lg:w-0 opacity-0 translate-x-4 border-transparent pointer-events-none'
+            )}
+          >
+            <div className="w-[420px] xl:w-[460px] h-full">
+              <QuestionFollowUpChat
+                question={renderedChatQuestion}
+                questionIndex={renderedChatIdx + 1}
+                onClose={() => setActiveChatQuestionId(null)}
+              />
+            </div>
           </aside>
 
           {/* Mobile / Tablet Slide-over Right Drawer */}
           <div
-            className="fixed inset-0 z-50 lg:hidden flex justify-end bg-black/45 backdrop-blur-xs"
+            className={cn(
+              'fixed inset-0 z-50 lg:hidden flex justify-end bg-black/45 backdrop-blur-xs transition-opacity duration-300',
+              chatVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            )}
             onClick={() => setActiveChatQuestionId(null)}
           >
             <div
-              className="w-full max-w-md h-full bg-card shadow-2xl border-l overflow-hidden"
+              className={cn(
+                'w-full max-w-md h-full bg-card shadow-2xl border-l overflow-hidden transition-transform duration-300 ease-out',
+                chatVisible ? 'translate-x-0' : 'translate-x-full'
+              )}
               onClick={(e) => e.stopPropagation()}
             >
               <QuestionFollowUpChat
-                question={activeChatQuestion}
-                questionIndex={activeChatIdx + 1}
+                question={renderedChatQuestion}
+                questionIndex={renderedChatIdx + 1}
                 onClose={() => setActiveChatQuestionId(null)}
               />
             </div>

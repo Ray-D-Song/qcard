@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { type UserInfo, api } from '@/lib/api'
+import { invalidateCached } from '@/lib/cache'
 
 interface AuthContextValue {
   user: UserInfo | null
@@ -45,6 +46,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = React.useCallback(async () => {
     await api.logout()
+    invalidateCached()
     setUser(null)
   }, [])
 

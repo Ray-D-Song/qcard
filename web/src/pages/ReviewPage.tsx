@@ -6,38 +6,50 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
+import { Skeleton } from '@/components/ui/skeleton'
 import { type FlashcardItem, api } from '@/lib/api'
+import { getCached, invalidateCached, setCached } from '@/lib/cache'
 import { useRouter } from '@/lib/router'
 
 export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void }) {
   const { navigate } = useRouter()
   const searchParams = new URLSearchParams(window.location.search)
   const projectId = searchParams.get('projectId')
+  const cacheKey = `review:${projectId ?? 'all'}`
+  const cachedQueue = getCached<FlashcardItem[]>(cacheKey)
 
-  const [queue, setQueue] = React.useState<FlashcardItem[]>([])
-  const [totalInitial, setTotalInitial] = React.useState(0)
+  const [queue, setQueue] = React.useState<FlashcardItem[]>(() => cachedQueue ?? [])
+  const [totalInitial, setTotalInitial] = React.useState(() => cachedQueue?.length ?? 0)
   const [flipped, setFlipped] = React.useState(false)
   const [cardShownAt, setCardShownAt] = React.useState(() => Date.now())
-  const [loading, setLoading] = React.useState(true)
+  const [loading, setLoading] = React.useState(() => cachedQueue === undefined)
   const [submitting, setSubmitting] = React.useState(false)
 
   const loadQueue = React.useCallback(async () => {
-    setLoading(true)
     try {
       const res = projectId ? await api.listProjectDueCards(projectId) : await api.listAllDueCards()
       setQueue(res.cards)
       setTotalInitial(res.cards.length)
+      setCached(cacheKey, res.cards)
       setFlipped(false)
       setCardShownAt(Date.now())
       onDueCountChange?.()
     } finally {
       setLoading(false)
     }
-  }, [projectId, onDueCountChange])
+  }, [projectId, cacheKey, onDueCountChange])
 
   React.useEffect(() => {
+    const existing = getCached<FlashcardItem[]>(cacheKey)
+    if (existing) {
+      setQueue(existing)
+      setTotalInitial(existing.length)
+      setLoading(false)
+    } else {
+      setLoading(true)
+    }
     void loadQueue()
-  }, [loadQueue])
+  }, [cacheKey, loadQueue])
 
   const current = queue[0]
   const doneCount = Math.max(0, totalInitial - queue.length)
@@ -48,7 +60,13 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
     try {
       const durationMs = Math.max(0, Date.now() - cardShownAt)
       await api.reviewCard(current.id, rating, durationMs)
-      setQueue((prev) => prev.slice(1))
+      setQueue((prev) => {
+        const next = prev.slice(1)
+        setCached(cacheKey, next)
+        return next
+      })
+      invalidateCached('projects')
+      if (projectId) invalidateCached(`project:${projectId}`)
       setFlipped(false)
       setCardShownAt(Date.now())
       onDueCountChange?.()
@@ -58,7 +76,21 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
   }
 
   if (loading) {
-    return <div className="py-16 text-center text-muted-foreground">正在准备 FSRS 复习队列...</div>
+    return (
+      <div className="max-w-xl mx-auto space-y-4" aria-hidden="true">
+        <div className="flex justify-between">
+          <Skeleton className="h-5 w-32" />
+          <Skeleton className="h-5 w-20" />
+        </div>
+        <Skeleton className="h-2.5 w-full rounded-full" />
+        <Skeleton className="h-80 w-full rounded-xl" />
+        <div className="grid grid-cols-4 gap-2">
+          {[0, 1, 2, 3].map((i) => (
+            <Skeleton key={i} className="h-14 rounded-xl" />
+          ))}
+        </div>
+      </div>
+    )
   }
 
   if (!current) {

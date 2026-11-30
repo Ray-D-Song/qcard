@@ -20,6 +20,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   type DocumentItem,
@@ -28,6 +29,7 @@ import {
   type ProjectSummary,
   api,
 } from '@/lib/api'
+import { getCached, invalidateCached, setCached } from '@/lib/cache'
 import { useRouter } from '@/lib/router'
 
 const statusLabels: Record<string, { label: string; variant: 'destructive' | 'warning' | 'success' | 'secondary' }> = {
@@ -35,6 +37,23 @@ const statusLabels: Record<string, { label: string; variant: 'destructive' | 'wa
   learning: { label: '巩固中', variant: 'warning' },
   mastered: { label: '已掌握', variant: 'success' },
   unassessed: { label: '待评估', variant: 'secondary' },
+}
+
+interface ProjectDetailCache {
+  project: ProjectSummary
+  documents: DocumentItem[]
+  profile: MemoryProfileDetail | null
+  stats: { cardCount: number; dueCount: number }
+  cards: FlashcardItem[]
+  quizzes: Array<{
+    id: string
+    mode: string
+    status: 'generating' | 'in_progress' | 'grading' | 'completed' | 'failed'
+    questionCount: number
+    score: number | null
+    aiFeedback: string
+    createdAt: string
+  }>
 }
 
 export function ProjectDetailPage({
@@ -45,24 +64,18 @@ export function ProjectDetailPage({
   onDueCountChange?: () => void
 }) {
   const { navigate } = useRouter()
-  const [project, setProject] = React.useState<ProjectSummary | null>(null)
-  const [documents, setDocuments] = React.useState<DocumentItem[]>([])
-  const [profile, setProfile] = React.useState<MemoryProfileDetail | null>(null)
-  const [cards, setCards] = React.useState<FlashcardItem[]>([])
-  const [quizzes, setQuizzes] = React.useState<
-    Array<{
-      id: string
-      mode: string
-      status: 'generating' | 'in_progress' | 'grading' | 'completed' | 'failed'
-      questionCount: number
-      score: number | null
-      aiFeedback: string
-      createdAt: string
-    }>
-  >([])
-  const [stats, setStats] = React.useState({ cardCount: 0, dueCount: 0 })
-  const [tab, setTab] = React.useState('profile')
-  const [loading, setLoading] = React.useState(true)
+  const cacheKey = `project:${projectId}`
+  const tabKey = `projectTab:${projectId}`
+  const cached = getCached<ProjectDetailCache>(cacheKey)
+
+  const [project, setProject] = React.useState<ProjectSummary | null>(() => cached?.project ?? null)
+  const [documents, setDocuments] = React.useState<DocumentItem[]>(() => cached?.documents ?? [])
+  const [profile, setProfile] = React.useState<MemoryProfileDetail | null>(() => cached?.profile ?? null)
+  const [cards, setCards] = React.useState<FlashcardItem[]>(() => cached?.cards ?? [])
+  const [quizzes, setQuizzes] = React.useState<ProjectDetailCache['quizzes']>(() => cached?.quizzes ?? [])
+  const [stats, setStats] = React.useState(() => cached?.stats ?? { cardCount: 0, dueCount: 0 })
+  const [tab, setTab] = React.useState(() => getCached<string>(tabKey) ?? 'profile')
+  const [loading, setLoading] = React.useState(() => !cached)
   const [generatingQuiz, setGeneratingQuiz] = React.useState(false)
   const [generatingCards, setGeneratingCards] = React.useState(false)
   const [quizCount, setQuizCount] = React.useState(6)
@@ -72,6 +85,14 @@ export function ProjectDetailPage({
   const [previewDoc, setPreviewDoc] = React.useState<{ filename: string; markdownContent: string } | null>(null)
   const [error, setError] = React.useState('')
 
+  const handleTabChange = React.useCallback(
+    (nextTab: string) => {
+      setTab(nextTab)
+      setCached(tabKey, nextTab)
+    },
+    [tabKey]
+  )
+
   const loadAll = React.useCallback(async () => {
     try {
       const [projRes, cardsRes, quizzesRes] = await Promise.all([
@@ -79,12 +100,21 @@ export function ProjectDetailPage({
         api.listProjectCards(projectId),
         api.listQuizzes(projectId),
       ])
-      setProject(projRes.project)
-      setDocuments(projRes.documents)
-      setProfile(projRes.memoryProfile)
-      setStats(projRes.stats)
-      setCards(cardsRes.cards)
-      setQuizzes(quizzesRes.quizzes)
+      const next: ProjectDetailCache = {
+        project: projRes.project,
+        documents: projRes.documents,
+        profile: projRes.memoryProfile,
+        stats: projRes.stats,
+        cards: cardsRes.cards,
+        quizzes: quizzesRes.quizzes,
+      }
+      setProject(next.project)
+      setDocuments(next.documents)
+      setProfile(next.profile)
+      setStats(next.stats)
+      setCards(next.cards)
+      setQuizzes(next.quizzes)
+      setCached(cacheKey, next)
       if (!projRes.memoryProfile) {
         setQuizMode('diagnostic')
       }
@@ -94,15 +124,29 @@ export function ProjectDetailPage({
     } finally {
       setLoading(false)
     }
-  }, [projectId, onDueCountChange])
+  }, [projectId, cacheKey, onDueCountChange])
 
   React.useEffect(() => {
+    const existing = getCached<ProjectDetailCache>(cacheKey)
+    if (existing) {
+      setProject(existing.project)
+      setDocuments(existing.documents)
+      setProfile(existing.profile)
+      setStats(existing.stats)
+      setCards(existing.cards)
+      setQuizzes(existing.quizzes)
+      setLoading(false)
+    } else {
+      setLoading(true)
+    }
+    setTab(getCached<string>(tabKey) ?? 'profile')
     void loadAll()
-  }, [loadAll])
+  }, [cacheKey, tabKey, loadAll])
 
   const handleDeleteDoc = async (docId: string, filename: string) => {
     if (!window.confirm(`确定删除资料「${filename}」吗？`)) return
     await api.deleteDocument(projectId, docId)
+    invalidateCached('projects')
     await loadAll()
   }
 
@@ -121,6 +165,7 @@ export function ProjectDetailPage({
         questionCount: quizCount,
         focusTopic: focusTopic.trim() || undefined,
       })
+      invalidateCached(cacheKey)
       navigate(`/projects/${projectId}/quiz/${res.session.id}`)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'AI 出题失败')
@@ -138,8 +183,9 @@ export function ProjectDetailPage({
         preferWeak: true,
         cardTypes: ['basic', 'cloze'],
       })
+      invalidateCached('projects')
       await loadAll()
-      setTab('cards')
+      handleTabChange('cards')
     } catch (err) {
       setError(err instanceof Error ? err.message : '生成 Anki 卡片失败')
     } finally {
@@ -154,11 +200,26 @@ export function ProjectDetailPage({
 
   const handleDeleteCard = async (cardId: string) => {
     await api.deleteCard(cardId)
+    invalidateCached('projects')
     await loadAll()
   }
 
   if (loading) {
-    return <div className="py-12 text-center text-muted-foreground">正在加载项目空间...</div>
+    return (
+      <div className="space-y-5" aria-hidden="true">
+        <div className="space-y-2">
+          <Skeleton className="h-4 w-24" />
+          <Skeleton className="h-8 w-52" />
+        </div>
+        <Skeleton className="h-11 w-full rounded-xl" />
+        <Skeleton className="h-44 w-full rounded-xl" />
+        <div className="grid gap-3 sm:grid-cols-2">
+          {[0, 1, 2, 3].map((i) => (
+            <Skeleton key={i} className="h-32 rounded-xl" />
+          ))}
+        </div>
+      </div>
+    )
   }
 
   if (!project) {
@@ -237,7 +298,7 @@ export function ProjectDetailPage({
         </div>
       )}
 
-      <Tabs value={tab} onValueChange={setTab}>
+      <Tabs value={tab} onValueChange={handleTabChange}>
         <TabsList>
           <TabsTrigger value="profile">记忆档案</TabsTrigger>
           <TabsTrigger value="docs">资料库 ({documents.length})</TabsTrigger>

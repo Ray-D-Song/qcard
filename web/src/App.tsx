@@ -1,8 +1,9 @@
 import * as React from 'react'
-import { BrandLogoMark } from '@/components/BrandLogo'
 import { AppShell } from '@/components/layout/AppShell'
+import { Skeleton } from '@/components/ui/skeleton'
 import { AuthProvider, useAuth } from '@/contexts/AuthContext'
 import { api } from '@/lib/api'
+import { getCached, setCached } from '@/lib/cache'
 import { RouterProvider, useRouter } from '@/lib/router'
 import { AdminPage } from '@/pages/AdminPage'
 import { AuthPage } from '@/pages/AuthPage'
@@ -15,13 +16,16 @@ import { SettingsPage } from '@/pages/SettingsPage'
 function AppContent() {
   const { user, loading } = useAuth()
   const { path } = useRouter()
-  const [dueCount, setDueCount] = React.useState(0)
+  const [dueCount, setDueCount] = React.useState<number>(() => getCached<number>('dueCount') ?? 0)
 
   const refreshDueCount = React.useCallback(() => {
     if (!user) return
     api
       .listAllDueCards()
-      .then((res) => setDueCount(res.cards.length))
+      .then((res) => {
+        setDueCount(res.cards.length)
+        setCached('dueCount', res.cards.length)
+      })
       .catch(() => {})
   }, [user])
 
@@ -31,9 +35,33 @@ function AppContent() {
 
   if (loading) {
     return (
-      <div className="min-h-dvh flex flex-col items-center justify-center gap-3 bg-background text-muted-foreground">
-        <BrandLogoMark size="lg" className="animate-pulse shadow-sm rounded-2xl" />
-        <span className="text-sm font-medium">正在初始化 QCard...</span>
+      <div className="min-h-dvh flex flex-col md:flex-row bg-background" aria-hidden="true">
+        <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 border-r border-sidebar-border bg-sidebar p-4 space-y-6">
+          <div className="flex items-center gap-2.5 h-10">
+            <Skeleton className="h-9 w-9 rounded-[10px]" />
+            <div className="space-y-1.5 flex-1">
+              <Skeleton className="h-4 w-20" />
+              <Skeleton className="h-3 w-24" />
+            </div>
+          </div>
+          <div className="space-y-2">
+            {[0, 1, 2].map((i) => (
+              <Skeleton key={i} className="h-10 w-full rounded-lg" />
+            ))}
+          </div>
+        </aside>
+        <main className="flex-1 md:pl-64 p-5 md:p-8">
+          <div className="max-w-7xl mx-auto space-y-6">
+            <div className="space-y-2">
+              <Skeleton className="h-7 w-40" />
+              <Skeleton className="h-4 w-72 max-w-full" />
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Skeleton className="h-44 rounded-xl" />
+              <Skeleton className="h-44 rounded-xl" />
+            </div>
+          </div>
+        </main>
       </div>
     )
   }
