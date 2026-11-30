@@ -389,17 +389,34 @@ function buildKnowledgeTools(): AgentToolDefinition[] {
 function executeKnowledgeTool(
   name: string,
   args: Record<string, unknown>,
-  chunks: KnowledgeChunkItem[]
+  chunks: KnowledgeChunkItem[],
+  coveredChunkIndices?: Set<number>
 ): { handled: boolean; resultText: string; logSummary?: string } {
   if (name === 'list_knowledge_sections') {
-    const toc = chunks.map(
-      (c, idx) =>
-        `[${idx}] ${c.filename ? `${c.filename} / ` : ''}${c.heading || '正文'} (${c.content.length}字)`
-    )
+    const hasCoverage = Boolean(coveredChunkIndices && coveredChunkIndices.size > 0)
+    const uncoveredIndices: number[] = []
+    const toc = chunks.map((c, idx) => {
+      const isCovered = coveredChunkIndices?.has(idx) ?? false
+      if (!isCovered) uncoveredIndices.push(idx)
+      const tag = hasCoverage ? (isCovered ? ' [已摸底]' : ' [未摸底 ★ 优先]') : ''
+      return `[${idx}] ${c.filename ? `${c.filename} / ` : ''}${c.heading || '正文'}${tag} (${c.content.length}字)`
+    })
     return {
       handled: true,
-      resultText: JSON.stringify({ totalChunks: chunks.length, sections: toc }),
-      logSummary: `查看知识库目录（共 ${chunks.length} 个分块）`,
+      resultText: JSON.stringify({
+        totalChunks: chunks.length,
+        ...(hasCoverage
+          ? {
+              coveredChunks: coveredChunkIndices!.size,
+              uncoveredChunks: uncoveredIndices.length,
+              recommendedStartIndices: uncoveredIndices.slice(0, 8),
+            }
+          : {}),
+        sections: toc,
+      }),
+      logSummary: hasCoverage
+        ? `扫描知识库目录（${uncoveredIndices.length}/${chunks.length} 个分块待摸底）`
+        : `查看知识库目录（共 ${chunks.length} 个分块）`,
     }
   }
 
@@ -491,6 +508,7 @@ export async function runQuizAgent(options: {
   focusTopic?: string
   chunks: KnowledgeChunkItem[]
   currentProfile: MemoryProfileData | null
+  previousConcepts?: string[]
   onQuestionAdded?: (question: GeneratedQuestionRecord, orderIndex: number) => Promise<void>
   onLogUpdate?: (logs: AgentStepLog[]) => Promise<void>
 }): Promise<{ questions: GeneratedQuestionRecord[]; summary: string }> {
@@ -504,17 +522,42 @@ export async function runQuizAgent(options: {
       .filter((c) => c.status === 'weak' || c.status === 'unassessed' || c.status === 'learning')
       .sort((a, b) => a.mastery - b.mastery) ?? []
 
+  const isIncrementalDiagnostic = options.mode === 'diagnostic' && Boolean(options.currentProfile)
+  const coveredConceptNames = Array.from(
+    new Set([
+      ...(options.currentProfile?.concepts.map((c) => c.name.trim()) ?? []),
+      ...(options.previousConcepts?.map((c) => c.trim()) ?? []),
+    ])
+  ).filter(Boolean)
+
+  const coveredTerms = coveredConceptNames.map((n) => n.toLowerCase()).filter((n) => n.length >= 2)
+  const coveredChunkIndices = new Set<number>()
+  if (coveredTerms.length > 0) {
+    options.chunks.forEach((chunk, idx) => {
+      const hay = `${chunk.heading}\n${chunk.content}`.toLowerCase()
+      if (coveredTerms.some((term) => hay.includes(term))) {
+        coveredChunkIndices.add(idx)
+      }
+    })
+  }
+  const uncoveredSections = options.chunks
+    .map((c, idx) => ({ idx, title: c.heading || `分块 ${idx + 1}` }))
+    .filter((item) => !coveredChunkIndices.has(item.idx))
+
   const ts0 = new Date().toISOString()
   let logs: AgentStepLog[] = [
     {
       step: 'agent_planning',
       title: '初始化出题 Agent 与策略',
       status: 'done',
-      detail:
-        options.mode === 'diagnostic'
-          ? `无历史记忆档案，启动摸底诊断 Agent（目标 ${options.questionCount} 题，知识库共 ${options.chunks.length} 个分块）`
+      detail: isIncrementalDiagnostic
+        ? `启动增量摸底 Agent（已建档 ${options.currentProfile?.concepts.length ?? 0} 个知识点，待探索 ${uncoveredSections.length}/${options.chunks.length} 个分块）`
+        : options.mode === 'diagnostic'
+          ? `无历史记忆档案，启动首次摸底诊断 Agent（目标 ${options.questionCount} 题，知识库共 ${options.chunks.length} 个分块）`
           : `已读取记忆档案（综合掌握度 ${Math.round(options.currentProfile?.overallMastery ?? 0)}%），模型：${options.target.model}`,
-      items: weakConcepts.slice(0, 5).map((c) => `关注薄弱点：${c.name} (${Math.round(c.mastery)}%)`),
+      items: isIncrementalDiagnostic
+        ? uncoveredSections.slice(0, 5).map((u) => `待摸底分块 [${u.idx}]：${u.title}`)
+        : weakConcepts.slice(0, 5).map((c) => `关注薄弱点：${c.name} (${Math.round(c.mastery)}%)`),
       updatedAt: ts0,
     },
     {
@@ -592,12 +635,25 @@ export async function runQuizAgent(options: {
     },
   ]
 
-  const modePrompt =
-    options.mode === 'diagnostic'
+  const modePrompt = isIncrementalDiagnostic
+    ? `这是【增量摸底诊断测验】：用户知识库较大，已有记忆档案（已评估 ${coveredConceptNames.length} 个知识点，综合掌握度 ${Math.round(options.currentProfile?.overallMastery ?? 0)}%）。请先调用 list_knowledge_sections，**务必优先读取标注为 [未摸底 ★ 优先] 的分块或 recommendedStartIndices 中的全新章节**，专门考察尚未评估过的新知识点以补全知识地图；严禁重复出已摸底的概念（仅当全部章节均已覆盖时才补充抽查）。`
+    : options.mode === 'diagnostic'
       ? '这是首次【摸底诊断测验】，请先调用 list_knowledge_sections 浏览完整资料目录，再用 read_knowledge_chunks 抽样阅读不同章节，均匀覆盖核心知识点来出题。'
       : options.mode === 'weak_focus'
         ? `这是【薄弱项强化测验】，请重点检索并阅读这些薄弱知识点所在章节：${weakConcepts.map((c) => `${c.name}(${c.mastery}%)`).join('、') || '核心概念'}。`
         : '这是【综合巩固做题】，请结合记忆档案自主阅读不同章节并出题。'
+
+  const profileSummaryLine = options.currentProfile
+    ? `当前记忆档案（综合掌握度 ${Math.round(options.currentProfile.overallMastery)}%，已建档 ${options.currentProfile.concepts.length} 个知识点）：${options.currentProfile.concepts
+        .slice(0, 40)
+        .map((c) => `${c.name}(${Math.round(c.mastery)}%)`)
+        .join('、')}`
+    : '当前尚无记忆档案。'
+
+  const avoidLine =
+    isIncrementalDiagnostic && coveredConceptNames.length > 0
+      ? `\n已考过的知识点列表（请优先避开并挖掘新概念）：${coveredConceptNames.slice(0, 50).join('、')}`
+      : ''
 
   const messages: AgentChatMessage[] = [
     {
@@ -614,7 +670,7 @@ export async function runQuizAgent(options: {
       content: `项目：${options.projectTitle}
 策略：${modePrompt}
 ${options.focusTopic ? `指定考核主题：${options.focusTopic}\n` : ''}目标题数：${options.questionCount} 题
-${options.currentProfile ? `当前记忆档案（掌握度 ${Math.round(options.currentProfile.overallMastery)}%）：${JSON.stringify(options.currentProfile.concepts.slice(0, 12))}` : '当前尚无记忆档案。'}
+${profileSummaryLine}${avoidLine}
 
 请开始调用工具查看资料并逐题出题。`,
     },
@@ -652,7 +708,12 @@ ${options.currentProfile ? `当前记忆档案（掌握度 ${Math.round(options.
 
     const toolOutputs: Array<{ id: string; name: string; output: string }> = []
     for (const tc of turnResult.toolCalls) {
-      const kRes = executeKnowledgeTool(tc.name, tc.arguments, options.chunks)
+      const kRes = executeKnowledgeTool(
+        tc.name,
+        tc.arguments,
+        options.chunks,
+        isIncrementalDiagnostic ? coveredChunkIndices : undefined
+      )
       if (kRes.handled) {
         if (kRes.logSummary) exploreLogs.push(kRes.logSummary)
         toolOutputs.push({ id: tc.id, name: tc.name, output: kRes.resultText })
@@ -872,7 +933,17 @@ export async function aiEvaluateAndReviseProfile(options: {
     {
       role: 'user',
       content: `项目：${options.projectTitle}
-现有记忆档案：${options.currentProfile ? JSON.stringify(options.currentProfile) : '无（首次摸底建档）'}
+现有记忆档案：${
+        options.currentProfile
+          ? `综合掌握度 ${Math.round(options.currentProfile.overallMastery)}%，已有知识点（未在本次测验出现的旧知识点系统会自动保留，无需重复更新）：${JSON.stringify(
+              options.currentProfile.concepts.map((c) => ({
+                name: c.name,
+                mastery: c.mastery,
+                attempts: c.attempts,
+              }))
+            )}`
+          : '无（首次摸底建档）'
+      }
 
 本次作答详情：
 ${JSON.stringify(options.questionsWithAnswers, null, 2)}`,

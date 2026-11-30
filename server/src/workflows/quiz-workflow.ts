@@ -69,6 +69,13 @@ export async function executeQuizAgentJob(
         }
       : null
 
+    const previousQuestionRows = await db
+      .select({ conceptName: quizQuestions.conceptName })
+      .from(quizQuestions)
+      .where(and(eq(quizQuestions.projectId, params.projectId), eq(quizQuestions.userId, params.userId)))
+
+    const previousConcepts = Array.from(new Set(previousQuestionRows.map((r) => r.conceptName).filter(Boolean)))
+
     let target
     try {
       target = await resolveUserAiTarget(db, params.userId, ai)
@@ -93,6 +100,7 @@ export async function executeQuizAgentJob(
         filename: c.filename ?? undefined,
       })),
       currentProfile,
+      previousConcepts,
       onQuestionAdded: async (q, orderIndex) => {
         await db.insert(quizQuestions).values({
           id: newId(),

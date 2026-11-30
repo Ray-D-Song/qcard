@@ -478,6 +478,21 @@ describe('QCard POC End-to-End', () => {
     expect(sub2Data.session.status).toBe('completed')
     expect(sub2Data.session.score).toBe(100)
     expect(sub2Data.memoryProfile?.version).toBe(2)
+
+    const q3Res = await app.request(`/api/projects/${project.id}/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ mode: 'diagnostic', questionCount: 3 }),
+    })
+    expect(q3Res.status).toBe(202)
+    const q3Created = (await q3Res.json()) as { session: { id: string; mode: string } }
+    expect(q3Created.session.mode).toBe('diagnostic')
+    const q3Data = await waitForQuizReady(app, q3Created.session.id, cookie)
+    expect(
+      (q3Data.session.generationLogs as Array<{ step: string; detail?: string }>).some(
+        (l) => l.step === 'agent_planning' && l.detail?.includes('增量摸底')
+      )
+    ).toBe(true)
   })
 
   it('imports .zip bundle with markdown + images, serves assets securely, and embeds media into .apkg', async () => {

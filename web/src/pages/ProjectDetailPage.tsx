@@ -369,6 +369,9 @@ export function ProjectDetailPage({
                       <div className="flex items-center gap-2">
                         <BrainCircuit className="h-5 w-5 text-primary" />
                         <CardTitle>记忆档案 v{profile.version}</CardTitle>
+                        <Badge variant="secondary" className="text-[11px]">
+                          已评估 {profile.concepts.length} 个知识点
+                        </Badge>
                       </div>
                       <CardDescription className="mt-1">{profile.summary}</CardDescription>
                     </div>
@@ -398,6 +401,14 @@ export function ProjectDetailPage({
                       onClick={() => void handleStartQuiz('weak_focus')}
                     >
                       <Play className="h-4 w-4" /> 针对薄弱项做题校准
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={generatingQuiz}
+                      onClick={() => void handleStartQuiz('diagnostic')}
+                    >
+                      <Play className="h-4 w-4" /> 增量摸底未测内容
                     </Button>
                   </div>
                 </CardContent>
@@ -541,22 +552,31 @@ export function ProjectDetailPage({
             </CardHeader>
             <CardContent className="space-y-4">
               {profile && (
-                <div className="flex flex-wrap gap-2">
-                  {[
-                    { id: 'weak_focus' as const, label: '薄弱项强化' },
-                    { id: 'practice' as const, label: '综合巩固' },
-                    { id: 'diagnostic' as const, label: '重新全面摸底' },
-                  ].map((m) => (
-                    <Button
-                      key={m.id}
-                      type="button"
-                      size="sm"
-                      variant={quizMode === m.id ? 'default' : 'outline'}
-                      onClick={() => setQuizMode(m.id)}
-                    >
-                      {m.label}
-                    </Button>
-                  ))}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { id: 'weak_focus' as const, label: '薄弱项强化' },
+                      { id: 'practice' as const, label: '综合巩固' },
+                      { id: 'diagnostic' as const, label: '增量摸底（测未覆盖内容）' },
+                    ].map((m) => (
+                      <Button
+                        key={m.id}
+                        type="button"
+                        size="sm"
+                        variant={quizMode === m.id ? 'default' : 'outline'}
+                        onClick={() => setQuizMode(m.id)}
+                      >
+                        {m.label}
+                      </Button>
+                    ))}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {quizMode === 'diagnostic'
+                      ? `增量摸底会保留当前档案中已评估的 ${profile.concepts.length} 个知识点，优先挑选尚未覆盖的章节与新概念出题，逐步补全知识图谱。`
+                      : quizMode === 'weak_focus'
+                        ? '针对记忆档案中掌握度偏低或存在误区的知识点专项出题强化。'
+                        : '结合现有记忆档案，均衡覆盖项目核心知识点巩固练习。'}
+                  </p>
                 </div>
               )}
 
