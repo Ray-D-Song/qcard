@@ -165,16 +165,57 @@ export const api = {
     }>(`/projects/${projectId}`),
   deleteProject: (projectId: string) => request<{ ok: boolean }>(`/projects/${projectId}`, { method: 'DELETE' }),
 
-  uploadDocuments: (projectId: string, files: File[]) => {
-    const form = new FormData()
-    for (const file of files) {
-      form.append('files', file)
-    }
-    return request<{ documents: Array<{ id: string; filename: string; charCount: number; chunkCount: number }> }>(
-      `/projects/${projectId}/documents`,
-      { method: 'POST', body: form }
-    )
-  },
+  uploadDocuments: (
+    projectId: string,
+    files: File[],
+    onProgress?: (info: { phase: 'uploading' | 'processing'; uploadPercent: number; loaded: number; total: number }) => void
+  ) =>
+    new Promise<{
+      documents: Array<{ id: string; filename: string; charCount: number; chunkCount: number }>
+      assetsCount?: number
+    }>((resolve, reject) => {
+      const form = new FormData()
+      for (const file of files) {
+        form.append('files', file)
+      }
+
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', `/api/projects/${projectId}/documents`)
+      xhr.withCredentials = true
+
+      xhr.upload.onprogress = (e) => {
+        if (!e.lengthComputable || !onProgress) return
+        const uploadPercent = Math.min(100, Math.round((e.loaded / Math.max(1, e.total)) * 100))
+        onProgress({ phase: 'uploading', uploadPercent, loaded: e.loaded, total: e.total })
+      }
+
+      xhr.upload.onload = () => {
+        onProgress?.({ phase: 'processing', uploadPercent: 100, loaded: 1, total: 1 })
+      }
+
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            resolve(JSON.parse(xhr.responseText))
+          } catch {
+            reject(new Error('服务器响应解析失败'))
+          }
+          return
+        }
+        let message = `上传失败 (${xhr.status})`
+        try {
+          const body = JSON.parse(xhr.responseText) as { error?: string }
+          if (body.error) message = body.error
+        } catch {
+          // Ignore invalid JSON error payload
+        }
+        reject(new Error(message))
+      }
+
+      xhr.onerror = () => reject(new Error('网络错误，上传中断'))
+      xhr.onabort = () => reject(new Error('上传已取消'))
+      xhr.send(form)
+    }),
   previewDocument: (projectId: string, docId: string) =>
     request<{ id: string; filename: string; markdownContent: string; charCount: number }>(
       `/projects/${projectId}/documents/${docId}/preview`

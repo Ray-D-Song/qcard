@@ -10,9 +10,9 @@ import {
   Play,
   Sparkles,
   Trash2,
-  Upload,
 } from 'lucide-react'
 import * as React from 'react'
+import { MaterialUploader } from '@/components/MaterialUploader'
 import { RichContent } from '@/components/RichContent'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -45,7 +45,6 @@ export function ProjectDetailPage({
   onDueCountChange?: () => void
 }) {
   const { navigate } = useRouter()
-  const fileInputRef = React.useRef<HTMLInputElement | null>(null)
   const [project, setProject] = React.useState<ProjectSummary | null>(null)
   const [documents, setDocuments] = React.useState<DocumentItem[]>([])
   const [profile, setProfile] = React.useState<MemoryProfileDetail | null>(null)
@@ -64,7 +63,6 @@ export function ProjectDetailPage({
   const [stats, setStats] = React.useState({ cardCount: 0, dueCount: 0 })
   const [tab, setTab] = React.useState('profile')
   const [loading, setLoading] = React.useState(true)
-  const [uploading, setUploading] = React.useState(false)
   const [generatingQuiz, setGeneratingQuiz] = React.useState(false)
   const [generatingCards, setGeneratingCards] = React.useState(false)
   const [quizCount, setQuizCount] = React.useState(6)
@@ -101,21 +99,6 @@ export function ProjectDetailPage({
   React.useEffect(() => {
     void loadAll()
   }, [loadAll])
-
-  const handleUpload = async (files: FileList | null) => {
-    if (!files || files.length === 0) return
-    setUploading(true)
-    setError('')
-    try {
-      await api.uploadDocuments(projectId, Array.from(files))
-      await loadAll()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '上传或解析失败')
-    } finally {
-      setUploading(false)
-      if (fileInputRef.current) fileInputRef.current.value = ''
-    }
-  }
 
   const handleDeleteDoc = async (docId: string, filename: string) => {
     if (!window.confirm(`确定删除资料「${filename}」吗？`)) return
@@ -239,14 +222,20 @@ export function ProjectDetailPage({
         {/* Tab 1: Memory Profile & Cold Start */}
         <TabsContent value="profile" className="space-y-4">
           {documents.length === 0 ? (
-            <Card className="border-dashed">
-              <CardContent className="py-10 text-center space-y-3">
-                <Upload className="h-8 w-8 mx-auto text-sky-600" />
-                <div className="font-semibold">第一步：上传你的学习资料</div>
-                <p className="text-sm text-muted-foreground max-w-md mx-auto">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">第一步：上传你的学习资料</CardTitle>
+                <CardDescription>
                   支持 .docx、.md、.pdf、.txt 以及含图片资料的 .zip 压缩包。上传后，AI 会为你生成首次摸底测试并建立专属「记忆档案」。
-                </p>
-                <Button onClick={() => setTab('docs')}>前往上传资料</Button>
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <MaterialUploader
+                  projectId={projectId}
+                  compact
+                  onUploaded={loadAll}
+                  onError={setError}
+                />
               </CardContent>
             </Card>
           ) : !profile ? (
@@ -412,26 +401,7 @@ export function ProjectDetailPage({
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept=".md,.markdown,.txt,.docx,.pdf,.zip"
-                className="hidden"
-                onChange={(e) => void handleUpload(e.target.files)}
-              />
-              <button
-                type="button"
-                disabled={uploading}
-                onClick={() => fileInputRef.current?.click()}
-                className="w-full rounded-xl border-2 border-dashed border-slate-300 hover:border-sky-500 bg-slate-50/70 hover:bg-sky-50/40 transition-colors p-8 text-center cursor-pointer"
-              >
-                <Upload className="h-8 w-8 mx-auto text-sky-600 mb-2" />
-                <div className="font-medium text-sm">
-                  {uploading ? '正在上传并提取 Markdown 知识分块...' : '点击选择文件（支持多选）'}
-                </div>
-                <div className="text-xs text-muted-foreground mt-1">DOCX / PDF / Markdown / TXT / ZIP（含图包）</div>
-              </button>
+              <MaterialUploader projectId={projectId} onUploaded={loadAll} onError={setError} />
             </CardContent>
           </Card>
 
