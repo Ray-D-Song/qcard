@@ -7,7 +7,9 @@
     "dev:server": "pnpm --filter server dev",
     "dev:web": "pnpm --filter web dev",
     "dev:worker": "pnpm --filter server dev:worker",
-    "build": "pnpm --filter @qcard/shared build && pnpm --filter web build && pnpm --filter server build",
+    "build": "pnpm build:node",
+    "build:cf": "pnpm --filter @qcard/shared build && pnpm --filter web build && pnpm --filter server build:cf",
+    "build:node": "pnpm --filter @qcard/shared build && pnpm --filter web build && pnpm --filter server build:node",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm --filter server test"
   },

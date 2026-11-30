@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "tsx watch src/entries/node.ts",
     "dev:worker": "wrangler dev src/entries/worker.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "pnpm build:node",
+    "build:node": "tsc -p tsconfig.json",
+    "build:cf": "tsc --noEmit -p tsconfig.json",
+    "deploy:cf": "wrangler deploy",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "start": "node dist/entries/node.js",
     "db:generate": "drizzle-kit generate",
