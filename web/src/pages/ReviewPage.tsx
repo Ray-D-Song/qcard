@@ -1,40 +1,13 @@
 import type { ReviewRating } from '@qcard/shared'
 import { CheckCircle2, Eye, Layers, RotateCcw } from 'lucide-react'
 import * as React from 'react'
+import { RichContent } from '@/components/RichContent'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { type FlashcardItem, api } from '@/lib/api'
 import { useRouter } from '@/lib/router'
-
-function renderClozeText(text: string, reveal: boolean) {
-  const parts = text.split(/(\{\{c\d+::[^}]+\}\})/g)
-  return parts.map((part, idx) => {
-    const match = part.match(/^\{\{c\d+::([^}:]+)(?:::([^}]+))?\}\}$/)
-    if (!match) return <span key={idx}>{part}</span>
-    const answer = match[1]!
-    const hint = match[2]
-    if (!reveal) {
-      return (
-        <span
-          key={idx}
-          className="inline-block px-2 py-0.5 mx-0.5 rounded-md bg-sky-100 text-sky-700 font-semibold border border-sky-200"
-        >
-          [{hint || '...'}]
-        </span>
-      )
-    }
-    return (
-      <span
-        key={idx}
-        className="inline-block px-2 py-0.5 mx-0.5 rounded-md bg-emerald-100 text-emerald-800 font-semibold border border-emerald-300"
-      >
-        {answer}
-      </span>
-    )
-  })
-}
 
 export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void }) {
   const { navigate } = useRouter()
@@ -142,14 +115,17 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
           </div>
 
           <div className="my-auto text-center space-y-5">
-            <div className="text-lg sm:text-xl font-medium leading-relaxed">
-              {current.cardType === 'cloze' ? renderClozeText(current.front, flipped) : current.front}
-            </div>
+            <RichContent
+              text={current.front}
+              clozeMode={current.cardType === 'cloze' ? (flipped ? 'revealed' : 'hidden') : 'none'}
+              className="text-lg sm:text-xl font-medium leading-relaxed"
+            />
 
             {flipped && (
-              <div className="border-t pt-5 text-base text-slate-700 leading-relaxed whitespace-pre-wrap">
-                {current.back}
-              </div>
+              <RichContent
+                text={current.back}
+                className="border-t pt-5 text-base text-slate-700 leading-relaxed"
+              />
             )}
           </div>
 

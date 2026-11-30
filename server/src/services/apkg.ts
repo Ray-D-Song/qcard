@@ -9,10 +9,18 @@ export interface ApkgCardInput {
   tags: string[]
 }
 
+export interface ApkgMediaInput {
+  filename: string
+  bytes: Uint8Array
+}
+
 const ANKI_FIELD_SEPARATOR = '\x1f'
 
 function stripHtmlForChecksum(input: string): string {
-  return input.replace(/<[^>]+>/g, '').trim()
+  return input
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/<[^>]+>/g, '')
+    .trim()
 }
 
 async function computeAnkiChecksum(firstField: string): Promise<number> {
@@ -30,6 +38,22 @@ function escapeHtml(text: string): string {
     .replace(/\n/g, '<br>')
 }
 
+function formatAnkiFieldHtml(text: string): string {
+  const tokens: string[] = []
+  const withPlaceholders = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_full, alt: string, src: string) => {
+    const idx = tokens.length
+    const safeSrc = src.replace(/"/g, '&quot;')
+    const safeAlt = alt.replace(/"/g, '&quot;')
+    tokens.push(`<img src="${safeSrc}" alt="${safeAlt}">`)
+    return `@@QCARD_IMG_${idx}@@`
+  })
+  let html = escapeHtml(withPlaceholders)
+  for (let i = 0; i < tokens.length; i++) {
+    html = html.replace(`@@QCARD_IMG_${i}@@`, tokens[i]!)
+  }
+  return html
+}
+
 function makeGuid(seed: string, index: number): string {
   const clean = seed.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6)
   return `qc${index.toString(36)}${clean}`.slice(0, 10).padEnd(10, '0')
@@ -39,6 +63,7 @@ export async function buildApkgBinary(options: {
   sqlJs: SqlJsStatic
   deckName: string
   cards: ApkgCardInput[]
+  mediaFiles?: ApkgMediaInput[]
 }): Promise<Uint8Array> {
   const db = new options.sqlJs.Database()
 
@@ -269,8 +294,8 @@ export async function buildApkgBinary(options: {
     const noteId = nowMs + 1000 + i * 2
     const cardId = noteId + 1
     const modelId = item.cardType === 'cloze' ? clozeModelId : basicModelId
-    const frontHtml = escapeHtml(item.front)
-    const backHtml = escapeHtml(item.back)
+    const frontHtml = formatAnkiFieldHtml(item.front)
+    const backHtml = formatAnkiFieldHtml(item.back)
     const flds = `${frontHtml}${ANKI_FIELD_SEPARATOR}${backHtml}`
     const sfld = stripHtmlForChecksum(item.front)
     const csum = await computeAnkiChecksum(item.front)
@@ -289,11 +314,19 @@ export async function buildApkgBinary(options: {
   const sqliteBytes = db.export()
   db.close()
 
-  return zipSync(
-    {
-      'collection.anki2': sqliteBytes,
-      media: new TextEncoder().encode('{}'),
-    },
-    { level: 6 }
-  )
+  const mediaMap: Record<string, string> = {}
+  const zipEntries: Record<string, Uint8Array> = {
+    'collection.anki2': sqliteBytes,
+  }
+
+  const mediaFiles = options.mediaFiles ?? []
+  for (let i = 0; i < mediaFiles.length; i++) {
+    const file = mediaFiles[i]!
+    const idxKey = String(i)
+    mediaMap[idxKey] = file.filename
+    zipEntries[idxKey] = file.bytes
+  }
+  zipEntries.media = new TextEncoder().encode(JSON.stringify(mediaMap))
+
+  return zipSync(zipEntries, { level: 6 })
 }

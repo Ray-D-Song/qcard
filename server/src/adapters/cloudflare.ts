@@ -20,6 +20,7 @@ export interface WorkerBindings {
 }
 
 export class R2StorageAdapter implements StorageAdapter {
+  readonly isPersistent = true
   constructor(private readonly bucket: R2Bucket) {}
 
   async put(key: string, data: ArrayBuffer | Uint8Array, contentType?: string): Promise<void> {
@@ -40,6 +41,7 @@ export class R2StorageAdapter implements StorageAdapter {
 }
 
 export class NoopStorageAdapter implements StorageAdapter {
+  readonly isPersistent = false
   async put(): Promise<void> {}
   async get(): Promise<Uint8Array | null> {
     return null
@@ -54,10 +56,10 @@ let cachedJwtSecret: string | null = null
 async function ensureD1Ready(d1: D1Database, envJwtSecret?: string): Promise<string> {
   if (!cachedSchemaInit) {
     cachedSchemaInit = (async () => {
-      const exists = await d1
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='users'")
-        .first<{ name: string }>()
-      if (!exists) {
+      const { results } = await d1
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('users', 'project_assets')")
+        .all<{ name: string }>()
+      if ((results?.length ?? 0) < 2) {
         await d1.batch(SCHEMA_STATEMENTS.map((stmt) => d1.prepare(stmt)))
       }
     })().catch((err) => {

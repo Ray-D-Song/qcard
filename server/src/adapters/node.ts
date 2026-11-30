@@ -12,6 +12,7 @@ import type { QCardDb, RuntimeContextDeps, StorageAdapter } from './types.js'
 const require = createRequire(import.meta.url)
 
 export class FsStorageAdapter implements StorageAdapter {
+  readonly isPersistent = true
   constructor(private readonly rootDir: string) {}
 
   private resolvePath(key: string): string {
@@ -45,6 +46,7 @@ export class FsStorageAdapter implements StorageAdapter {
 }
 
 export class MemoryStorageAdapter implements StorageAdapter {
+  readonly isPersistent = true
   private readonly store = new Map<string, Uint8Array>()
 
   async put(key: string, data: ArrayBuffer | Uint8Array): Promise<void> {

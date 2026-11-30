@@ -242,6 +242,7 @@ export async function parseDocumentToMarkdown(options: {
   mimeType: string
   bytes: Uint8Array
   aiConfig: SystemAiConfig
+  transformMarkdown?: (md: string) => string
 }): Promise<ParsedDocument> {
   const ext = getExtension(options.filename)
   let markdown = ''
@@ -268,6 +269,10 @@ export async function parseDocumentToMarkdown(options: {
     throw new Error(`不支持的文件格式: ${ext || '未知'}`)
   }
 
+  if (options.transformMarkdown) {
+    markdown = options.transformMarkdown(markdown)
+  }
+
   if (!markdown) {
     throw new Error('未能从文档中提取到有效文本内容')
   }
@@ -276,4 +281,131 @@ export async function parseDocumentToMarkdown(options: {
     markdown,
     chunks: chunkMarkdown(markdown),
   }
+}
+
+const ZIP_DOC_EXTS = new Set(['.md', '.markdown', '.txt', '.docx', '.pdf'])
+const ZIP_IMAGE_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+}
+
+export interface ExtractedZipBundle {
+  documents: Array<{ path: string; filename: string; mimeType: string; bytes: Uint8Array }>
+  assets: Array<{ path: string; mimeType: string; bytes: Uint8Array }>
+}
+
+function normalizeZipPath(rawPath: string): string | null {
+  const clean = rawPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '')
+  if (!clean || clean.endsWith('/')) return null
+  if (clean.includes('..')) return null
+  const segments = clean.split('/')
+  if (segments.some((s) => s === '__MACOSX' || s === '.DS_Store' || s === 'Thumbs.db')) {
+    return null
+  }
+  return clean
+}
+
+export function extractZipBundle(zipBytes: Uint8Array): ExtractedZipBundle {
+  const entries = unzipSync(zipBytes)
+  const keys = Object.keys(entries)
+  if (keys.length > 500) {
+    throw new Error('压缩包内文件过多（最多支持 500 个条目）')
+  }
+
+  let totalBytes = 0
+  const maxTotalBytes = 50 * 1024 * 1024
+  const docs: ExtractedZipBundle['documents'] = []
+  const assets: ExtractedZipBundle['assets'] = []
+
+  for (const rawKey of keys) {
+    const path = normalizeZipPath(rawKey)
+    if (!path) continue
+    const bytes = entries[rawKey]!
+    totalBytes += bytes.byteLength
+    if (totalBytes > maxTotalBytes) {
+      throw new Error('压缩包解压后体积过大（最大 50MB）')
+    }
+    if (bytes.byteLength === 0) continue
+
+    const ext = getExtension(path)
+    const filename = path.split('/').pop() ?? path
+    if (ZIP_DOC_EXTS.has(ext)) {
+      const mimeType =
+        ext === '.pdf'
+          ? 'application/pdf'
+          : ext === '.docx'
+            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            : ext === '.md' || ext === '.markdown'
+              ? 'text/markdown'
+              : 'text/plain'
+      docs.push({ path, filename, mimeType, bytes })
+    } else if (ext in ZIP_IMAGE_MIME) {
+      assets.push({ path, mimeType: ZIP_IMAGE_MIME[ext]!, bytes })
+    }
+  }
+
+  return { documents: docs, assets }
+}
+
+function resolveRelativeZipPath(docPath: string, refPath: string): string {
+  let decoded = refPath.trim()
+  try {
+    decoded = decodeURIComponent(decoded)
+  } catch {
+    // Keep original if malformed URI component
+  }
+  const cleanRef = decoded.replace(/\\/g, '/').split('#')[0]!.split('?')[0]!
+  const docParts = docPath.replace(/\\/g, '/').split('/')
+  docParts.pop()
+
+  for (const part of cleanRef.split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..') {
+      docParts.pop()
+    } else {
+      docParts.push(part)
+    }
+  }
+  return docParts.join('/')
+}
+
+export function rewriteMarkdownImageLinks(
+  markdown: string,
+  docPathInZip: string,
+  assetUrlByPath: Map<string, string>
+): string {
+  const resolveAssetUrl = (rawRef: string): string | null => {
+    const trimmed = rawRef.trim()
+    if (/^(https?:|data:|\/api\/)/i.test(trimmed)) return null
+    const resolved = resolveRelativeZipPath(docPathInZip, trimmed)
+    const direct = assetUrlByPath.get(resolved) ?? assetUrlByPath.get(trimmed.replace(/^\.\//, ''))
+    if (direct) return direct
+
+    const basename = resolved.split('/').pop()
+    if (!basename) return null
+    for (const [assetPath, url] of assetUrlByPath.entries()) {
+      if (assetPath === basename || assetPath.endsWith(`/${basename}`)) {
+        return url
+      }
+    }
+    return null
+  }
+
+  let out = markdown.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, (full, alt, ref, title) => {
+    const url = resolveAssetUrl(ref)
+    if (!url) return full
+    return title ? `![${alt}](${url} "${title}")` : `![${alt}](${url})`
+  })
+
+  out = out.replace(/<img\s+([^>]*?)src=["']([^"']+)["']([^>]*?)>/gi, (full, before, ref, after) => {
+    const url = resolveAssetUrl(ref)
+    if (!url) return full
+    return `<img ${before}src="${url}"${after}>`
+  })
+
+  return out
 }

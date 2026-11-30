@@ -123,4 +123,4 @@ export function computeConceptStatus(mastery: number, attempts: number): Concept
   return 'mastered'
 }
 
-export const SUPPORTED_UPLOAD_EXTENSIONS = ['.md', '.markdown', '.txt', '.docx', '.pdf'] as const
+export const SUPPORTED_UPLOAD_EXTENSIONS = ['.md', '.markdown', '.txt', '.docx', '.pdf', '.zip'] as const

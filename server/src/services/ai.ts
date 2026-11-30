@@ -349,7 +349,7 @@ export async function aiGenerateQuiz(options: {
 - conceptName: 简短清晰的知识点名称（3-20字）
 - conceptDescription: 一句话说明该知识点
 - questionType: "mcq"（四选一单选）、"boolean"（判断题）或 "short_answer"（简答题）
-- prompt: 题干
+- prompt: 题干（若参考资料包含与本题直接相关的图片链接如 ![描述](/api/projects/.../assets/...)，请原样保留该 Markdown 图片语法在题干中）
 - options: 当 questionType 为 "mcq" 时提供 4 个选项文本数组；为 "boolean" 时提供 ["正确", "错误"]；为 "short_answer" 时为 []
 - correctAnswer: 当 mcq 时必须与 options 中某一项完全一致；当 boolean 时为 "正确" 或 "错误"；当 short_answer 时为简洁标准答案要点
 - explanation: 详细解析与资料依据`
@@ -571,7 +571,7 @@ export async function aiGenerateFlashcards(options: {
     {
       "conceptName": "关联知识点名称",
       "cardType": "basic" 或 "cloze",
-      "front": "问题正面；若为 cloze 则使用 Anki 挖空语法如：TCP 三次握手是为了同步双方的 {{c1::序列号(ISN)}} 并确认双向通信能力。",
+      "front": "问题正面；若为 cloze 则使用 Anki 挖空语法如：TCP 三次握手是为了同步双方的 {{c1::序列号(ISN)}} 并确认双向通信能力。若资料中有关联图片 ![描述](/api/projects/.../assets/...)，可原样附带在正面或背面",
       "back": "答案背面；若为 cloze 则写简洁补充解析或关键提示",
       "tags": ["标签1", "标签2"]
     }

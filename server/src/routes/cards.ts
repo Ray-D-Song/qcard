@@ -12,6 +12,7 @@ import {
   documentChunks,
   flashcards,
   memoryProfiles,
+  projectAssets,
   projects,
   reviewLogs,
 } from '../db/schema.js'
@@ -326,7 +327,7 @@ export function createCardRoutes(aiRunner?: AiCompletionRunner) {
   })
 
   routes.get('/projects/:projectId/cards/export.apkg', async (c) => {
-    const { db, getSqlJs } = c.get('deps')
+    const { db, storage, getSqlJs } = c.get('deps')
     const user = c.get('user')
     const projectId = c.req.param('projectId')
 
@@ -348,6 +349,49 @@ export function createCardRoutes(aiRunner?: AiCompletionRunner) {
       return c.json({ error: '当前项目尚无卡片可导出' }, 400)
     }
 
+    const assetPattern = new RegExp(`/api/projects/${projectId}/assets/([a-zA-Z0-9-]+)`, 'g')
+    const referencedAssetIds = new Set<string>()
+    for (const r of rows) {
+      for (const text of [r.front, r.back]) {
+        for (const m of text.matchAll(assetPattern)) {
+          if (m[1]) referencedAssetIds.add(m[1])
+        }
+      }
+    }
+
+    const mediaFiles: Array<{ filename: string; bytes: Uint8Array }> = []
+    const assetFilenameMap = new Map<string, string>()
+
+    if (referencedAssetIds.size > 0) {
+      const assets = await db
+        .select()
+        .from(projectAssets)
+        .where(and(eq(projectAssets.projectId, projectId), eq(projectAssets.userId, user.id)))
+
+      for (const asset of assets) {
+        if (!referencedAssetIds.has(asset.id)) continue
+        let bytes = await storage.get(asset.storageKey)
+        if (!bytes && asset.dataBase64) {
+          const bin = atob(asset.dataBase64)
+          bytes = new Uint8Array(bin.length)
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+        }
+        if (!bytes) continue
+        const ext = asset.assetPath.split('.').pop()?.toLowerCase() || 'png'
+        const ankiFilename = `qcard_${asset.id}.${ext}`
+        assetFilenameMap.set(`/api/projects/${projectId}/assets/${asset.id}`, ankiFilename)
+        mediaFiles.push({ filename: ankiFilename, bytes })
+      }
+    }
+
+    const rewriteForAnki = (text: string): string => {
+      let out = text
+      for (const [apiUrl, ankiFilename] of assetFilenameMap.entries()) {
+        out = out.split(apiUrl).join(ankiFilename)
+      }
+      return out
+    }
+
     const sqlJs = await getSqlJs()
     const apkgBytes = await buildApkgBinary({
       sqlJs,
@@ -355,10 +399,11 @@ export function createCardRoutes(aiRunner?: AiCompletionRunner) {
       cards: rows.map((r) => ({
         id: r.id,
         cardType: r.cardType,
-        front: r.front,
-        back: r.back,
+        front: rewriteForAnki(r.front),
+        back: rewriteForAnki(r.back),
         tags: [r.conceptName, ...(JSON.parse(r.tagsJson) as string[])],
       })),
+      mediaFiles,
     })
 
     const safeName = encodeURIComponent(`${project.title.replace(/\s+/g, '_')}.apkg`)

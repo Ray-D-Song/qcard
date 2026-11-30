@@ -5,6 +5,7 @@ import type * as schema from '../db/schema.js'
 export type QCardDb = BaseSQLiteDatabase<'sync' | 'async', unknown, typeof schema>
 
 export interface StorageAdapter {
+  readonly isPersistent?: boolean
   put(key: string, data: ArrayBuffer | Uint8Array, contentType?: string): Promise<void>
   get(key: string): Promise<Uint8Array | null>
   delete(key: string): Promise<void>

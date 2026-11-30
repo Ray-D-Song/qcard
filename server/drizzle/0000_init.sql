@@ -144,3 +144,18 @@ CREATE INDEX IF NOT EXISTS idx_chunks_project ON document_chunks(project_id, use
 CREATE INDEX IF NOT EXISTS idx_quiz_sessions_project ON quiz_sessions(project_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_flashcards_due ON flashcards(user_id, project_id, due_at, suspended);
 CREATE INDEX IF NOT EXISTS idx_review_logs_user ON review_logs(user_id, reviewed_at);
+
+CREATE TABLE IF NOT EXISTS project_assets (
+  id TEXT PRIMARY KEY NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  document_id TEXT REFERENCES documents(id) ON DELETE SET NULL,
+  asset_path TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  byte_size INTEGER NOT NULL,
+  storage_key TEXT NOT NULL,
+  data_base64 TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_assets_project ON project_assets(project_id, user_id);

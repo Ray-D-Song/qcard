@@ -1,5 +1,6 @@
 import { ArrowLeft, BrainCircuit, CheckCircle2, Sparkles, XCircle } from 'lucide-react'
 import * as React from 'react'
+import { RichContent } from '@/components/RichContent'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -172,7 +173,9 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
                     </Badge>
                   ))}
               </div>
-              <CardTitle className="text-base leading-relaxed mt-2 font-medium">{q.prompt}</CardTitle>
+              <CardTitle className="text-base leading-relaxed mt-2 font-medium">
+                <RichContent text={q.prompt} />
+              </CardTitle>
             </CardHeader>
 
             <CardContent className="space-y-3">
@@ -225,7 +228,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
                   {q.explanation && (
                     <div className="text-muted-foreground">
                       <span className="font-semibold text-foreground">解析：</span>
-                      {q.explanation}
+                      <RichContent text={q.explanation} className="inline" />
                     </div>
                   )}
                 </div>

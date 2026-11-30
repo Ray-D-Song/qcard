@@ -311,4 +311,158 @@ describe('QCard POC End-to-End', () => {
     expect(sub2Data.score).toBe(100)
     expect(sub2Data.memoryProfile.version).toBe(2)
   })
+
+  it('imports .zip bundle with markdown + images, serves assets securely, and embeds media into .apkg', async () => {
+    const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
+    let capturedImageUrl = ''
+
+    const imageAwareAi: AiCompletionRunner = {
+      async completeJson(_target, messages, schema) {
+        const sys = messages[0]?.content ?? ''
+        const userMsg = messages[1]?.content ?? ''
+        const match = userMsg.match(/\/api\/projects\/[^/]+\/assets\/[a-zA-Z0-9-]+/)
+        if (match) capturedImageUrl = match[0]
+
+        if (sys.includes('出题专家')) {
+          return schema.parse({
+            questions: [
+              {
+                conceptName: '与门符号',
+                questionType: 'boolean',
+                prompt: `下图表示与门电路符号。\n\n![与门电路符号](${capturedImageUrl})`,
+                options: ['正确', '错误'],
+                correctAnswer: '正确',
+                explanation: '矩形或 D 形符号表示与门。',
+              },
+            ],
+          })
+        }
+
+        if (sys.includes('评估师')) {
+          const id = userMsg.match(/"id":\s*"([^"]+)"/)?.[1] ?? ''
+          return schema.parse({
+            overallSummary: '已掌握与门电路符号',
+            deltaSummary: '建立数电记忆档案 v1',
+            questionGrades: [{ questionId: id, isCorrect: true, scoreRatio: 1, gradingNote: '正确' }],
+            conceptUpdates: [
+              { name: '与门符号', description: '逻辑门基础', suggestedMastery: 60, misconceptions: [] },
+            ],
+          })
+        }
+
+        return schema.parse({
+          cards: [
+            {
+              conceptName: '与门符号',
+              cardType: 'basic',
+              front: `识别该逻辑门电路符号：\n![与门电路符号](${capturedImageUrl})`,
+              back: '与门（AND）',
+              tags: ['数电'],
+            },
+          ],
+        })
+      },
+    }
+
+    const app = createApp(deps, { aiRunner: imageAwareAi })
+    const reg1 = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'zip1@qcard.dev', name: 'ZipUser', password: 'password123' }),
+    })
+    const cookie1 = extractCookie(reg1)
+
+    const reg2 = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'zip2@qcard.dev', name: 'OtherUser', password: 'password123' }),
+    })
+    const cookie2 = extractCookie(reg2)
+
+    const pRes = await app.request('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({ title: '数电', description: '' }),
+    })
+    const { project } = (await pRes.json()) as { project: { id: string } }
+
+    const fakePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
+    const zipBytes = zipSync({
+      '__MACOSX/._notes.md': new TextEncoder().encode('ignored'),
+      '数电知识点合集.md': new TextEncoder().encode('# 逻辑门\n\n![与门电路符号](assets/figure-01.png)'),
+      'assets/figure-01.png': fakePng,
+    })
+
+    const form = new FormData()
+    form.append('files', new File([zipBytes], '数电知识点合集_含图片.zip', { type: 'application/zip' }))
+
+    const upRes = await app.request(`/api/projects/${project.id}/documents`, {
+      method: 'POST',
+      headers: { Cookie: cookie1 },
+      body: form,
+    })
+    expect(upRes.status).toBe(201)
+    const upData = (await upRes.json()) as {
+      documents: Array<{ id: string; filename: string }>
+      assetsCount: number
+    }
+    expect(upData.documents).toHaveLength(1)
+    expect(upData.documents[0]!.filename).toBe('数电知识点合集.md')
+    expect(upData.assetsCount).toBe(1)
+
+    const previewRes = await app.request(
+      `/api/projects/${project.id}/documents/${upData.documents[0]!.id}/preview`,
+      { headers: { Cookie: cookie1 } }
+    )
+    const previewData = (await previewRes.json()) as { markdownContent: string }
+    const assetUrlMatch = previewData.markdownContent.match(/\/api\/projects\/[^/]+\/assets\/[a-zA-Z0-9-]+/)
+    expect(assetUrlMatch).not.toBeNull()
+    const assetUrl = assetUrlMatch![0]
+
+    // Owner fetches asset OK; another tenant gets 404
+    const assetRes = await app.request(assetUrl, { headers: { Cookie: cookie1 } })
+    expect(assetRes.status).toBe(200)
+    expect(assetRes.headers.get('content-type')).toBe('image/png')
+    expect(new Uint8Array(await assetRes.arrayBuffer())).toEqual(fakePng)
+
+    const otherAssetRes = await app.request(assetUrl, { headers: { Cookie: cookie2 } })
+    expect(otherAssetRes.status).toBe(404)
+
+    // Run diagnostic -> generate card with image -> export .apkg with embedded media
+    const qRes = await app.request(`/api/projects/${project.id}/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({ questionCount: 3 }),
+    })
+    const qData = (await qRes.json()) as { questions: Array<{ id: string }> }
+    await app.request(`/api/quizzes/${qData.questions[0] ? '' : ''}`, { method: 'GET' })
+
+    const quizListRes = await app.request(`/api/projects/${project.id}/quizzes`, {
+      headers: { Cookie: cookie1 },
+    })
+    const { quizzes } = (await quizListRes.json()) as { quizzes: Array<{ id: string }> }
+
+    await app.request(`/api/quizzes/${quizzes[0]!.id}/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({ answers: [{ questionId: qData.questions[0]!.id, userAnswer: '正确' }] }),
+    })
+
+    const cardGenRes = await app.request(`/api/projects/${project.id}/cards/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({ count: 3, preferWeak: true, cardTypes: ['basic'] }),
+    })
+    expect(cardGenRes.status).toBe(201)
+
+    const apkgRes = await app.request(`/api/projects/${project.id}/cards/export.apkg`, {
+      headers: { Cookie: cookie1 },
+    })
+    expect(apkgRes.status).toBe(200)
+    const apkgZip = unzipSync(new Uint8Array(await apkgRes.arrayBuffer()))
+    const mediaMap = JSON.parse(new TextDecoder().decode(apkgZip.media)) as Record<string, string>
+    expect(Object.keys(mediaMap)).toEqual(['0'])
+    expect(mediaMap['0']).toMatch(/^qcard_.*\.png$/)
+    expect(apkgZip['0']).toEqual(fakePng)
+  })
 })

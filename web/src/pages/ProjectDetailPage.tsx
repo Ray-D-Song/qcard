@@ -13,6 +13,7 @@ import {
   Upload,
 } from 'lucide-react'
 import * as React from 'react'
+import { RichContent } from '@/components/RichContent'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -243,7 +244,7 @@ export function ProjectDetailPage({
                 <Upload className="h-8 w-8 mx-auto text-sky-600" />
                 <div className="font-semibold">第一步：上传你的学习资料</div>
                 <p className="text-sm text-muted-foreground max-w-md mx-auto">
-                  支持 .docx、.md、.pdf、.txt。上传后，AI 会为你生成首次摸底测试并建立专属「记忆档案」。
+                  支持 .docx、.md、.pdf、.txt 以及含图片资料的 .zip 压缩包。上传后，AI 会为你生成首次摸底测试并建立专属「记忆档案」。
                 </p>
                 <Button onClick={() => setTab('docs')}>前往上传资料</Button>
               </CardContent>
@@ -407,7 +408,7 @@ export function ProjectDetailPage({
             <CardHeader>
               <CardTitle className="text-base">上传知识库资料</CardTitle>
               <CardDescription>
-                支持 .docx、.md、.pdf、.txt（单文件上限 15MB；Workers 部署下自动调用 Cloudflare AI toMarkdown 预处理）
+                支持 .docx、.md、.pdf、.txt 以及含配图的 .zip 压缩包（普通文件 15MB / 压缩包 30MB；Workers 下自动调用 Cloudflare AI toMarkdown）
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -415,7 +416,7 @@ export function ProjectDetailPage({
                 ref={fileInputRef}
                 type="file"
                 multiple
-                accept=".md,.markdown,.txt,.docx,.pdf"
+                accept=".md,.markdown,.txt,.docx,.pdf,.zip"
                 className="hidden"
                 onChange={(e) => void handleUpload(e.target.files)}
               />
@@ -429,7 +430,7 @@ export function ProjectDetailPage({
                 <div className="font-medium text-sm">
                   {uploading ? '正在上传并提取 Markdown 知识分块...' : '点击选择文件（支持多选）'}
                 </div>
-                <div className="text-xs text-muted-foreground mt-1">DOCX / PDF / Markdown / TXT</div>
+                <div className="text-xs text-muted-foreground mt-1">DOCX / PDF / Markdown / TXT / ZIP（含图包）</div>
               </button>
             </CardContent>
           </Card>
@@ -637,8 +638,12 @@ export function ProjectDetailPage({
                         </Button>
                       </div>
                     </div>
-                    <div className="text-sm font-medium">{card.front}</div>
-                    <div className="text-xs text-muted-foreground border-t pt-2">{card.back}</div>
+                    <RichContent text={card.front} className="text-sm font-medium" imageClassName="max-h-44" />
+                    <RichContent
+                      text={card.back}
+                      className="text-xs text-muted-foreground border-t pt-2"
+                      imageClassName="max-h-44"
+                    />
                   </CardContent>
                 </Card>
               ))}
@@ -652,9 +657,9 @@ export function ProjectDetailPage({
           <DialogHeader>
             <DialogTitle>{previewDoc?.filename}</DialogTitle>
           </DialogHeader>
-          <pre className="whitespace-pre-wrap text-xs leading-relaxed bg-secondary/50 p-4 rounded-xl max-h-[60vh] overflow-y-auto font-sans">
-            {previewDoc?.markdownContent}
-          </pre>
+          <div className="bg-secondary/50 p-4 rounded-xl max-h-[65vh] overflow-y-auto text-xs leading-relaxed">
+            <RichContent text={previewDoc?.markdownContent ?? ''} />
+          </div>
         </DialogContent>
       </Dialog>
     </div>

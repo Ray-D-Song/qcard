@@ -2,24 +2,115 @@ import { zValidator } from '@hono/zod-validator'
 import { CreateProjectInputSchema, SUPPORTED_UPLOAD_EXTENSIONS } from '@qcard/shared'
 import { and, desc, eq, lte, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
-import type { AppVariables } from '../adapters/types.js'
+import type { AppVariables, QCardDb, StorageAdapter, SystemAiConfig } from '../adapters/types.js'
 import {
   documentChunks,
   documents,
   flashcards,
   memoryProfileRevisions,
   memoryProfiles,
+  projectAssets,
   projects,
 } from '../db/schema.js'
 import { newId, nowIso } from '../lib/crypto.js'
 import { requireAuth } from '../middleware/auth.js'
-import { parseDocumentToMarkdown } from '../services/document-parser.js'
+import {
+  extractZipBundle,
+  parseDocumentToMarkdown,
+  rewriteMarkdownImageLinks,
+} from '../services/document-parser.js'
 
-const MAX_UPLOAD_BYTES = 15 * 1024 * 1024 // 15 MB
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024 // 15 MB per regular file
+const MAX_ZIP_UPLOAD_BYTES = 30 * 1024 * 1024 // 30 MB per zip archive
+const MAX_INLINE_ASSET_BYTES = 1_200_000 // ~1.2 MB D1 fallback cap when R2 is unbound
 
 function hasSupportedExtension(filename: string): boolean {
   const lower = filename.toLowerCase()
   return SUPPORTED_UPLOAD_EXTENSIONS.some((ext) => lower.endsWith(ext))
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
+}
+
+function base64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return bytes
+}
+
+async function ingestSingleDocument(options: {
+  db: QCardDb
+  storage: StorageAdapter
+  ai: SystemAiConfig
+  userId: string
+  projectId: string
+  docId?: string
+  filename: string
+  mimeType: string
+  bytes: Uint8Array
+  transformMarkdown?: (md: string) => string
+}): Promise<{ id: string; filename: string; charCount: number; chunkCount: number }> {
+  const docId = options.docId ?? newId()
+  const storageKey = `${options.userId}/${options.projectId}/${docId}-${options.filename}`
+  await options.storage.put(storageKey, options.bytes, options.mimeType)
+
+  let parsed
+  try {
+    parsed = await parseDocumentToMarkdown({
+      filename: options.filename,
+      mimeType: options.mimeType,
+      bytes: options.bytes,
+      aiConfig: options.ai,
+      transformMarkdown: options.transformMarkdown,
+    })
+  } catch (err) {
+    await options.storage.delete(storageKey)
+    throw err
+  }
+
+  const now = nowIso()
+  await options.db.insert(documents).values({
+    id: docId,
+    projectId: options.projectId,
+    userId: options.userId,
+    filename: options.filename,
+    mimeType: options.mimeType || 'application/octet-stream',
+    fileSize: options.bytes.byteLength,
+    storageKey,
+    parseStatus: 'ready',
+    markdownContent: parsed.markdown,
+    charCount: parsed.markdown.length,
+    createdAt: now,
+  })
+
+  for (const chunk of parsed.chunks) {
+    await options.db.insert(documentChunks).values({
+      id: newId(),
+      documentId: docId,
+      projectId: options.projectId,
+      userId: options.userId,
+      chunkIndex: chunk.chunkIndex,
+      heading: chunk.heading,
+      content: chunk.content,
+      tokenEstimate: chunk.tokenEstimate,
+    })
+  }
+
+  return {
+    id: docId,
+    filename: options.filename,
+    charCount: parsed.markdown.length,
+    chunkCount: parsed.chunks.length,
+  }
 }
 
 export const projectRoutes = new Hono<{ Variables: AppVariables }>()
@@ -208,8 +299,13 @@ projectRoutes.delete('/:projectId', async (c) => {
     .from(documents)
     .where(and(eq(documents.projectId, projectId), eq(documents.userId, user.id)))
 
-  for (const doc of docs) {
-    await storage.delete(doc.storageKey)
+  const assets = await db
+    .select({ storageKey: projectAssets.storageKey })
+    .from(projectAssets)
+    .where(and(eq(projectAssets.projectId, projectId), eq(projectAssets.userId, user.id)))
+
+  for (const item of [...docs, ...assets]) {
+    await storage.delete(item.storageKey)
   }
 
   await db.delete(projects).where(and(eq(projects.id, projectId), eq(projects.userId, user.id)))
@@ -246,73 +342,154 @@ projectRoutes.post('/:projectId/documents', async (c) => {
     charCount: number
     chunkCount: number
   }> = []
+  let importedAssetsCount = 0
 
   for (const file of files) {
     if (!hasSupportedExtension(file.name)) {
-      return c.json({ error: `不支持的文件类型：${file.name}（仅支持 .md / .txt / .docx / .pdf）` }, 400)
+      return c.json(
+        { error: `不支持的文件类型：${file.name}（仅支持 .md / .txt / .docx / .pdf / .zip）` },
+        400
+      )
     }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      return c.json({ error: `文件过大：${file.name}（最大 15MB）` }, 400)
+
+    const isZip = file.name.toLowerCase().endsWith('.zip')
+    const sizeLimit = isZip ? MAX_ZIP_UPLOAD_BYTES : MAX_UPLOAD_BYTES
+    if (file.size > sizeLimit) {
+      return c.json(
+        { error: `文件过大：${file.name}（最大 ${Math.round(sizeLimit / 1024 / 1024)}MB）` },
+        400
+      )
     }
 
     const bytes = new Uint8Array(await file.arrayBuffer())
-    const docId = newId()
-    const storageKey = `${user.id}/${projectId}/${docId}-${file.name}`
-    await storage.put(storageKey, bytes, file.type)
 
-    let parsed: { markdown: string; chunks: Array<{ chunkIndex: number; heading: string; content: string; tokenEstimate: number }> }
+    if (isZip) {
+      let bundle
+      try {
+        bundle = extractZipBundle(bytes)
+      } catch (err) {
+        return c.json({ error: `${file.name} 解压失败：${err instanceof Error ? err.message : '无效压缩包'}` }, 400)
+      }
+
+      if (bundle.documents.length === 0) {
+        return c.json({ error: `${file.name} 中未找到可解析文档（.md / .txt / .docx / .pdf）` }, 400)
+      }
+
+      // Persist all extracted images first so document markdown links can reference their asset URLs
+      const assetUrlByPath = new Map<string, string>()
+      const createdAssetIds: string[] = []
+      const now = nowIso()
+
+      for (const asset of bundle.assets) {
+        const assetId = newId()
+        const storageKey = `${user.id}/${projectId}/assets/${assetId}-${asset.path.split('/').pop() ?? 'image'}`
+        await storage.put(storageKey, asset.bytes, asset.mimeType)
+
+        const dataBase64 =
+          storage.isPersistent === false && asset.bytes.byteLength <= MAX_INLINE_ASSET_BYTES
+            ? bytesToBase64(asset.bytes)
+            : null
+
+        await db.insert(projectAssets).values({
+          id: assetId,
+          projectId,
+          userId: user.id,
+          documentId: null,
+          assetPath: asset.path,
+          mimeType: asset.mimeType,
+          byteSize: asset.bytes.byteLength,
+          storageKey,
+          dataBase64,
+          createdAt: now,
+        })
+
+        assetUrlByPath.set(asset.path, `/api/projects/${projectId}/assets/${assetId}`)
+        createdAssetIds.push(assetId)
+        importedAssetsCount += 1
+      }
+
+      let primaryDocId: string | null = null
+      for (const entry of bundle.documents) {
+        try {
+          const doc = await ingestSingleDocument({
+            db,
+            storage,
+            ai,
+            userId: user.id,
+            projectId,
+            filename: entry.filename,
+            mimeType: entry.mimeType,
+            bytes: entry.bytes,
+            transformMarkdown: (md) => rewriteMarkdownImageLinks(md, entry.path, assetUrlByPath),
+          })
+          if (!primaryDocId) primaryDocId = doc.id
+          createdDocs.push(doc)
+        } catch (err) {
+          const message = err instanceof Error ? err.message : '文档解析失败'
+          return c.json({ error: `${file.name} -> ${entry.path} 解析失败：${message}` }, 400)
+        }
+      }
+
+      if (primaryDocId && createdAssetIds.length > 0) {
+        for (const assetId of createdAssetIds) {
+          await db
+            .update(projectAssets)
+            .set({ documentId: primaryDocId })
+            .where(eq(projectAssets.id, assetId))
+        }
+      }
+      continue
+    }
+
     try {
-      parsed = await parseDocumentToMarkdown({
+      const doc = await ingestSingleDocument({
+        db,
+        storage,
+        ai,
+        userId: user.id,
+        projectId,
         filename: file.name,
         mimeType: file.type,
         bytes,
-        aiConfig: ai,
       })
+      createdDocs.push(doc)
     } catch (err) {
-      await storage.delete(storageKey)
       const message = err instanceof Error ? err.message : '文档解析失败'
       return c.json({ error: `${file.name} 解析失败：${message}` }, 400)
     }
-
-    const now = nowIso()
-    await db.insert(documents).values({
-      id: docId,
-      projectId,
-      userId: user.id,
-      filename: file.name,
-      mimeType: file.type || 'application/octet-stream',
-      fileSize: file.size,
-      storageKey,
-      parseStatus: 'ready',
-      markdownContent: parsed.markdown,
-      charCount: parsed.markdown.length,
-      createdAt: now,
-    })
-
-    for (const chunk of parsed.chunks) {
-      await db.insert(documentChunks).values({
-        id: newId(),
-        documentId: docId,
-        projectId,
-        userId: user.id,
-        chunkIndex: chunk.chunkIndex,
-        heading: chunk.heading,
-        content: chunk.content,
-        tokenEstimate: chunk.tokenEstimate,
-      })
-    }
-
-    createdDocs.push({
-      id: docId,
-      filename: file.name,
-      charCount: parsed.markdown.length,
-      chunkCount: parsed.chunks.length,
-    })
   }
 
   await db.update(projects).set({ updatedAt: nowIso() }).where(eq(projects.id, projectId))
 
-  return c.json({ documents: createdDocs }, 201)
+  return c.json({ documents: createdDocs, assetsCount: importedAssetsCount }, 201)
+})
+
+projectRoutes.get('/:projectId/assets/:assetId', async (c) => {
+  const { db, storage } = c.get('deps')
+  const user = c.get('user')
+  const projectId = c.req.param('projectId')
+  const assetId = c.req.param('assetId')
+
+  const [asset] = await db
+    .select()
+    .from(projectAssets)
+    .where(and(eq(projectAssets.id, assetId), eq(projectAssets.projectId, projectId), eq(projectAssets.userId, user.id)))
+    .limit(1)
+
+  if (!asset) return c.json({ error: '资源不存在' }, 404)
+
+  let bytes = await storage.get(asset.storageKey)
+  if (!bytes && asset.dataBase64) {
+    bytes = base64ToBytes(asset.dataBase64)
+  }
+  if (!bytes) return c.json({ error: '资源内容不可用' }, 404)
+
+  return new Response(bytes as unknown as BodyInit, {
+    headers: {
+      'Content-Type': asset.mimeType,
+      'Cache-Control': 'private, max-age=86400',
+    },
+  })
 })
 
 projectRoutes.get('/:projectId/documents/:docId/preview', async (c) => {
@@ -351,6 +528,16 @@ projectRoutes.delete('/:projectId/documents/:docId', async (c) => {
     .limit(1)
 
   if (!doc) return c.json({ error: '文档不存在' }, 404)
+
+  const linkedAssets = await db
+    .select({ id: projectAssets.id, storageKey: projectAssets.storageKey })
+    .from(projectAssets)
+    .where(and(eq(projectAssets.documentId, docId), eq(projectAssets.userId, user.id)))
+
+  for (const asset of linkedAssets) {
+    await storage.delete(asset.storageKey)
+    await db.delete(projectAssets).where(eq(projectAssets.id, asset.id))
+  }
 
   await storage.delete(doc.storageKey)
   await db.delete(documents).where(and(eq(documents.id, docId), eq(documents.userId, user.id)))

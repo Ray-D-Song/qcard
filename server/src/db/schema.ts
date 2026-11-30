@@ -63,6 +63,23 @@ export const documentChunks = sqliteTable('document_chunks', {
   tokenEstimate: integer('token_estimate').notNull().default(0),
 })
 
+export const projectAssets = sqliteTable('project_assets', {
+  id: text('id').primaryKey(),
+  projectId: text('project_id')
+    .notNull()
+    .references(() => projects.id, { onDelete: 'cascade' }),
+  userId: text('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  documentId: text('document_id').references(() => documents.id, { onDelete: 'set null' }),
+  assetPath: text('asset_path').notNull(),
+  mimeType: text('mime_type').notNull(),
+  byteSize: integer('byte_size').notNull(),
+  storageKey: text('storage_key').notNull(),
+  dataBase64: text('data_base64'),
+  createdAt: text('created_at').notNull(),
+})
+
 export const memoryProfiles = sqliteTable('memory_profiles', {
   id: text('id').primaryKey(),
   projectId: text('project_id')
