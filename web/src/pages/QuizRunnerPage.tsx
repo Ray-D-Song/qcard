@@ -126,11 +126,17 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
   React.useEffect(() => {
     if (activeChatQuestionId) {
       setRenderedChatId(activeChatQuestionId)
-      const raf = window.requestAnimationFrame(() => setChatVisible(true))
-      return () => window.cancelAnimationFrame(raf)
+      let raf2 = 0
+      const raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => setChatVisible(true))
+      })
+      return () => {
+        window.cancelAnimationFrame(raf1)
+        window.cancelAnimationFrame(raf2)
+      }
     }
     setChatVisible(false)
-    const timer = window.setTimeout(() => setRenderedChatId(null), 280)
+    const timer = window.setTimeout(() => setRenderedChatId(null), 300)
     return () => window.clearTimeout(timer)
   }, [activeChatQuestionId])
 
@@ -373,15 +379,8 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
   const renderedChatQuestion = isCompleted && renderedChatIdx >= 0 ? questions[renderedChatIdx]! : null
 
   return (
-    <div
-      className={cn(
-        'mx-auto transition-[max-width,gap] duration-300 ease-out',
-        renderedChatQuestion
-          ? cn('max-w-6xl lg:flex lg:items-start', chatVisible ? 'lg:gap-6' : 'lg:gap-0')
-          : 'max-w-2xl'
-      )}
-    >
-      <div className="flex-1 min-w-0 space-y-5">
+    <div className="max-w-6xl mx-auto lg:flex lg:items-start lg:justify-center">
+      <div className="w-full max-w-2xl min-w-0 mx-auto lg:mx-0 space-y-5">
       <div className="flex items-center justify-between gap-3">
         <button
           type="button"
@@ -567,13 +566,13 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
           {/* Desktop Right Docked Chat Panel */}
           <aside
             className={cn(
-              'hidden lg:block shrink-0 lg:sticky lg:top-6 lg:h-[calc(100dvh-3.5rem)] rounded-xl overflow-hidden transition-all duration-300 ease-out',
+              'hidden lg:block shrink-0 lg:sticky lg:top-6 lg:h-[calc(100dvh-3.5rem)] rounded-xl overflow-hidden transition-[width,margin,opacity,transform] duration-300 ease-out',
               chatVisible
-                ? 'lg:w-[420px] xl:w-[460px] opacity-100 translate-x-0 border bg-card shadow-md'
-                : 'lg:w-0 opacity-0 translate-x-4 border-transparent pointer-events-none'
+                ? 'lg:w-[400px] xl:w-[440px] lg:ml-6 opacity-100 translate-x-0 border bg-card shadow-md'
+                : 'lg:w-0 lg:ml-0 opacity-0 translate-x-4 border-transparent pointer-events-none'
             )}
           >
-            <div className="w-[420px] xl:w-[460px] h-full">
+            <div className="w-[400px] xl:w-[440px] h-full">
               <QuestionFollowUpChat
                 question={renderedChatQuestion}
                 questionIndex={renderedChatIdx + 1}
