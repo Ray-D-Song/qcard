@@ -194,7 +194,7 @@ export function ProjectDetailPage({
 
         <div className="flex flex-wrap gap-2">
           {stats.dueCount > 0 && (
-            <Button onClick={() => navigate(`/review?projectId=${projectId}`)} className="bg-sky-600 hover:bg-sky-700">
+            <Button onClick={() => navigate(`/review?projectId=${projectId}`)}>
               <Layers className="h-4 w-4" /> 复习到期卡片 ({stats.dueCount})
             </Button>
           )}
@@ -211,18 +211,18 @@ export function ProjectDetailPage({
       {activeAgentQuiz && (
         <Card
           onClick={() => navigate(`/projects/${projectId}/quiz/${activeAgentQuiz.id}`)}
-          className="border-sky-300 bg-sky-50/70 cursor-pointer hover:bg-sky-50 transition-colors"
+          className="border-primary/30 bg-primary/5 cursor-pointer hover:bg-primary/10 transition-colors"
         >
           <CardContent className="p-4 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 text-sm">
-              <Sparkles className="h-4 w-4 text-sky-600 animate-pulse shrink-0" />
+              <Sparkles className="h-4 w-4 text-primary animate-pulse shrink-0" />
               <div>
-                <span className="font-semibold text-sky-900">
+                <span className="font-semibold text-foreground">
                   {activeAgentQuiz.status === 'grading'
                     ? 'AI 批改 Agent 正在后台评判并更新记忆档案'
                     : 'AI 出题 Agent 正在后台运行中'}
                 </span>
-                <span className="text-sky-700 ml-2 text-xs">点击查看实时过程 →</span>
+                <span className="text-primary ml-2 text-xs">点击查看实时过程 →</span>
               </div>
             </div>
             <Badge>{activeAgentQuiz.status === 'grading' ? '批改中' : '出题中'}</Badge>
@@ -265,9 +265,9 @@ export function ProjectDetailPage({
               </CardContent>
             </Card>
           ) : !profile ? (
-            <Card className="border-sky-200 bg-gradient-to-br from-sky-50 to-white">
+            <Card className="border-primary/25 bg-gradient-to-br from-primary/5 to-card">
               <CardHeader>
-                <Badge className="w-fit bg-sky-600">冷启动 · 尚无记忆档案</Badge>
+                <Badge className="w-fit">冷启动 · 尚无记忆档案</Badge>
                 <CardTitle className="text-xl mt-2">先做一轮摸底测试，再精准制卡</CardTitle>
                 <CardDescription>
                   已就绪 {documents.length} 份资料。QCard 会先根据资料出 {quizCount} 道题了解你当前的掌握度，生成初版「记忆档案」，再据此重点生成 Anki 记忆卡。
@@ -306,13 +306,13 @@ export function ProjectDetailPage({
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <div className="flex items-center gap-2">
-                        <BrainCircuit className="h-5 w-5 text-sky-600" />
+                        <BrainCircuit className="h-5 w-5 text-primary" />
                         <CardTitle>记忆档案 v{profile.version}</CardTitle>
                       </div>
                       <CardDescription className="mt-1">{profile.summary}</CardDescription>
                     </div>
                     <div className="text-left sm:text-right shrink-0">
-                      <div className="text-3xl font-bold text-sky-600">
+                      <div className="text-3xl font-bold text-primary">
                         {Math.round(profile.overallMastery)}%
                       </div>
                       <div className="text-xs text-muted-foreground">综合掌握度</div>
@@ -438,7 +438,7 @@ export function ProjectDetailPage({
               <Card key={doc.id}>
                 <CardContent className="p-4 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="h-10 w-10 rounded-lg bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
+                    <div className="h-10 w-10 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
                       <FileText className="h-5 w-5" />
                     </div>
                     <div className="min-w-0">

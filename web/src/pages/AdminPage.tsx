@@ -76,7 +76,7 @@ export function AdminPage() {
     <div className="space-y-6 max-w-3xl">
       <div>
         <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2">
-          <ShieldCheck className="h-6 w-6 text-sky-600" /> 系统管理控制台
+          <ShieldCheck className="h-6 w-6 text-primary" /> 系统管理控制台
         </h1>
         <p className="text-sm text-muted-foreground mt-0.5">控制多租户注册策略、系统默认 AI 模型与成员概览</p>
       </div>
@@ -147,8 +147,10 @@ export function AdminPage() {
                       key={p.id}
                       type="button"
                       onClick={() => setSystemAiModel(p.id)}
-                      className={`text-xs px-3 py-1.5 rounded-lg border cursor-pointer ${
-                        systemAiModel === p.id ? 'bg-slate-900 text-white border-slate-900' : 'bg-card hover:bg-secondary'
+                      className={`text-xs px-3 py-1.5 rounded-lg border cursor-pointer transition-colors ${
+                        systemAiModel === p.id
+                          ? 'bg-primary text-primary-foreground border-primary'
+                          : 'bg-card hover:bg-secondary'
                       }`}
                     >
                       {p.label}

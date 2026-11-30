@@ -63,7 +63,7 @@ export function SettingsPage() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <Cpu className="h-4 w-4 text-sky-600" /> 模型来源模式
+            <Cpu className="h-4 w-4 text-primary" /> 模型来源模式
           </CardTitle>
           <CardDescription>仅对当前登录账号（{user?.email}）生效</CardDescription>
         </CardHeader>
@@ -96,7 +96,7 @@ export function SettingsPage() {
                   onClick={() => setMode(opt.id)}
                   className={cn(
                     'text-left rounded-xl border p-4 transition-all cursor-pointer',
-                    mode === opt.id ? 'border-sky-600 bg-sky-50/60 ring-1 ring-sky-600' : 'hover:bg-secondary/60'
+                    mode === opt.id ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'hover:bg-secondary/60'
                   )}
                 >
                   <div className="flex items-center justify-between">
@@ -119,7 +119,7 @@ export function SettingsPage() {
                       onClick={() => setModel(preset.id)}
                       className={cn(
                         'text-left rounded-lg border bg-card p-3 transition-colors cursor-pointer',
-                        model === preset.id ? 'border-sky-600 ring-1 ring-sky-600' : 'hover:bg-secondary'
+                        model === preset.id ? 'border-primary ring-1 ring-primary' : 'hover:bg-secondary'
                       )}
                     >
                       <div className="font-medium text-sm">{preset.label}</div>

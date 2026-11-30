@@ -30,7 +30,7 @@ function AgentTimeline({ logs }: { logs: AgentStepLog[] }) {
           key={step.step}
           className={cn(
             'rounded-xl border p-3.5 transition-colors bg-card',
-            step.status === 'running' && 'border-sky-400 ring-1 ring-sky-200',
+            step.status === 'running' && 'border-primary/60 ring-1 ring-primary/20',
             step.status === 'error' && 'border-red-300 bg-red-50/50'
           )}
         >
@@ -39,7 +39,7 @@ function AgentTimeline({ logs }: { logs: AgentStepLog[] }) {
               {step.status === 'done' ? (
                 <CheckCircle2 className="h-4 w-4 text-emerald-600" />
               ) : step.status === 'running' ? (
-                <Loader2 className="h-4 w-4 text-sky-600 animate-spin" />
+                <Loader2 className="h-4 w-4 text-primary animate-spin" />
               ) : step.status === 'error' ? (
                 <XCircle className="h-4 w-4 text-red-600" />
               ) : (
@@ -227,13 +227,13 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
           </Badge>
         </div>
 
-        <Card className={cn(isFailed ? 'border-red-200' : 'border-sky-200 bg-gradient-to-b from-sky-50/70 to-white')}>
+        <Card className={cn(isFailed ? 'border-red-200' : 'border-primary/20 bg-gradient-to-b from-primary/5 to-card')}>
           <CardHeader>
             <div className="flex items-center gap-2.5">
               <div
                 className={cn(
                   'h-10 w-10 rounded-xl flex items-center justify-center',
-                  isFailed ? 'bg-red-100 text-red-600' : 'bg-sky-600 text-white'
+                  isFailed ? 'bg-red-100 text-red-600' : 'bg-primary text-primary-foreground'
                 )}
               >
                 {isFailed ? <AlertTriangle className="h-5 w-5" /> : <Bot className="h-5 w-5 animate-pulse" />}
@@ -306,11 +306,11 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
       </div>
 
       {!isCompleted && (
-        <Card className="sticky top-14 md:top-3 z-20 bg-card/95 backdrop-blur-md shadow-xs border-sky-100">
+        <Card className="sticky top-14 md:top-3 z-20 bg-card/95 backdrop-blur-md shadow-xs border-border">
           <CardContent className="p-3.5 sm:p-4 space-y-2">
             <div className="flex justify-between text-xs text-muted-foreground">
               <span className="font-medium text-foreground">答题进度</span>
-              <span className="font-semibold text-sky-700">
+              <span className="font-semibold text-primary">
                 {answeredCount} / {questions.length} 题
               </span>
             </div>
@@ -327,18 +327,18 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
       )}
 
       {isCompleted && (
-        <Card className="border-sky-200 bg-gradient-to-br from-sky-50 to-white">
+        <Card className="border-primary/20 bg-gradient-to-br from-primary/5 to-card">
           <CardHeader>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <BrainCircuit className="h-5 w-5 text-sky-600" />
+                <BrainCircuit className="h-5 w-5 text-primary" />
                 <CardTitle>
                   {updatedProfile ? `记忆档案已更新至 v${updatedProfile.version}` : '测验已完成'}
                 </CardTitle>
               </div>
-              <div className="text-2xl font-bold text-sky-600">{Math.round(session.score ?? 0)} 分</div>
+              <div className="text-2xl font-bold text-primary">{Math.round(session.score ?? 0)} 分</div>
             </div>
-            <CardDescription className="text-slate-700 mt-2">{session.aiFeedback}</CardDescription>
+            <CardDescription className="text-foreground/80 mt-2">{session.aiFeedback}</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2">
             <Button disabled={generatingCards} onClick={() => void handleGenerateCards()}>
@@ -398,7 +398,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
                         onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: opt }))}
                         className={cn(
                           'w-full text-left rounded-xl border px-4 py-3 text-sm transition-all cursor-pointer min-h-[44px]',
-                          !isCompleted && selected && 'border-sky-600 bg-sky-50 text-sky-900 font-medium ring-1 ring-sky-600',
+                          !isCompleted && selected && 'border-primary bg-primary/8 text-primary font-medium ring-1 ring-primary',
                           !isCompleted && !selected && 'hover:bg-secondary/70',
                           isCompleted && isAnswer && 'border-emerald-500 bg-emerald-50 text-emerald-900 font-medium',
                           isCompleted && isWrongSelected && 'border-red-400 bg-red-50 text-red-900'

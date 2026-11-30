@@ -96,7 +96,7 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
     <div className="max-w-xl mx-auto space-y-4">
       <div className="flex items-center justify-between text-sm">
         <span className="font-medium flex items-center gap-1.5">
-          <Layers className="h-4 w-4 text-sky-600" /> Anki 间隔复习
+          <Layers className="h-4 w-4 text-primary" /> Anki 间隔复习
         </span>
         <span className="text-muted-foreground">
           剩余 {queue.length} / {totalInitial} 张

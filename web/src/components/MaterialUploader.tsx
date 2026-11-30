@@ -208,16 +208,16 @@ export function MaterialUploader({ projectId, compact = false, onUploaded, onErr
           compact ? 'p-6' : 'p-8',
           running ? 'cursor-wait opacity-85' : 'cursor-pointer',
           isDragging
-            ? 'border-sky-500 bg-sky-50/90 ring-2 ring-sky-400/50 scale-[1.01]'
-            : 'border-slate-300 bg-slate-50/70 hover:border-sky-500 hover:bg-sky-50/40'
+            ? 'border-primary bg-primary/10 ring-2 ring-primary/40 scale-[1.01]'
+            : 'border-border bg-secondary/40 hover:border-primary hover:bg-primary/5'
         )}
       >
         {running ? (
-          <Loader2 className="h-8 w-8 mx-auto text-sky-600 mb-2 animate-spin" />
+          <Loader2 className="h-8 w-8 mx-auto text-primary mb-2 animate-spin" />
         ) : isDragging ? (
-          <FileArchive className="h-8 w-8 mx-auto text-sky-600 mb-2 animate-bounce" />
+          <FileArchive className="h-8 w-8 mx-auto text-primary mb-2 animate-bounce" />
         ) : (
-          <Upload className="h-8 w-8 mx-auto text-sky-600 mb-2" />
+          <Upload className="h-8 w-8 mx-auto text-primary mb-2" />
         )}
 
         <div className="font-medium text-sm">
@@ -239,7 +239,7 @@ export function MaterialUploader({ projectId, compact = false, onUploaded, onErr
               <span className="font-medium text-slate-700 truncate pr-2">
                 {running && activeTask ? activeTask.detail : '处理队列'}
               </span>
-              <span className="font-semibold text-sky-700 shrink-0">{totalPercent}%</span>
+              <span className="font-semibold text-primary shrink-0">{totalPercent}%</span>
             </div>
             <Progress
               value={totalPercent}
@@ -248,7 +248,7 @@ export function MaterialUploader({ projectId, compact = false, onUploaded, onErr
                   ? 'bg-emerald-500'
                   : tasks.some((t) => t.status === 'error')
                     ? 'bg-amber-500'
-                    : 'bg-sky-600'
+                    : 'bg-primary'
               }
             />
           </div>
@@ -262,7 +262,7 @@ export function MaterialUploader({ projectId, compact = false, onUploaded, onErr
                   ) : task.status === 'error' ? (
                     <XCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
                   ) : (
-                    <Loader2 className="h-4 w-4 text-sky-600 shrink-0 mt-0.5 animate-spin" />
+                    <Loader2 className="h-4 w-4 text-primary shrink-0 mt-0.5 animate-spin" />
                   )}
                   <div className="min-w-0">
                     <div className="font-medium truncate">{task.filename}</div>

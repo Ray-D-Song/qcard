@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { BrandLogoMark } from '@/components/BrandLogo'
 import { AppShell } from '@/components/layout/AppShell'
 import { AuthProvider, useAuth } from '@/contexts/AuthContext'
 import { api } from '@/lib/api'
@@ -30,8 +31,9 @@ function AppContent() {
 
   if (loading) {
     return (
-      <div className="min-h-dvh flex items-center justify-center bg-background text-muted-foreground">
-        正在初始化 QCard...
+      <div className="min-h-dvh flex flex-col items-center justify-center gap-3 bg-background text-muted-foreground">
+        <BrandLogoMark size="lg" className="animate-pulse shadow-sm rounded-2xl" />
+        <span className="text-sm font-medium">正在初始化 QCard...</span>
       </div>
     )
   }

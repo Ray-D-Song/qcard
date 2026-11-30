@@ -20,7 +20,7 @@ function renderClozeSegments(segment: string, clozeMode: 'none' | 'hidden' | 're
       return (
         <span
           key={idx}
-          className="inline-block px-2 py-0.5 mx-0.5 rounded-md bg-sky-100 text-sky-700 font-semibold border border-sky-200"
+          className="inline-block px-2 py-0.5 mx-0.5 rounded-md bg-primary/10 text-primary font-semibold border border-primary/25"
         >
           [{hint || '...'}]
         </span>

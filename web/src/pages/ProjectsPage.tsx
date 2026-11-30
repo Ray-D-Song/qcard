@@ -116,7 +116,7 @@ export function ProjectsPage({ onDueCountChange }: { onDueCountChange?: () => vo
       ) : projects.length === 0 ? (
         <Card className="border-dashed">
           <CardContent className="py-12 text-center space-y-3">
-            <div className="mx-auto h-12 w-12 rounded-2xl bg-sky-50 text-sky-600 flex items-center justify-center">
+            <div className="mx-auto h-12 w-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center">
               <BookOpen className="h-6 w-6" />
             </div>
             <div className="font-semibold text-base">还没有任何知识库项目</div>
@@ -134,12 +134,12 @@ export function ProjectsPage({ onDueCountChange }: { onDueCountChange?: () => vo
             <Card
               key={project.id}
               onClick={() => navigate(`/projects/${project.id}`)}
-              className="hover:border-sky-300 hover:shadow-md transition-all cursor-pointer group"
+              className="hover:border-primary/40 hover:shadow-md transition-all cursor-pointer group"
             >
               <CardHeader className="pb-3">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <CardTitle className="truncate group-hover:text-sky-700 transition-colors">
+                    <CardTitle className="truncate group-hover:text-primary transition-colors">
                       {project.title}
                     </CardTitle>
                     <CardDescription className="line-clamp-2 mt-1">
@@ -176,10 +176,10 @@ export function ProjectsPage({ onDueCountChange }: { onDueCountChange?: () => vo
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-muted-foreground flex items-center gap-1">
-                        <BrainCircuit className="h-3.5 w-3.5 text-sky-600" />
+                        <BrainCircuit className="h-3.5 w-3.5 text-primary" />
                         记忆档案 v{project.memoryProfile.version}
                       </span>
-                      <span className="font-semibold text-slate-900">
+                      <span className="font-semibold text-foreground">
                         掌握度 {Math.round(project.memoryProfile.overallMastery)}%
                       </span>
                     </div>

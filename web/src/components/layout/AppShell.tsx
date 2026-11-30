@@ -1,5 +1,6 @@
-import { BookOpen, Layers, LogOut, Settings, ShieldCheck, Sparkles } from 'lucide-react'
+import { BookOpen, Layers, LogOut, Settings, ShieldCheck } from 'lucide-react'
 import type * as React from 'react'
+import { BrandLogoMark } from '@/components/BrandLogo'
 import { useAuth } from '@/contexts/AuthContext'
 import { useRouter } from '@/lib/router'
 import { cn } from '@/lib/utils'
@@ -25,11 +26,9 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
   return (
     <div className="min-h-dvh flex flex-col md:flex-row bg-background">
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 border-r bg-card">
-        <div className="flex items-center gap-2.5 px-5 h-16 border-b">
-          <div className="h-9 w-9 rounded-xl bg-slate-900 text-sky-400 flex items-center justify-center shadow-xs">
-            <Sparkles className="h-5 w-5" />
-          </div>
+      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
+        <div className="flex items-center gap-2.5 px-5 h-16 border-b border-sidebar-border">
+          <BrandLogoMark size="md" className="shadow-xs rounded-[10px]" />
           <div>
             <div className="font-bold text-base tracking-tight">QCard</div>
             <div className="text-[11px] text-muted-foreground">AI 知识库 · Anki</div>
@@ -45,10 +44,10 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
                 type="button"
                 onClick={() => navigate(item.href)}
                 className={cn(
-                  'w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer',
+                  'w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer',
                   item.active
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'text-slate-600 hover:bg-secondary hover:text-slate-900'
+                    ? 'bg-sidebar-primary text-sidebar-primary-foreground shadow-xs'
+                    : 'text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
                 )}
               >
                 <span className="flex items-center gap-2.5">
@@ -59,7 +58,9 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
                   <span
                     className={cn(
                       'px-2 py-0.5 text-xs rounded-full font-semibold',
-                      item.active ? 'bg-sky-400 text-slate-950' : 'bg-sky-100 text-sky-700'
+                      item.active
+                        ? 'bg-white/20 text-sidebar-primary-foreground'
+                        : 'bg-primary/10 text-primary'
                     )}
                   >
                     {item.badge}
@@ -70,7 +71,7 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
           })}
         </nav>
 
-        <div className="p-4 border-t flex items-center justify-between gap-2">
+        <div className="p-4 border-t border-sidebar-border flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-sm font-medium truncate">{user?.name}</div>
             <div className="text-xs text-muted-foreground truncate">
@@ -81,7 +82,7 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
             type="button"
             onClick={() => void logout()}
             title="退出登录"
-            className="p-2 rounded-lg text-muted-foreground hover:bg-secondary hover:text-foreground cursor-pointer"
+            className="p-2 rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground cursor-pointer"
           >
             <LogOut className="h-4 w-4" />
           </button>
@@ -96,10 +97,8 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
             onClick={() => navigate('/')}
             className="flex items-center gap-2 cursor-pointer"
           >
-            <div className="h-8 w-8 rounded-lg bg-slate-900 text-sky-400 flex items-center justify-center">
-              <Sparkles className="h-4 w-4" />
-            </div>
-            <span className="font-bold text-base">QCard</span>
+            <BrandLogoMark size="sm" className="rounded-[9px]" />
+            <span className="font-bold text-base tracking-tight">QCard</span>
           </button>
           <div className="flex items-center gap-2">
             <span className="text-xs text-muted-foreground max-w-[140px] truncate">{user?.name}</span>
@@ -131,14 +130,14 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
                 type="button"
                 onClick={() => navigate(item.href)}
                 className={cn(
-                  'relative flex flex-col items-center justify-center gap-1 rounded-xl text-[11px] font-medium transition-colors',
-                  item.active ? 'text-sky-600' : 'text-slate-500'
+                  'relative flex flex-col items-center justify-center gap-1 rounded-lg text-[11px] font-medium transition-colors',
+                  item.active ? 'text-primary' : 'text-muted-foreground'
                 )}
               >
                 <div className="relative">
                   <Icon className="h-5 w-5" />
                   {typeof item.badge === 'number' && item.badge > 0 && (
-                    <span className="absolute -top-1.5 -right-2.5 min-w-[18px] h-[18px] px-1 rounded-full bg-sky-600 text-white text-[10px] font-bold flex items-center justify-center">
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-primary-foreground text-[10px] font-bold flex items-center justify-center">
                       {item.badge > 99 ? '99+' : item.badge}
                     </span>
                   )}
