@@ -1,8 +1,9 @@
+import { mkdirSync } from 'node:fs'
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
-import Database from 'better-sqlite3'
-import { drizzle } from 'drizzle-orm/better-sqlite3'
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
+import { drizzle } from 'drizzle-orm/sqlite-proxy'
 import initSqlJs, { type SqlJsStatic } from 'sql.js'
 import * as schema from '../db/schema.js'
 import { ensureSqliteSchema } from '../db/migrate.js'
@@ -71,6 +72,14 @@ export function getNodeSqlJs(): Promise<SqlJsStatic> {
   return cachedSqlJs
 }
 
+function normalizeSqlParams(params: unknown[]): SQLInputValue[] {
+  return params.map((p) => {
+    if (p === undefined || p === null) return null
+    if (typeof p === 'boolean') return p ? 1 : 0
+    return p as SQLInputValue
+  })
+}
+
 export function createNodeDeps(options?: {
   dbPath?: string
   uploadsDir?: string
@@ -78,18 +87,36 @@ export function createNodeDeps(options?: {
   inMemory?: boolean
 }): RuntimeContextDeps {
   const dataDir = resolve(process.cwd(), 'data')
-  const dbPath = options?.inMemory ? ':memory:' : (options?.dbPath ?? process.env.DATABASE_PATH ?? join(dataDir, 'qcard.db'))
+  const dbPath = options?.inMemory
+    ? ':memory:'
+    : (options?.dbPath ?? process.env.DATABASE_PATH ?? join(dataDir, 'qcard.db'))
 
   if (dbPath !== ':memory:') {
-    // Ensure parent directory synchronously via better-sqlite3 after mkdir
-    const fs = require('node:fs') as typeof import('node:fs')
-    fs.mkdirSync(dirname(dbPath), { recursive: true })
+    mkdirSync(dirname(dbPath), { recursive: true })
   }
 
-  const sqlite = new Database(dbPath)
-  sqlite.pragma('journal_mode = WAL')
+  const sqlite = new DatabaseSync(dbPath)
+  sqlite.exec('PRAGMA journal_mode = WAL;')
   ensureSqliteSchema(sqlite)
-  const db = drizzle(sqlite, { schema }) as unknown as QCardDb
+
+  const db = drizzle(
+    async (sqlStr, params, method) => {
+      const stmt = sqlite.prepare(sqlStr)
+      const bound = normalizeSqlParams(params)
+      if (method === 'run') {
+        stmt.run(...bound)
+        return { rows: [] }
+      }
+      stmt.setReturnArrays(true)
+      if (method === 'get') {
+        const row = stmt.get(...bound) as unknown as unknown[] | undefined
+        return { rows: row as unknown[] }
+      }
+      const rows = stmt.all(...bound) as unknown as unknown[][]
+      return { rows }
+    },
+    { schema }
+  ) as unknown as QCardDb
 
   const storage = options?.inMemory
     ? new MemoryStorageAdapter()

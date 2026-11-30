@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3'
+import type { DatabaseSync } from 'node:sqlite'
 
 export const SCHEMA_DDL = `
 PRAGMA foreign_keys = ON;
@@ -151,6 +151,6 @@ CREATE INDEX IF NOT EXISTS idx_flashcards_due ON flashcards(user_id, project_id,
 CREATE INDEX IF NOT EXISTS idx_review_logs_user ON review_logs(user_id, reviewed_at);
 `
 
-export function ensureSqliteSchema(sqlite: Database.Database): void {
+export function ensureSqliteSchema(sqlite: DatabaseSync): void {
   sqlite.exec(SCHEMA_DDL)
 }
