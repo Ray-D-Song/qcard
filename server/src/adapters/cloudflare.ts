@@ -2,12 +2,13 @@ import type { D1Database, R2Bucket } from '@cloudflare/workers-types'
 import { drizzle } from 'drizzle-orm/d1'
 import initSqlJs, { type SqlJsStatic } from 'sql.js'
 import sqlWasmModule from 'sql.js/dist/sql-wasm.wasm'
+import { SCHEMA_STATEMENTS } from '../db/migrate.js'
 import * as schema from '../db/schema.js'
 import type { CloudflareAiBinding, QCardDb, RuntimeContextDeps, StorageAdapter } from './types.js'
 
 export interface WorkerBindings {
   DB: D1Database
-  BUCKET: R2Bucket
+  BUCKET?: R2Bucket
   AI?: CloudflareAiBinding
   ASSETS?: { fetch(request: Request): Promise<Response> }
   JWT_SECRET?: string
@@ -38,7 +39,65 @@ export class R2StorageAdapter implements StorageAdapter {
   }
 }
 
+export class NoopStorageAdapter implements StorageAdapter {
+  async put(): Promise<void> {}
+  async get(): Promise<Uint8Array | null> {
+    return null
+  }
+  async delete(): Promise<void> {}
+}
+
 let cachedWorkerSqlJs: Promise<SqlJsStatic> | null = null
+let cachedSchemaInit: Promise<void> | null = null
+let cachedJwtSecret: string | null = null
+
+async function ensureD1Ready(d1: D1Database, envJwtSecret?: string): Promise<string> {
+  if (!cachedSchemaInit) {
+    cachedSchemaInit = (async () => {
+      const exists = await d1
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='users'")
+        .first<{ name: string }>()
+      if (!exists) {
+        await d1.batch(SCHEMA_STATEMENTS.map((stmt) => d1.prepare(stmt)))
+      }
+    })().catch((err) => {
+      cachedSchemaInit = null
+      throw err
+    })
+  }
+  await cachedSchemaInit
+
+  if (envJwtSecret) {
+    return envJwtSecret
+  }
+  if (cachedJwtSecret) {
+    return cachedJwtSecret
+  }
+
+  const existing = await d1
+    .prepare("SELECT value FROM system_settings WHERE key = 'jwt_secret'")
+    .first<{ value: string }>()
+  if (existing?.value) {
+    cachedJwtSecret = existing.value
+    return existing.value
+  }
+
+  const generated = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) =>
+    b.toString(16).padStart(2, '0')
+  ).join('')
+  const now = new Date().toISOString()
+
+  await d1
+    .prepare("INSERT OR IGNORE INTO system_settings (key, value, updated_at) VALUES ('jwt_secret', ?, ?)")
+    .bind(generated, now)
+    .run()
+
+  const resolved = await d1
+    .prepare("SELECT value FROM system_settings WHERE key = 'jwt_secret'")
+    .first<{ value: string }>()
+  cachedJwtSecret = resolved?.value ?? generated
+  return cachedJwtSecret
+}
 
 function getWorkerSqlJs(): Promise<SqlJsStatic> {
   if (!cachedWorkerSqlJs) {
@@ -54,16 +113,20 @@ function getWorkerSqlJs(): Promise<SqlJsStatic> {
   return cachedWorkerSqlJs
 }
 
-export function createCloudflareDeps(env: WorkerBindings, requestUrl: string): RuntimeContextDeps {
+export async function createCloudflareDeps(
+  env: WorkerBindings,
+  requestUrl: string
+): Promise<RuntimeContextDeps> {
+  const jwtSecret = await ensureD1Ready(env.DB, env.JWT_SECRET)
   const db = drizzle(env.DB, { schema }) as unknown as QCardDb
-  const storage = new R2StorageAdapter(env.BUCKET)
+  const storage = env.BUCKET ? new R2StorageAdapter(env.BUCKET) : new NoopStorageAdapter()
   const isHttps = requestUrl.startsWith('https://')
 
   return {
     runtime: 'cloudflare',
     db,
     storage,
-    jwtSecret: env.JWT_SECRET ?? 'qcard-worker-fallback-secret-set-jwt-secret',
+    jwtSecret,
     ai: {
       aiBaseUrl: env.AI_BASE_URL,
       aiApiKey: env.AI_API_KEY,

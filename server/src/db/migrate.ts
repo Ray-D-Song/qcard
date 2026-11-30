@@ -151,6 +151,12 @@ CREATE INDEX IF NOT EXISTS idx_flashcards_due ON flashcards(user_id, project_id,
 CREATE INDEX IF NOT EXISTS idx_review_logs_user ON review_logs(user_id, reviewed_at);
 `
 
+export const SCHEMA_STATEMENTS: string[] = SCHEMA_DDL.trim()
+  .replace(/^PRAGMA\s+[^;]+;\s*/im, '')
+  .split(';')
+  .map((s) => s.trim())
+  .filter(Boolean)
+
 export function ensureSqliteSchema(sqlite: DatabaseSync): void {
   sqlite.exec(SCHEMA_DDL)
 }

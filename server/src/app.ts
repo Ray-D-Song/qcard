@@ -9,7 +9,9 @@ import { createQuizRoutes } from './routes/quizzes.js'
 import type { AiCompletionRunner } from './services/ai.js'
 
 export function createApp(
-  depsProvider: RuntimeContextDeps | ((c: { req: { url: string }; env?: unknown }) => RuntimeContextDeps),
+  depsProvider:
+    | RuntimeContextDeps
+    | ((c: { req: { url: string }; env?: unknown }) => RuntimeContextDeps | Promise<RuntimeContextDeps>),
   options?: { aiRunner?: AiCompletionRunner }
 ) {
   const app = new Hono<{ Variables: AppVariables }>()
@@ -17,7 +19,7 @@ export function createApp(
   app.use('/api/*', cors({ origin: (origin) => origin || '*', credentials: true }))
 
   app.use('/api/*', async (c, next) => {
-    const deps = typeof depsProvider === 'function' ? depsProvider(c) : depsProvider
+    const deps = typeof depsProvider === 'function' ? await depsProvider(c) : depsProvider
     c.set('deps', deps)
     await next()
   })

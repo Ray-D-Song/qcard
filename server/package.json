@@ -9,7 +9,7 @@
     "build": "pnpm build:node",
     "build:node": "tsc -p tsconfig.json",
     "build:cf": "tsc --noEmit -p tsconfig.json",
-    "deploy:cf": "wrangler deploy",
+    "deploy:cf": "node scripts/deploy-cf.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "start": "node dist/entries/node.js",
     "db:generate": "drizzle-kit generate",
