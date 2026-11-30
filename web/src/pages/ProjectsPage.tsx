@@ -1,0 +1,201 @@
+import { ArrowRight, BookOpen, BrainCircuit, FileText, Layers, Plus, Trash2 } from 'lucide-react'
+import * as React from 'react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { Input, Textarea } from '@/components/ui/input'
+import { Progress } from '@/components/ui/progress'
+import { type ProjectSummary, api } from '@/lib/api'
+import { useRouter } from '@/lib/router'
+
+export function ProjectsPage({ onDueCountChange }: { onDueCountChange?: () => void }) {
+  const { navigate } = useRouter()
+  const [projects, setProjects] = React.useState<ProjectSummary[]>([])
+  const [loading, setLoading] = React.useState(true)
+  const [open, setOpen] = React.useState(false)
+  const [title, setTitle] = React.useState('')
+  const [description, setDescription] = React.useState('')
+  const [creating, setCreating] = React.useState(false)
+  const [error, setError] = React.useState('')
+
+  const load = React.useCallback(async () => {
+    try {
+      const res = await api.listProjects()
+      setProjects(res.projects)
+      onDueCountChange?.()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载失败')
+    } finally {
+      setLoading(false)
+    }
+  }, [onDueCountChange])
+
+  React.useEffect(() => {
+    void load()
+  }, [load])
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!title.trim()) return
+    setCreating(true)
+    setError('')
+    try {
+      const res = await api.createProject({ title, description })
+      setOpen(false)
+      setTitle('')
+      setDescription('')
+      navigate(`/projects/${res.project.id}`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '创建失败')
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  const handleDelete = async (e: React.MouseEvent, projectId: string, projectTitle: string) => {
+    e.stopPropagation()
+    if (!window.confirm(`确定删除项目「${projectTitle}」及其全部资料和卡片吗？`)) return
+    await api.deleteProject(projectId)
+    void load()
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">知识库项目</h1>
+          <p className="text-sm text-muted-foreground mt-0.5">
+            上传学习资料 → 摸底构建记忆档案 → 生成专属 Anki 卡 → 持续做题校准
+          </p>
+        </div>
+
+        <Dialog open={open} onOpenChange={setOpen}>
+          <DialogTrigger asChild>
+            <Button className="w-full sm:w-auto">
+              <Plus className="h-4 w-4" /> 新建项目
+            </Button>
+          </DialogTrigger>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>创建学习项目</DialogTitle>
+            </DialogHeader>
+            <form onSubmit={handleCreate} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">项目名称</label>
+                <Input
+                  required
+                  placeholder="例如：分布式系统核心原理 / 医学免疫学"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">项目说明（可选）</label>
+                <Textarea
+                  placeholder="记录学习目标、考试范围或重点章节..."
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                />
+              </div>
+              {error && <div className="text-sm text-red-600">{error}</div>}
+              <Button type="submit" className="w-full" disabled={creating}>
+                {creating ? '创建中...' : '创建并进入'}
+              </Button>
+            </form>
+          </DialogContent>
+        </Dialog>
+      </div>
+
+      {loading ? (
+        <div className="grid gap-4 sm:grid-cols-2">
+          {[1, 2].map((i) => (
+            <Card key={i} className="h-44 animate-pulse bg-slate-100/80" />
+          ))}
+        </div>
+      ) : projects.length === 0 ? (
+        <Card className="border-dashed">
+          <CardContent className="py-12 text-center space-y-3">
+            <div className="mx-auto h-12 w-12 rounded-2xl bg-sky-50 text-sky-600 flex items-center justify-center">
+              <BookOpen className="h-6 w-6" />
+            </div>
+            <div className="font-semibold text-base">还没有任何知识库项目</div>
+            <p className="text-sm text-muted-foreground max-w-md mx-auto">
+              点击上方「新建项目」，上传 Markdown、Word (.docx) 或 PDF 资料，让 AI 为你量身定制摸底测试与 Anki 记忆卡。
+            </p>
+            <Button onClick={() => setOpen(true)}>
+              <Plus className="h-4 w-4" /> 创建第一个项目
+            </Button>
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2">
+          {projects.map((project) => (
+            <Card
+              key={project.id}
+              onClick={() => navigate(`/projects/${project.id}`)}
+              className="hover:border-sky-300 hover:shadow-md transition-all cursor-pointer group"
+            >
+              <CardHeader className="pb-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <CardTitle className="truncate group-hover:text-sky-700 transition-colors">
+                      {project.title}
+                    </CardTitle>
+                    <CardDescription className="line-clamp-2 mt-1">
+                      {project.description || '暂无项目描述'}
+                    </CardDescription>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => void handleDelete(e, project.id, project.title)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                    title="删除项目"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </CardHeader>
+
+              <CardContent className="space-y-4">
+                <div className="flex flex-wrap gap-2">
+                  <Badge variant="secondary" className="gap-1">
+                    <FileText className="h-3 w-3" /> {project.documentCount} 份资料
+                  </Badge>
+                  <Badge variant="secondary" className="gap-1">
+                    <Layers className="h-3 w-3" /> {project.cardCount} 张卡片
+                  </Badge>
+                  {project.dueCount > 0 && (
+                    <Badge variant="warning" className="gap-1">
+                      待复习 {project.dueCount}
+                    </Badge>
+                  )}
+                </div>
+
+                {project.memoryProfile ? (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-muted-foreground flex items-center gap-1">
+                        <BrainCircuit className="h-3.5 w-3.5 text-sky-600" />
+                        记忆档案 v{project.memoryProfile.version}
+                      </span>
+                      <span className="font-semibold text-slate-900">
+                        掌握度 {Math.round(project.memoryProfile.overallMastery)}%
+                      </span>
+                    </div>
+                    <Progress value={project.memoryProfile.overallMastery} />
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">
+                    <span>尚未建立记忆档案（需完成摸底测验）</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}

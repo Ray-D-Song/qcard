@@ -1,0 +1,47 @@
+import type { BaseSQLiteDatabase } from 'drizzle-orm/sqlite-core'
+import type { SqlJsStatic } from 'sql.js'
+import type * as schema from '../db/schema.js'
+
+export type QCardDb = BaseSQLiteDatabase<'sync' | 'async', unknown, typeof schema>
+
+export interface StorageAdapter {
+  put(key: string, data: ArrayBuffer | Uint8Array, contentType?: string): Promise<void>
+  get(key: string): Promise<Uint8Array | null>
+  delete(key: string): Promise<void>
+}
+
+export interface CloudflareAiBinding {
+  run(model: string, input: Record<string, unknown>): Promise<unknown>
+  toMarkdown(
+    files: Array<{ name: string; blob: Blob }>
+  ): Promise<Array<{ name: string; mimeType: string; format: string; tokens: number; data: string }>>
+}
+
+export interface SystemAiConfig {
+  aiBaseUrl?: string
+  aiApiKey?: string
+  aiModel?: string
+  cfAiBinding?: CloudflareAiBinding
+  cfAccountId?: string
+  cfApiToken?: string
+}
+
+export interface RuntimeContextDeps {
+  runtime: 'node' | 'cloudflare'
+  db: QCardDb
+  storage: StorageAdapter
+  jwtSecret: string
+  ai: SystemAiConfig
+  getSqlJs: () => Promise<SqlJsStatic>
+  isSecureCookie: boolean
+}
+
+export type AppVariables = {
+  deps: RuntimeContextDeps
+  user: {
+    id: string
+    email: string
+    name: string
+    role: 'admin' | 'user'
+  }
+}

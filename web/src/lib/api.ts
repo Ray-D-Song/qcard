@@ -1,0 +1,247 @@
+import type { ConceptMastery, ReviewRating, UserAiConfig } from '@qcard/shared'
+
+export interface UserInfo {
+  id: string
+  email: string
+  name: string
+  role: 'admin' | 'user'
+  aiConfig: {
+    mode: 'system' | 'cloudflare_ai' | 'openai_compatible'
+    baseUrl: string
+    model: string
+    hasApiKey: boolean
+    apiKey: string
+  } | null
+  createdAt: string
+}
+
+export interface ProjectSummary {
+  id: string
+  title: string
+  description: string
+  createdAt: string
+  updatedAt: string
+  documentCount: number
+  cardCount: number
+  dueCount: number
+  memoryProfile: { version: number; overallMastery: number } | null
+}
+
+export interface DocumentItem {
+  id: string
+  filename: string
+  mimeType: string
+  fileSize: number
+  parseStatus: string
+  charCount: number
+  createdAt: string
+}
+
+export interface MemoryProfileDetail {
+  id: string
+  version: number
+  overallMastery: number
+  summary: string
+  concepts: ConceptMastery[]
+  updatedAt: string
+  revisions?: Array<{
+    id: string
+    version: number
+    quizSessionId: string | null
+    deltaSummary: string
+    createdAt: string
+  }>
+}
+
+export interface QuizQuestionItem {
+  id: string
+  orderIndex: number
+  conceptName: string
+  questionType: 'mcq' | 'boolean' | 'short_answer'
+  prompt: string
+  options: string[]
+  userAnswer?: string | null
+  correctAnswer?: string
+  explanation?: string
+  isCorrect?: boolean | null
+  aiGradingNote?: string | null
+}
+
+export interface FlashcardItem {
+  id: string
+  projectId: string
+  conceptName: string
+  cardType: 'basic' | 'cloze'
+  front: string
+  back: string
+  tags: string[]
+  dueAt: string
+  reps: number
+  lapses: number
+  state: number
+  suspended: boolean
+  createdAt: string
+  intervals: Record<ReviewRating, string>
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData
+  const res = await fetch(`/api${path}`, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(init?.headers ?? {}),
+    },
+  })
+
+  if (!res.ok) {
+    let message = `请求失败 (${res.status})`
+    try {
+      const body = (await res.json()) as { error?: string }
+      if (body.error) message = body.error
+    } catch {
+      // Ignore parse error
+    }
+    throw new Error(message)
+  }
+
+  return (await res.json()) as T
+}
+
+export const api = {
+  authStatus: () =>
+    request<{ hasUsers: boolean; registrationEnabled: boolean; supportsCloudflareAi: boolean }>('/auth/status'),
+  register: (data: { email: string; name: string; password: string }) =>
+    request<{ user: UserInfo }>('/auth/register', { method: 'POST', body: JSON.stringify(data) }),
+  login: (data: { email: string; password: string }) =>
+    request<{ user: UserInfo }>('/auth/login', { method: 'POST', body: JSON.stringify(data) }),
+  logout: () => request<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
+  me: () =>
+    request<{
+      user: UserInfo
+      capabilities: { hasCloudflareAiBinding: boolean; hasSystemOpenAi: boolean }
+    }>('/auth/me'),
+  updateMyAiConfig: (data: UserAiConfig) =>
+    request<{ aiConfig: UserInfo['aiConfig'] }>('/auth/me/ai-config', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+
+  adminSettings: () =>
+    request<{
+      registrationEnabled: boolean
+      systemAi: {
+        mode: 'system' | 'cloudflare_ai' | 'openai_compatible'
+        baseUrl: string
+        model: string
+        hasApiKey: boolean
+        apiKey: string
+        hasCfBinding: boolean
+      }
+      stats: { usersCount: number; projectsCount: number }
+    }>('/admin/settings'),
+  updateAdminSettings: (data: {
+    registrationEnabled?: boolean
+    systemAiMode?: 'system' | 'cloudflare_ai' | 'openai_compatible'
+    systemAiBaseUrl?: string
+    systemAiApiKey?: string
+    systemAiModel?: string
+  }) => request<{ ok: boolean }>('/admin/settings', { method: 'PATCH', body: JSON.stringify(data) }),
+  adminUsers: () =>
+    request<{
+      users: Array<{ id: string; email: string; name: string; role: 'admin' | 'user'; createdAt: string }>
+    }>('/admin/users'),
+
+  listProjects: () => request<{ projects: ProjectSummary[] }>('/projects'),
+  createProject: (data: { title: string; description: string }) =>
+    request<{ project: ProjectSummary }>('/projects', { method: 'POST', body: JSON.stringify(data) }),
+  getProject: (projectId: string) =>
+    request<{
+      project: ProjectSummary
+      documents: DocumentItem[]
+      memoryProfile: MemoryProfileDetail | null
+      stats: { cardCount: number; dueCount: number }
+    }>(`/projects/${projectId}`),
+  deleteProject: (projectId: string) => request<{ ok: boolean }>(`/projects/${projectId}`, { method: 'DELETE' }),
+
+  uploadDocuments: (projectId: string, files: File[]) => {
+    const form = new FormData()
+    for (const file of files) {
+      form.append('files', file)
+    }
+    return request<{ documents: Array<{ id: string; filename: string; charCount: number; chunkCount: number }> }>(
+      `/projects/${projectId}/documents`,
+      { method: 'POST', body: form }
+    )
+  },
+  previewDocument: (projectId: string, docId: string) =>
+    request<{ id: string; filename: string; markdownContent: string; charCount: number }>(
+      `/projects/${projectId}/documents/${docId}/preview`
+    ),
+  deleteDocument: (projectId: string, docId: string) =>
+    request<{ ok: boolean }>(`/projects/${projectId}/documents/${docId}`, { method: 'DELETE' }),
+
+  listQuizzes: (projectId: string) =>
+    request<{
+      quizzes: Array<{
+        id: string
+        mode: 'diagnostic' | 'practice' | 'weak_focus'
+        status: 'in_progress' | 'completed'
+        questionCount: number
+        score: number | null
+        aiFeedback: string
+        createdAt: string
+        completedAt: string | null
+      }>
+    }>(`/projects/${projectId}/quizzes`),
+  createQuiz: (
+    projectId: string,
+    data: { mode?: 'diagnostic' | 'practice' | 'weak_focus'; questionCount: number; focusTopic?: string }
+  ) =>
+    request<{
+      session: { id: string; projectId: string; mode: string; status: string; questionCount: number }
+      questions: QuizQuestionItem[]
+    }>(`/projects/${projectId}/quizzes`, { method: 'POST', body: JSON.stringify(data) }),
+  getQuiz: (sessionId: string) =>
+    request<{
+      session: {
+        id: string
+        projectId: string
+        mode: 'diagnostic' | 'practice' | 'weak_focus'
+        status: 'in_progress' | 'completed'
+        questionCount: number
+        score: number | null
+        aiFeedback: string
+      }
+      questions: QuizQuestionItem[]
+    }>(`/quizzes/${sessionId}`),
+  submitQuiz: (sessionId: string, answers: Array<{ questionId: string; userAnswer: string }>) =>
+    request<{
+      score: number
+      deltaSummary: string
+      memoryProfile: MemoryProfileDetail
+      questions: QuizQuestionItem[]
+    }>(`/quizzes/${sessionId}/submit`, { method: 'POST', body: JSON.stringify({ answers }) }),
+
+  listProjectCards: (projectId: string) => request<{ cards: FlashcardItem[] }>(`/projects/${projectId}/cards`),
+  listProjectDueCards: (projectId: string) =>
+    request<{ cards: FlashcardItem[] }>(`/projects/${projectId}/cards/due`),
+  listAllDueCards: () => request<{ cards: FlashcardItem[] }>('/cards/due'),
+  generateCards: (
+    projectId: string,
+    data: { count: number; preferWeak: boolean; cardTypes: Array<'basic' | 'cloze'> }
+  ) =>
+    request<{ cards: FlashcardItem[] }>(`/projects/${projectId}/cards/generate`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  updateCard: (cardId: string, data: { front?: string; back?: string; suspended?: boolean }) =>
+    request<{ card: FlashcardItem }>(`/cards/${cardId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  deleteCard: (cardId: string) => request<{ ok: boolean }>(`/cards/${cardId}`, { method: 'DELETE' }),
+  reviewCard: (cardId: string, rating: ReviewRating, durationMs: number) =>
+    request<{ card: FlashcardItem }>(`/cards/${cardId}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ rating, durationMs }),
+    }),
+}

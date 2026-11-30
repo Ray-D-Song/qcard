@@ -1,0 +1,187 @@
+import { CLOUDFLARE_AI_PRESETS, DEFAULT_CF_AI_MODEL } from '@qcard/shared'
+import { CheckCircle2, Cpu, KeyRound } from 'lucide-react'
+import * as React from 'react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { useAuth } from '@/contexts/AuthContext'
+import { api } from '@/lib/api'
+import { cn } from '@/lib/utils'
+
+export function SettingsPage() {
+  const { user, capabilities, refresh } = useAuth()
+  const [mode, setMode] = React.useState<'system' | 'cloudflare_ai' | 'openai_compatible'>(
+    user?.aiConfig?.mode ?? 'system'
+  )
+  const [baseUrl, setBaseUrl] = React.useState(user?.aiConfig?.baseUrl ?? '')
+  const [apiKey, setApiKey] = React.useState(user?.aiConfig?.apiKey ?? '')
+  const [model, setModel] = React.useState(user?.aiConfig?.model ?? DEFAULT_CF_AI_MODEL)
+  const [saving, setSaving] = React.useState(false)
+  const [savedMsg, setSavedMsg] = React.useState('')
+  const [error, setError] = React.useState('')
+
+  React.useEffect(() => {
+    if (user?.aiConfig) {
+      setMode(user.aiConfig.mode)
+      setBaseUrl(user.aiConfig.baseUrl)
+      setApiKey(user.aiConfig.apiKey)
+      setModel(user.aiConfig.model || DEFAULT_CF_AI_MODEL)
+    }
+  }, [user])
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSaving(true)
+    setError('')
+    setSavedMsg('')
+    try {
+      await api.updateMyAiConfig({
+        mode,
+        baseUrl: mode === 'openai_compatible' ? baseUrl : '',
+        apiKey: mode === 'openai_compatible' ? apiKey : '',
+        model,
+      })
+      await refresh()
+      setSavedMsg('个人 AI 模型设置已保存')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="space-y-6 max-w-2xl">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight">AI 模型设置</h1>
+        <p className="text-sm text-muted-foreground mt-0.5">
+          默认继承系统全局配置；你也可以随时切换为自选 Cloudflare AI 模型或填写自己的 OpenAI 兼容 API Key。
+        </p>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <Cpu className="h-4 w-4 text-sky-600" /> 模型来源模式
+          </CardTitle>
+          <CardDescription>仅对当前登录账号（{user?.email}）生效</CardDescription>
+        </CardHeader>
+
+        <CardContent>
+          <form onSubmit={handleSave} className="space-y-5">
+            <div className="grid gap-2.5">
+              {[
+                {
+                  id: 'system' as const,
+                  title: '跟随系统默认配置（推荐）',
+                  desc: capabilities.hasCloudflareAiBinding
+                    ? '当前部署于 Cloudflare Workers，系统默认使用 Workers AI'
+                    : '由管理员或环境变量统一配置默认模型',
+                },
+                {
+                  id: 'cloudflare_ai' as const,
+                  title: '指定 Cloudflare Workers AI 模型',
+                  desc: '在 Worker 部署环境下自由切换 Llama / Qwen / DeepSeek 模型',
+                },
+                {
+                  id: 'openai_compatible' as const,
+                  title: '自定义 OpenAI 兼容接口（BYOK）',
+                  desc: '支持 OpenAI、DeepSeek、OpenRouter、Gemini 兼容端点或本地 Ollama',
+                },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setMode(opt.id)}
+                  className={cn(
+                    'text-left rounded-xl border p-4 transition-all cursor-pointer',
+                    mode === opt.id ? 'border-sky-600 bg-sky-50/60 ring-1 ring-sky-600' : 'hover:bg-secondary/60'
+                  )}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-sm">{opt.title}</span>
+                    {mode === opt.id && <Badge>已选中</Badge>}
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1">{opt.desc}</p>
+                </button>
+              ))}
+            </div>
+
+            {mode === 'cloudflare_ai' && (
+              <div className="space-y-3 rounded-xl bg-secondary/50 p-4">
+                <label className="text-sm font-medium block">选择 Workers AI 模型预设</label>
+                <div className="grid gap-2">
+                  {CLOUDFLARE_AI_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setModel(preset.id)}
+                      className={cn(
+                        'text-left rounded-lg border bg-card p-3 transition-colors cursor-pointer',
+                        model === preset.id ? 'border-sky-600 ring-1 ring-sky-600' : 'hover:bg-secondary'
+                      )}
+                    >
+                      <div className="font-medium text-sm">{preset.label}</div>
+                      <div className="text-xs text-muted-foreground mt-0.5">{preset.description}</div>
+                      <div className="text-[11px] font-mono text-slate-500 mt-1">{preset.id}</div>
+                    </button>
+                  ))}
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs text-muted-foreground">或手动输入其它 @cf/... 模型 ID</label>
+                  <Input value={model} onChange={(e) => setModel(e.target.value)} />
+                </div>
+              </div>
+            )}
+
+            {mode === 'openai_compatible' && (
+              <div className="space-y-3 rounded-xl bg-secondary/50 p-4">
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium">API Base URL</label>
+                  <Input
+                    required
+                    placeholder="https://api.openai.com/v1"
+                    value={baseUrl}
+                    onChange={(e) => setBaseUrl(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium flex items-center gap-1.5">
+                    <KeyRound className="h-3.5 w-3.5" /> API Key
+                  </label>
+                  <Input
+                    type="password"
+                    placeholder="sk-..."
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium">模型名称</label>
+                  <Input
+                    required
+                    placeholder="gpt-4o-mini / deepseek-chat / gemini-2.5-flash"
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
+
+            {error && <div className="rounded-lg bg-red-50 text-red-700 px-3 py-2 text-sm">{error}</div>}
+            {savedMsg && (
+              <div className="rounded-lg bg-emerald-50 text-emerald-700 px-3 py-2 text-sm flex items-center gap-1.5">
+                <CheckCircle2 className="h-4 w-4" /> {savedMsg}
+              </div>
+            )}
+
+            <Button type="submit" disabled={saving} className="w-full sm:w-auto">
+              {saving ? '保存中...' : '保存配置'}
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}

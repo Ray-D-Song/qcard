@@ -1,0 +1,96 @@
+import { zValidator } from '@hono/zod-validator'
+import { AiProviderModeSchema } from '@qcard/shared'
+import { desc, eq, sql } from 'drizzle-orm'
+import { Hono } from 'hono'
+import { z } from 'zod'
+import type { AppVariables } from '../adapters/types.js'
+import { projects, systemSettings, users } from '../db/schema.js'
+import { nowIso } from '../lib/crypto.js'
+import { requireAdmin, requireAuth } from '../middleware/auth.js'
+
+const UpdateAdminSettingsSchema = z.object({
+  registrationEnabled: z.boolean().optional(),
+  systemAiMode: AiProviderModeSchema.optional(),
+  systemAiBaseUrl: z.string().optional(),
+  systemAiApiKey: z.string().optional(),
+  systemAiModel: z.string().optional(),
+})
+
+async function upsertSetting(db: AppVariables['deps']['db'], key: string, value: string): Promise<void> {
+  const now = nowIso()
+  await db.run(sql`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES (${key}, ${value}, ${now})
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `)
+}
+
+export const adminRoutes = new Hono<{ Variables: AppVariables }>()
+
+adminRoutes.use('*', requireAuth, requireAdmin)
+
+adminRoutes.get('/settings', async (c) => {
+  const { db, ai } = c.get('deps')
+  const rows = await db.select().from(systemSettings)
+  const map = new Map(rows.map((r) => [r.key, r.value]))
+
+  const [userCountRow] = await db.select({ count: sql<number>`count(*)` }).from(users)
+  const [projectCountRow] = await db.select({ count: sql<number>`count(*)` }).from(projects)
+
+  const storedApiKey = map.get('system_ai_api_key') ?? ''
+
+  return c.json({
+    registrationEnabled: map.get('registration_enabled') !== 'false',
+    systemAi: {
+      mode: map.get('system_ai_mode') ?? (ai.cfAiBinding ? 'cloudflare_ai' : 'openai_compatible'),
+      baseUrl: map.get('system_ai_base_url') ?? ai.aiBaseUrl ?? '',
+      model: map.get('system_ai_model') ?? ai.aiModel ?? '',
+      hasApiKey: Boolean(storedApiKey || ai.aiApiKey),
+      apiKey: storedApiKey ? '••••••••' : '',
+      hasCfBinding: Boolean(ai.cfAiBinding),
+    },
+    stats: {
+      usersCount: Number(userCountRow?.count ?? 0),
+      projectsCount: Number(projectCountRow?.count ?? 0),
+    },
+  })
+})
+
+adminRoutes.patch('/settings', zValidator('json', UpdateAdminSettingsSchema), async (c) => {
+  const { db } = c.get('deps')
+  const body = c.req.valid('json')
+
+  if (typeof body.registrationEnabled === 'boolean') {
+    await upsertSetting(db, 'registration_enabled', body.registrationEnabled ? 'true' : 'false')
+  }
+  if (body.systemAiMode) {
+    await upsertSetting(db, 'system_ai_mode', body.systemAiMode)
+  }
+  if (typeof body.systemAiBaseUrl === 'string') {
+    await upsertSetting(db, 'system_ai_base_url', body.systemAiBaseUrl.trim())
+  }
+  if (typeof body.systemAiModel === 'string') {
+    await upsertSetting(db, 'system_ai_model', body.systemAiModel.trim())
+  }
+  if (typeof body.systemAiApiKey === 'string' && body.systemAiApiKey !== '••••••••') {
+    await upsertSetting(db, 'system_ai_api_key', body.systemAiApiKey.trim())
+  }
+
+  return c.json({ ok: true })
+})
+
+adminRoutes.get('/users', async (c) => {
+  const { db } = c.get('deps')
+  const list = await db
+    .select({
+      id: users.id,
+      email: users.email,
+      name: users.name,
+      role: users.role,
+      createdAt: users.createdAt,
+    })
+    .from(users)
+    .orderBy(desc(users.createdAt))
+
+  return c.json({ users: list })
+})

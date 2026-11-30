@@ -1,0 +1,225 @@
+import { CLOUDFLARE_AI_PRESETS, DEFAULT_CF_AI_MODEL } from '@qcard/shared'
+import { CheckCircle2, ShieldCheck, Users } from 'lucide-react'
+import * as React from 'react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
+import { api } from '@/lib/api'
+
+export function AdminPage() {
+  const [registrationEnabled, setRegistrationEnabled] = React.useState(true)
+  const [systemAiMode, setSystemAiMode] = React.useState<'system' | 'cloudflare_ai' | 'openai_compatible'>(
+    'cloudflare_ai'
+  )
+  const [systemAiBaseUrl, setSystemAiBaseUrl] = React.useState('')
+  const [systemAiApiKey, setSystemAiApiKey] = React.useState('')
+  const [systemAiModel, setSystemAiModel] = React.useState(DEFAULT_CF_AI_MODEL)
+  const [hasCfBinding, setHasCfBinding] = React.useState(false)
+  const [stats, setStats] = React.useState({ usersCount: 0, projectsCount: 0 })
+  const [users, setUsers] = React.useState<
+    Array<{ id: string; email: string; name: string; role: 'admin' | 'user'; createdAt: string }>
+  >([])
+  const [loading, setLoading] = React.useState(true)
+  const [saving, setSaving] = React.useState(false)
+  const [msg, setMsg] = React.useState('')
+
+  const load = React.useCallback(async () => {
+    try {
+      const [settingsRes, usersRes] = await Promise.all([api.adminSettings(), api.adminUsers()])
+      setRegistrationEnabled(settingsRes.registrationEnabled)
+      setSystemAiMode(settingsRes.systemAi.mode)
+      setSystemAiBaseUrl(settingsRes.systemAi.baseUrl)
+      setSystemAiApiKey(settingsRes.systemAi.apiKey)
+      setSystemAiModel(settingsRes.systemAi.model || DEFAULT_CF_AI_MODEL)
+      setHasCfBinding(settingsRes.systemAi.hasCfBinding)
+      setStats(settingsRes.stats)
+      setUsers(usersRes.users)
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  React.useEffect(() => {
+    void load()
+  }, [load])
+
+  const handleToggleRegistration = async (checked: boolean) => {
+    setRegistrationEnabled(checked)
+    await api.updateAdminSettings({ registrationEnabled: checked })
+    setMsg(checked ? '已开启新用户注册' : '已关闭新用户注册')
+  }
+
+  const handleSaveSystemAi = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSaving(true)
+    setMsg('')
+    try {
+      await api.updateAdminSettings({
+        systemAiMode,
+        systemAiBaseUrl,
+        systemAiApiKey,
+        systemAiModel,
+      })
+      setMsg('系统默认 AI 配置已更新')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (loading) {
+    return <div className="py-10 text-center text-muted-foreground">加载管理控制台...</div>
+  }
+
+  return (
+    <div className="space-y-6 max-w-3xl">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2">
+          <ShieldCheck className="h-6 w-6 text-sky-600" /> 系统管理控制台
+        </h1>
+        <p className="text-sm text-muted-foreground mt-0.5">控制多租户注册策略、系统默认 AI 模型与成员概览</p>
+      </div>
+
+      <div className="grid grid-cols-2 gap-4">
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription>注册用户数</CardDescription>
+            <CardTitle className="text-3xl">{stats.usersCount}</CardTitle>
+          </CardHeader>
+        </Card>
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription>知识库项目总数</CardDescription>
+            <CardTitle className="text-3xl">{stats.projectsCount}</CardTitle>
+          </CardHeader>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <CardTitle className="text-base">开放新用户注册</CardTitle>
+              <CardDescription className="mt-1">
+                关闭后，任何未注册访客将无法创建新租户账号，仅现有用户可登录。
+              </CardDescription>
+            </div>
+            <Switch checked={registrationEnabled} onCheckedChange={(v) => void handleToggleRegistration(v)} />
+          </div>
+        </CardHeader>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">系统全局默认 AI 配置</CardTitle>
+          <CardDescription>
+            未单独配置个人 Key 的用户将默认使用此处配置（{hasCfBinding ? '已检测到 Workers AI 绑定' : 'Node / REST 模式'}）
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleSaveSystemAi} className="space-y-4">
+            <div className="flex gap-2 flex-wrap">
+              <Button
+                type="button"
+                size="sm"
+                variant={systemAiMode === 'cloudflare_ai' ? 'default' : 'outline'}
+                onClick={() => setSystemAiMode('cloudflare_ai')}
+              >
+                Cloudflare Workers AI
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={systemAiMode === 'openai_compatible' ? 'default' : 'outline'}
+                onClick={() => setSystemAiMode('openai_compatible')}
+              >
+                OpenAI 兼容端点
+              </Button>
+            </div>
+
+            {systemAiMode === 'cloudflare_ai' ? (
+              <div className="space-y-2">
+                <label className="text-sm font-medium">默认 Workers AI 模型</label>
+                <div className="flex flex-wrap gap-2">
+                  {CLOUDFLARE_AI_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setSystemAiModel(p.id)}
+                      className={`text-xs px-3 py-1.5 rounded-lg border cursor-pointer ${
+                        systemAiModel === p.id ? 'bg-slate-900 text-white border-slate-900' : 'bg-card hover:bg-secondary'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                <Input value={systemAiModel} onChange={(e) => setSystemAiModel(e.target.value)} />
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <label className="text-sm font-medium">Base URL</label>
+                  <Input
+                    placeholder="https://api.openai.com/v1"
+                    value={systemAiBaseUrl}
+                    onChange={(e) => setSystemAiBaseUrl(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-sm font-medium">API Key</label>
+                  <Input
+                    type="password"
+                    placeholder="sk-..."
+                    value={systemAiApiKey}
+                    onChange={(e) => setSystemAiApiKey(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-sm font-medium">模型名</label>
+                  <Input
+                    placeholder="gpt-4o-mini / deepseek-chat"
+                    value={systemAiModel}
+                    onChange={(e) => setSystemAiModel(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
+
+            {msg && (
+              <div className="rounded-lg bg-emerald-50 text-emerald-700 px-3 py-2 text-sm flex items-center gap-1.5">
+                <CheckCircle2 className="h-4 w-4" /> {msg}
+              </div>
+            )}
+
+            <Button type="submit" disabled={saving}>
+              {saving ? '保存中...' : '保存全局 AI 配置'}
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <Users className="h-4 w-4" /> 租户成员列表
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="divide-y">
+          {users.map((u) => (
+            <div key={u.id} className="py-3 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-medium text-sm truncate">{u.name}</div>
+                <div className="text-xs text-muted-foreground truncate">{u.email}</div>
+              </div>
+              <Badge variant={u.role === 'admin' ? 'default' : 'secondary'}>
+                {u.role === 'admin' ? 'Admin' : 'User'}
+              </Badge>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+    </div>
+  )
+}

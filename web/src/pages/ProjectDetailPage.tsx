@@ -1,0 +1,662 @@
+import {
+  AlertTriangle,
+  ArrowLeft,
+  BrainCircuit,
+  Download,
+  Eye,
+  FileText,
+  History,
+  Layers,
+  Play,
+  Sparkles,
+  Trash2,
+  Upload,
+} from 'lucide-react'
+import * as React from 'react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Progress } from '@/components/ui/progress'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  type DocumentItem,
+  type FlashcardItem,
+  type MemoryProfileDetail,
+  type ProjectSummary,
+  api,
+} from '@/lib/api'
+import { useRouter } from '@/lib/router'
+
+const statusLabels: Record<string, { label: string; variant: 'destructive' | 'warning' | 'success' | 'secondary' }> = {
+  weak: { label: '薄弱', variant: 'destructive' },
+  learning: { label: '巩固中', variant: 'warning' },
+  mastered: { label: '已掌握', variant: 'success' },
+  unassessed: { label: '待评估', variant: 'secondary' },
+}
+
+export function ProjectDetailPage({
+  projectId,
+  onDueCountChange,
+}: {
+  projectId: string
+  onDueCountChange?: () => void
+}) {
+  const { navigate } = useRouter()
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null)
+  const [project, setProject] = React.useState<ProjectSummary | null>(null)
+  const [documents, setDocuments] = React.useState<DocumentItem[]>([])
+  const [profile, setProfile] = React.useState<MemoryProfileDetail | null>(null)
+  const [cards, setCards] = React.useState<FlashcardItem[]>([])
+  const [quizzes, setQuizzes] = React.useState<
+    Array<{
+      id: string
+      mode: string
+      status: string
+      questionCount: number
+      score: number | null
+      aiFeedback: string
+      createdAt: string
+    }>
+  >([])
+  const [stats, setStats] = React.useState({ cardCount: 0, dueCount: 0 })
+  const [tab, setTab] = React.useState('profile')
+  const [loading, setLoading] = React.useState(true)
+  const [uploading, setUploading] = React.useState(false)
+  const [generatingQuiz, setGeneratingQuiz] = React.useState(false)
+  const [generatingCards, setGeneratingCards] = React.useState(false)
+  const [quizCount, setQuizCount] = React.useState(6)
+  const [quizMode, setQuizMode] = React.useState<'diagnostic' | 'weak_focus' | 'practice'>('practice')
+  const [focusTopic, setFocusTopic] = React.useState('')
+  const [cardCount, setCardCount] = React.useState(10)
+  const [previewDoc, setPreviewDoc] = React.useState<{ filename: string; markdownContent: string } | null>(null)
+  const [error, setError] = React.useState('')
+
+  const loadAll = React.useCallback(async () => {
+    try {
+      const [projRes, cardsRes, quizzesRes] = await Promise.all([
+        api.getProject(projectId),
+        api.listProjectCards(projectId),
+        api.listQuizzes(projectId),
+      ])
+      setProject(projRes.project)
+      setDocuments(projRes.documents)
+      setProfile(projRes.memoryProfile)
+      setStats(projRes.stats)
+      setCards(cardsRes.cards)
+      setQuizzes(quizzesRes.quizzes)
+      if (!projRes.memoryProfile) {
+        setQuizMode('diagnostic')
+      }
+      onDueCountChange?.()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载项目失败')
+    } finally {
+      setLoading(false)
+    }
+  }, [projectId, onDueCountChange])
+
+  React.useEffect(() => {
+    void loadAll()
+  }, [loadAll])
+
+  const handleUpload = async (files: FileList | null) => {
+    if (!files || files.length === 0) return
+    setUploading(true)
+    setError('')
+    try {
+      await api.uploadDocuments(projectId, Array.from(files))
+      await loadAll()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '上传或解析失败')
+    } finally {
+      setUploading(false)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
+  const handleDeleteDoc = async (docId: string, filename: string) => {
+    if (!window.confirm(`确定删除资料「${filename}」吗？`)) return
+    await api.deleteDocument(projectId, docId)
+    await loadAll()
+  }
+
+  const handlePreviewDoc = async (docId: string) => {
+    const res = await api.previewDocument(projectId, docId)
+    setPreviewDoc({ filename: res.filename, markdownContent: res.markdownContent })
+  }
+
+  const handleStartQuiz = async (overrideMode?: 'diagnostic' | 'weak_focus' | 'practice') => {
+    setGeneratingQuiz(true)
+    setError('')
+    try {
+      const effectiveMode = !profile ? 'diagnostic' : (overrideMode ?? quizMode)
+      const res = await api.createQuiz(projectId, {
+        mode: effectiveMode,
+        questionCount: quizCount,
+        focusTopic: focusTopic.trim() || undefined,
+      })
+      navigate(`/projects/${projectId}/quiz/${res.session.id}`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'AI 出题失败')
+    } finally {
+      setGeneratingQuiz(false)
+    }
+  }
+
+  const handleGenerateCards = async () => {
+    setGeneratingCards(true)
+    setError('')
+    try {
+      await api.generateCards(projectId, {
+        count: cardCount,
+        preferWeak: true,
+        cardTypes: ['basic', 'cloze'],
+      })
+      await loadAll()
+      setTab('cards')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '生成 Anki 卡片失败')
+    } finally {
+      setGeneratingCards(false)
+    }
+  }
+
+  const handleToggleSuspend = async (card: FlashcardItem) => {
+    await api.updateCard(card.id, { suspended: !card.suspended })
+    await loadAll()
+  }
+
+  const handleDeleteCard = async (cardId: string) => {
+    await api.deleteCard(cardId)
+    await loadAll()
+  }
+
+  if (loading) {
+    return <div className="py-12 text-center text-muted-foreground">正在加载项目空间...</div>
+  }
+
+  if (!project) {
+    return (
+      <div className="py-12 text-center space-y-3">
+        <p className="text-muted-foreground">{error || '项目不存在'}</p>
+        <Button variant="outline" onClick={() => navigate('/')}>
+          返回项目列表
+        </Button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" /> 返回项目库
+          </button>
+          <h1 className="text-2xl font-bold tracking-tight">{project.title}</h1>
+          {project.description && <p className="text-sm text-muted-foreground">{project.description}</p>}
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {stats.dueCount > 0 && (
+            <Button onClick={() => navigate(`/review?projectId=${projectId}`)} className="bg-sky-600 hover:bg-sky-700">
+              <Layers className="h-4 w-4" /> 复习到期卡片 ({stats.dueCount})
+            </Button>
+          )}
+          {stats.cardCount > 0 && (
+            <Button variant="outline" asChild>
+              <a href={`/api/projects/${projectId}/cards/export.apkg`} download>
+                <Download className="h-4 w-4" /> 导出 .apkg
+              </a>
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {error && (
+        <div className="rounded-xl bg-red-50 border border-red-200 text-red-800 px-4 py-3 text-sm flex items-start gap-2">
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList>
+          <TabsTrigger value="profile">记忆档案</TabsTrigger>
+          <TabsTrigger value="docs">资料库 ({documents.length})</TabsTrigger>
+          <TabsTrigger value="quiz">做题模式</TabsTrigger>
+          <TabsTrigger value="cards">Anki 卡 ({stats.cardCount})</TabsTrigger>
+        </TabsList>
+
+        {/* Tab 1: Memory Profile & Cold Start */}
+        <TabsContent value="profile" className="space-y-4">
+          {documents.length === 0 ? (
+            <Card className="border-dashed">
+              <CardContent className="py-10 text-center space-y-3">
+                <Upload className="h-8 w-8 mx-auto text-sky-600" />
+                <div className="font-semibold">第一步：上传你的学习资料</div>
+                <p className="text-sm text-muted-foreground max-w-md mx-auto">
+                  支持 .docx、.md、.pdf、.txt。上传后，AI 会为你生成首次摸底测试并建立专属「记忆档案」。
+                </p>
+                <Button onClick={() => setTab('docs')}>前往上传资料</Button>
+              </CardContent>
+            </Card>
+          ) : !profile ? (
+            <Card className="border-sky-200 bg-gradient-to-br from-sky-50 to-white">
+              <CardHeader>
+                <Badge className="w-fit bg-sky-600">冷启动 · 尚无记忆档案</Badge>
+                <CardTitle className="text-xl mt-2">先做一轮摸底测试，再精准制卡</CardTitle>
+                <CardDescription>
+                  已就绪 {documents.length} 份资料。QCard 会先根据资料出 {quizCount} 道题了解你当前的掌握度，生成初版「记忆档案」，再据此重点生成 Anki 记忆卡。
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm text-muted-foreground">摸底题数：</span>
+                  {[5, 8, 12].map((n) => (
+                    <Button
+                      key={n}
+                      type="button"
+                      size="sm"
+                      variant={quizCount === n ? 'default' : 'outline'}
+                      onClick={() => setQuizCount(n)}
+                    >
+                      {n} 题
+                    </Button>
+                  ))}
+                </div>
+                <Button
+                  size="lg"
+                  disabled={generatingQuiz}
+                  onClick={() => void handleStartQuiz('diagnostic')}
+                  className="sm:ml-auto"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  {generatingQuiz ? 'AI 出题中...' : '开始 AI 摸底测验'}
+                </Button>
+              </CardContent>
+            </Card>
+          ) : (
+            <>
+              <Card>
+                <CardHeader>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <BrainCircuit className="h-5 w-5 text-sky-600" />
+                        <CardTitle>记忆档案 v{profile.version}</CardTitle>
+                      </div>
+                      <CardDescription className="mt-1">{profile.summary}</CardDescription>
+                    </div>
+                    <div className="text-left sm:text-right shrink-0">
+                      <div className="text-3xl font-bold text-sky-600">
+                        {Math.round(profile.overallMastery)}%
+                      </div>
+                      <div className="text-xs text-muted-foreground">综合掌握度</div>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <Progress value={profile.overallMastery} />
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      disabled={generatingCards}
+                      onClick={() => void handleGenerateCards()}
+                    >
+                      <Sparkles className="h-4 w-4" />
+                      {generatingCards ? 'AI 制卡中...' : `按档案薄弱项生成 ${cardCount} 张 Anki 卡`}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={generatingQuiz}
+                      onClick={() => void handleStartQuiz('weak_focus')}
+                    >
+                      <Play className="h-4 w-4" /> 针对薄弱项做题校准
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                {profile.concepts.map((concept) => {
+                  const st = statusLabels[concept.status] ?? statusLabels.unassessed!
+                  return (
+                    <Card key={concept.conceptId}>
+                      <CardContent className="p-4 space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-semibold text-sm">{concept.name}</div>
+                            {concept.description && (
+                              <div className="text-xs text-muted-foreground mt-0.5">{concept.description}</div>
+                            )}
+                          </div>
+                          <Badge variant={st.variant}>{st.label}</Badge>
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-xs text-muted-foreground">
+                            <span>
+                              正确 {concept.correctCount} / {concept.attempts} 次
+                            </span>
+                            <span className="font-medium text-foreground">{Math.round(concept.mastery)}%</span>
+                          </div>
+                          <Progress
+                            value={concept.mastery}
+                            indicatorClassName={
+                              concept.mastery < 55
+                                ? 'bg-red-500'
+                                : concept.mastery < 80
+                                  ? 'bg-amber-500'
+                                  : 'bg-emerald-500'
+                            }
+                          />
+                        </div>
+
+                        {concept.misconceptions.length > 0 && (
+                          <div className="rounded-lg bg-red-50 px-2.5 py-2 text-xs text-red-700 space-y-0.5">
+                            <div className="font-medium">AI 识别误区：</div>
+                            {concept.misconceptions.map((m, idx) => (
+                              <div key={idx}>• {m}</div>
+                            ))}
+                          </div>
+                        )}
+                      </CardContent>
+                    </Card>
+                  )
+                })}
+              </div>
+
+              {profile.revisions && profile.revisions.length > 0 && (
+                <Card>
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <History className="h-4 w-4 text-slate-500" /> 记忆档案修正历史
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="divide-y">
+                    {profile.revisions.map((rev) => (
+                      <div key={rev.id} className="py-2.5 text-sm space-y-0.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold">v{rev.version}</span>
+                          <span className="text-xs text-muted-foreground">
+                            {new Date(rev.createdAt).toLocaleString()}
+                          </span>
+                        </div>
+                        <p className="text-xs text-muted-foreground">{rev.deltaSummary}</p>
+                      </div>
+                    ))}
+                  </CardContent>
+                </Card>
+              )}
+            </>
+          )}
+        </TabsContent>
+
+        {/* Tab 2: Materials */}
+        <TabsContent value="docs" className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">上传知识库资料</CardTitle>
+              <CardDescription>
+                支持 .docx、.md、.pdf、.txt（单文件上限 15MB；Workers 部署下自动调用 Cloudflare AI toMarkdown 预处理）
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept=".md,.markdown,.txt,.docx,.pdf"
+                className="hidden"
+                onChange={(e) => void handleUpload(e.target.files)}
+              />
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full rounded-xl border-2 border-dashed border-slate-300 hover:border-sky-500 bg-slate-50/70 hover:bg-sky-50/40 transition-colors p-8 text-center cursor-pointer"
+              >
+                <Upload className="h-8 w-8 mx-auto text-sky-600 mb-2" />
+                <div className="font-medium text-sm">
+                  {uploading ? '正在上传并提取 Markdown 知识分块...' : '点击选择文件（支持多选）'}
+                </div>
+                <div className="text-xs text-muted-foreground mt-1">DOCX / PDF / Markdown / TXT</div>
+              </button>
+            </CardContent>
+          </Card>
+
+          <div className="space-y-2.5">
+            {documents.map((doc) => (
+              <Card key={doc.id}>
+                <CardContent className="p-4 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="h-10 w-10 rounded-lg bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
+                      <FileText className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-medium text-sm truncate">{doc.filename}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {(doc.fileSize / 1024).toFixed(1)} KB · 提取 {doc.charCount.toLocaleString()} 字
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Button size="sm" variant="ghost" onClick={() => void handlePreviewDoc(doc.id)}>
+                      <Eye className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-red-600 hover:text-red-700"
+                      onClick={() => void handleDeleteDoc(doc.id, doc.filename)}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        </TabsContent>
+
+        {/* Tab 3: Quiz Mode */}
+        <TabsContent value="quiz" className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">进入做题模式</CardTitle>
+              <CardDescription>
+                {!profile
+                  ? '当前尚无记忆档案，系统将先运行「摸底测验」以建立初始记忆档案。'
+                  : '每次完成做题后，AI 将批改并动态修正你的记忆档案。'}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {profile && (
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { id: 'weak_focus' as const, label: '薄弱项强化' },
+                    { id: 'practice' as const, label: '综合巩固' },
+                    { id: 'diagnostic' as const, label: '重新全面摸底' },
+                  ].map((m) => (
+                    <Button
+                      key={m.id}
+                      type="button"
+                      size="sm"
+                      variant={quizMode === m.id ? 'default' : 'outline'}
+                      onClick={() => setQuizMode(m.id)}
+                    >
+                      {m.label}
+                    </Button>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm text-muted-foreground">题量：</span>
+                {[5, 8, 12, 15].map((n) => (
+                  <Button
+                    key={n}
+                    type="button"
+                    size="sm"
+                    variant={quizCount === n ? 'default' : 'outline'}
+                    onClick={() => setQuizCount(n)}
+                  >
+                    {n} 题
+                  </Button>
+                ))}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">指定考核主题（可选）</label>
+                <Input
+                  placeholder="留空则由 AI 自动覆盖核心或薄弱知识点"
+                  value={focusTopic}
+                  onChange={(e) => setFocusTopic(e.target.value)}
+                />
+              </div>
+
+              <Button
+                size="lg"
+                className="w-full sm:w-auto"
+                disabled={generatingQuiz || documents.length === 0}
+                onClick={() => void handleStartQuiz()}
+              >
+                <Play className="h-4 w-4" />
+                {generatingQuiz ? 'AI 正在出题...' : '开始做题'}
+              </Button>
+            </CardContent>
+          </Card>
+
+          {quizzes.length > 0 && (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-base">历史做题记录</CardTitle>
+              </CardHeader>
+              <CardContent className="divide-y">
+                {quizzes.map((q) => (
+                  <div
+                    key={q.id}
+                    onClick={() => navigate(`/projects/${projectId}/quiz/${q.id}`)}
+                    className="py-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-secondary/40 px-2 rounded-lg"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <Badge variant="outline">
+                          {q.mode === 'diagnostic' ? '摸底测验' : q.mode === 'weak_focus' ? '薄弱强化' : '综合做题'}
+                        </Badge>
+                        <span className="text-sm font-medium">{q.questionCount} 题</span>
+                      </div>
+                      <div className="text-xs text-muted-foreground truncate mt-1">
+                        {q.aiFeedback || new Date(q.createdAt).toLocaleString()}
+                      </div>
+                    </div>
+                    <Badge variant={q.status === 'completed' ? 'success' : 'warning'}>
+                      {q.status === 'completed' ? `${Math.round(q.score ?? 0)} 分` : '进行中'}
+                    </Badge>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
+        </TabsContent>
+
+        {/* Tab 4: Anki Cards */}
+        <TabsContent value="cards" className="space-y-4">
+          <Card>
+            <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-sm font-medium">生成数量：</span>
+                {[8, 12, 20].map((n) => (
+                  <Button
+                    key={n}
+                    type="button"
+                    size="sm"
+                    variant={cardCount === n ? 'default' : 'outline'}
+                    onClick={() => setCardCount(n)}
+                  >
+                    {n} 张
+                  </Button>
+                ))}
+              </div>
+              <div className="flex gap-2 flex-wrap">
+                <Button
+                  disabled={generatingCards || !profile}
+                  onClick={() => void handleGenerateCards()}
+                >
+                  <Sparkles className="h-4 w-4" />
+                  {generatingCards ? '制卡中...' : profile ? 'AI 生成 Anki 记忆卡' : '请先完成摸底测验'}
+                </Button>
+                {cards.length > 0 && (
+                  <Button variant="outline" asChild>
+                    <a href={`/api/projects/${projectId}/cards/export.apkg`} download>
+                      <Download className="h-4 w-4" /> 导出 .apkg
+                    </a>
+                  </Button>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+
+          {cards.length === 0 ? (
+            <Card className="border-dashed">
+              <CardContent className="py-10 text-center text-sm text-muted-foreground">
+                暂无卡片。完成摸底测验建档后，点击上方「AI 生成 Anki 记忆卡」。
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="space-y-3">
+              {cards.map((card) => (
+                <Card key={card.id} className={card.suspended ? 'opacity-60' : ''}>
+                  <CardContent className="p-4 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Badge variant="secondary">{card.cardType === 'cloze' ? 'Cloze 挖空' : '问答'}</Badge>
+                        <Badge variant="outline">{card.conceptName}</Badge>
+                        {card.suspended && <Badge variant="warning">已暂停</Badge>}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <Button size="sm" variant="ghost" onClick={() => void handleToggleSuspend(card)}>
+                          {card.suspended ? '恢复' : '暂停'}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-red-600"
+                          onClick={() => void handleDeleteCard(card.id)}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="text-sm font-medium">{card.front}</div>
+                    <div className="text-xs text-muted-foreground border-t pt-2">{card.back}</div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+        </TabsContent>
+      </Tabs>
+
+      <Dialog open={Boolean(previewDoc)} onOpenChange={(open) => !open && setPreviewDoc(null)}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{previewDoc?.filename}</DialogTitle>
+          </DialogHeader>
+          <pre className="whitespace-pre-wrap text-xs leading-relaxed bg-secondary/50 p-4 rounded-xl max-h-[60vh] overflow-y-auto font-sans">
+            {previewDoc?.markdownContent}
+          </pre>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}
