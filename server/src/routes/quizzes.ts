@@ -79,6 +79,54 @@ function updateLogStep(
   return logs.map((item) => (item.step === step ? { ...item, ...patch, updatedAt: ts } : item))
 }
 
+const STALE_GENERATING_MS = 50_000
+
+async function reconcileStaleSession(
+  db: QCardDb,
+  session: typeof quizSessions.$inferSelect
+): Promise<{ session: typeof quizSessions.$inferSelect; logs: AgentStepLog[] }> {
+  let logs = JSON.parse(session.generationLogJson || '[]') as AgentStepLog[]
+  if (session.status !== 'generating') {
+    return { session, logs }
+  }
+
+  const latestUpdateMs = logs.reduce((max, step) => {
+    const ms = Date.parse(step.updatedAt || session.createdAt)
+    return Number.isFinite(ms) && ms > max ? ms : max
+  }, Date.parse(session.createdAt))
+
+  if (Date.now() - latestUpdateMs <= STALE_GENERATING_MS) {
+    return { session, logs }
+  }
+
+  const timeoutMsg =
+    '后台出题超时（超过 Cloudflare Workers 单次后台执行限制）。建议减少单次题量，或切换为响应更快的 @cf/meta/llama-3.3-70b-instruct-fp8-fast 后重试。'
+  logs = logs.map((step) =>
+    step.status === 'running'
+      ? { ...step, status: 'error' as const, detail: timeoutMsg, updatedAt: nowIso() }
+      : step
+  )
+  const updatedJson = JSON.stringify(logs)
+  await db
+    .update(quizSessions)
+    .set({
+      status: 'failed',
+      aiFeedback: timeoutMsg,
+      generationLogJson: updatedJson,
+    })
+    .where(eq(quizSessions.id, session.id))
+
+  return {
+    session: {
+      ...session,
+      status: 'failed',
+      aiFeedback: timeoutMsg,
+      generationLogJson: updatedJson,
+    },
+    logs,
+  }
+}
+
 export function createQuizRoutes(aiRunner?: AiCompletionRunner) {
   const routes = new Hono<{ Variables: AppVariables }>()
   routes.use('*', requireAuth)
@@ -94,10 +142,12 @@ export function createQuizRoutes(aiRunner?: AiCompletionRunner) {
       .where(and(eq(quizSessions.projectId, projectId), eq(quizSessions.userId, user.id)))
       .orderBy(desc(quizSessions.createdAt))
 
+    const reconciled = await Promise.all(sessions.map((s) => reconcileStaleSession(db, s)))
+
     return c.json({
-      quizzes: sessions.map((s) => ({
-        ...s,
-        generationLogs: JSON.parse(s.generationLogJson || '[]') as AgentStepLog[],
+      quizzes: reconciled.map(({ session, logs }) => ({
+        ...session,
+        generationLogs: logs,
       })),
     })
   })
@@ -322,16 +372,18 @@ export function createQuizRoutes(aiRunner?: AiCompletionRunner) {
     const user = c.get('user')
     const sessionId = c.req.param('sessionId')
 
-    const [session] = await db
+    const [rawSession] = await db
       .select()
       .from(quizSessions)
       .where(and(eq(quizSessions.id, sessionId), eq(quizSessions.userId, user.id)))
       .limit(1)
 
-    if (!session) return c.json({ error: '测验不存在' }, 404)
+    if (!rawSession) return c.json({ error: '测验不存在' }, 404)
+
+    const { session, logs } = await reconcileStaleSession(db, rawSession)
 
     const questions =
-      session.status === 'generating'
+      session.status === 'generating' || session.status === 'failed'
         ? []
         : await db
             .select()
@@ -344,7 +396,7 @@ export function createQuizRoutes(aiRunner?: AiCompletionRunner) {
     return c.json({
       session: {
         ...session,
-        generationLogs: JSON.parse(session.generationLogJson || '[]') as AgentStepLog[],
+        generationLogs: logs,
       },
       questions: questions.map((q) => ({
         id: q.id,

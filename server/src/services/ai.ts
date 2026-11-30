@@ -8,6 +8,7 @@ import {
   computeConceptStatus,
 } from '@qcard/shared'
 import { eq } from 'drizzle-orm'
+import { jsonrepair } from 'jsonrepair'
 import { z } from 'zod'
 import type { QCardDb, SystemAiConfig } from '../adapters/types.js'
 import { systemSettings, users } from '../db/schema.js'
@@ -166,17 +167,26 @@ export async function resolveUserAiTarget(
 }
 
 function extractJsonText(raw: string): string {
-  const trimmed = raw.trim()
-  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
+  const fenceMatch = withoutThink.match(/```(?:json)?\s*([\s\S]*?)```/i)
   if (fenceMatch?.[1]) {
     return fenceMatch[1].trim()
   }
-  const firstBrace = trimmed.indexOf('{')
-  const lastBrace = trimmed.lastIndexOf('}')
+  const firstBrace = withoutThink.indexOf('{')
+  const lastBrace = withoutThink.lastIndexOf('}')
   if (firstBrace >= 0 && lastBrace > firstBrace) {
-    return trimmed.slice(firstBrace, lastBrace + 1)
+    return withoutThink.slice(firstBrace, lastBrace + 1)
   }
-  return trimmed
+  return withoutThink
+}
+
+function parseJsonWithRepair(raw: string): unknown {
+  const extracted = extractJsonText(raw)
+  try {
+    return JSON.parse(extracted)
+  } catch {
+    return JSON.parse(jsonrepair(extracted))
+  }
 }
 
 export interface AiStreamProgress {
@@ -204,20 +214,15 @@ function detectConceptsInPartialJson(buffer: string): string[] {
   return found
 }
 
-async function readOpenAiStream(
-  res: Response,
+async function readSseBody(
+  body: ReadableStream<Uint8Array>,
   onProgress?: (info: AiStreamProgress) => void | Promise<void>
 ): Promise<string> {
-  const ctype = res.headers.get('content-type') ?? ''
-  if (!ctype.includes('text/event-stream') || !res.body) {
-    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> }
-    return data.choices?.[0]?.message?.content ?? ''
-  }
-
-  const reader = res.body.getReader()
+  const reader = body.getReader()
   const decoder = new TextDecoder()
   let sseBuffer = ''
   let content = ''
+  let reasoningChars = 0
   let lastReportAt = 0
 
   while (true) {
@@ -234,19 +239,28 @@ async function readOpenAiStream(
       if (!payload || payload === '[DONE]') continue
       try {
         const parsed = JSON.parse(payload) as {
-          choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>
+          response?: string
+          choices?: Array<{
+            delta?: { content?: string; reasoning_content?: string }
+            message?: { content?: string }
+          }>
         }
-        const delta = parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content ?? ''
-        if (delta) {
-          content += delta
-          const now = Date.now()
-          if (onProgress && now - lastReportAt >= 600) {
-            lastReportAt = now
-            await onProgress({
-              receivedChars: content.length,
-              detectedConcepts: detectConceptsInPartialJson(content),
-            })
-          }
+        const delta =
+          parsed.choices?.[0]?.delta?.content ??
+          parsed.choices?.[0]?.message?.content ??
+          (typeof parsed.response === 'string' ? parsed.response : '')
+        const reasoningDelta = parsed.choices?.[0]?.delta?.reasoning_content ?? ''
+        if (reasoningDelta) reasoningChars += reasoningDelta.length
+        if (delta) content += delta
+
+        const totalChars = content.length + reasoningChars
+        const now = Date.now()
+        if (onProgress && totalChars > 0 && now - lastReportAt >= 650) {
+          lastReportAt = now
+          await onProgress({
+            receivedChars: totalChars,
+            detectedConcepts: detectConceptsInPartialJson(content),
+          })
         }
       } catch {
         // Ignore partial SSE JSON chunks
@@ -256,31 +270,59 @@ async function readOpenAiStream(
 
   if (onProgress) {
     await onProgress({
-      receivedChars: content.length,
+      receivedChars: content.length + reasoningChars,
       detectedConcepts: detectConceptsInPartialJson(content),
     })
   }
   return content
 }
 
+async function readOpenAiStream(
+  res: Response,
+  onProgress?: (info: AiStreamProgress) => void | Promise<void>
+): Promise<string> {
+  const ctype = res.headers.get('content-type') ?? ''
+  if (!ctype.includes('text/event-stream') || !res.body) {
+    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> }
+    return data.choices?.[0]?.message?.content ?? ''
+  }
+  return readSseBody(res.body, onProgress)
+}
+
 export const defaultAiRunner: AiCompletionRunner = {
   async completeJson(target, messages, schema, cfAiBinding, onProgress) {
     let lastError: unknown
+    const startedAt = Date.now()
 
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt > 0 && Date.now() - startedAt > 12_000) {
+        break
+      }
       try {
         let content = ''
 
         if (target.kind === 'cloudflare_binding') {
           if (!cfAiBinding) throw new Error('Cloudflare AI binding 不可用')
-          const resp = (await cfAiBinding.run(target.model, {
+          const input: Record<string, unknown> = {
             messages,
             response_format: { type: 'json_object' },
-            max_tokens: 4096,
+            max_tokens: 3072,
             temperature: 0.3,
-          })) as { response?: unknown; choices?: Array<{ message?: { content?: string } }> }
+          }
+          if (target.model.includes('qwen3.8')) {
+            input.reasoning_effort = 'low'
+          }
+          if (onProgress) {
+            input.stream = true
+          }
 
-          if (typeof resp?.response === 'string') {
+          const resp = (await cfAiBinding.run(target.model, input)) as
+            | ReadableStream<Uint8Array>
+            | { response?: unknown; choices?: Array<{ message?: { content?: string } }> }
+
+          if (resp instanceof ReadableStream) {
+            content = await readSseBody(resp, onProgress)
+          } else if (typeof resp?.response === 'string') {
             content = resp.response
           } else if (resp?.response && typeof resp.response === 'object') {
             content = JSON.stringify(resp.response)
@@ -302,6 +344,7 @@ export const defaultAiRunner: AiCompletionRunner = {
                 model: target.model,
                 messages,
                 response_format: { type: 'json_object' },
+                max_tokens: 3072,
                 temperature: 0.3,
                 stream: Boolean(onProgress),
               }),
@@ -326,6 +369,7 @@ export const defaultAiRunner: AiCompletionRunner = {
               model: target.model,
               messages,
               response_format: { type: 'json_object' },
+              max_tokens: 3072,
               temperature: 0.3,
               stream: Boolean(onProgress),
             }),
@@ -337,7 +381,7 @@ export const defaultAiRunner: AiCompletionRunner = {
           content = await readOpenAiStream(res, onProgress)
         }
 
-        const parsedJson = JSON.parse(extractJsonText(content))
+        const parsedJson = parseJsonWithRepair(content)
         return schema.parse(parsedJson)
       } catch (err) {
         lastError = err
@@ -351,7 +395,7 @@ export const defaultAiRunner: AiCompletionRunner = {
 export function selectContextWithMeta(
   chunks: Array<{ heading: string; content: string }>,
   priorityKeywords: string[] = [],
-  maxTotalChars = 14_000
+  maxTotalChars = 7_500
 ): { context: string; headings: string[]; chunkCount: number; totalChars: number } {
   const scored = chunks.map((chunk, idx) => {
     const text = `${chunk.heading}\n${chunk.content}`.toLowerCase()
