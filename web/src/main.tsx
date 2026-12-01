@@ -6,12 +6,8 @@ import './index.css'
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {
-    let refreshing = false
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (refreshing) return
-      refreshing = true
-      window.location.reload()
-    })
+    // Update service worker silently without forcing a mid-session reload on controllerchange,
+    // which otherwise causes a visible second flash right after page refresh.
     navigator.serviceWorker
       .register('/sw.js', { updateViaCache: 'none' })
       .then((reg) => reg.update().catch(() => {}))

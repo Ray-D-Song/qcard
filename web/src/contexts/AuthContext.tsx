@@ -47,8 +47,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (prevHint && prevHint.user.id !== res.user.id) {
         invalidateCached()
       }
-      setUser(res.user)
-      setCapabilities(res.capabilities)
+      setUser((prev) => (JSON.stringify(prev) === JSON.stringify(res.user) ? prev : res.user))
+      setCapabilities((prev) =>
+        JSON.stringify(prev) === JSON.stringify(res.capabilities) ? prev : res.capabilities
+      )
       setAuthHint<AuthHintPayload>({ user: res.user, capabilities: res.capabilities })
     } catch {
       clearAuthHint()

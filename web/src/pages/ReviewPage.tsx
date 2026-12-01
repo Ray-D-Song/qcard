@@ -54,6 +54,8 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
   const [desktopChatOpen, setDesktopChatOpen] = React.useState<boolean>(loadSavedDesktopChatOpen)
   const [mobileChatOpen, setMobileChatOpen] = React.useState(false)
   const [queue, setQueue] = React.useState<FlashcardItem[]>(() => cachedQueue ?? [])
+  const currentCardIdRef = React.useRef<string | undefined>(undefined)
+  currentCardIdRef.current = queue[0]?.id
   const [totalInitial, setTotalInitial] = React.useState(() => cachedQueue?.length ?? 0)
   const [flipped, setFlipped] = React.useState(false)
   const [cardShownAt, setCardShownAt] = React.useState(() => Date.now())
@@ -94,10 +96,13 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
   const loadQueue = React.useCallback(async () => {
     try {
       const res = projectId ? await api.listProjectDueCards(projectId) : await api.listAllDueCards()
+      const topCardChanged = currentCardIdRef.current !== res.cards[0]?.id
       setQueue(res.cards)
       setTotalInitial(res.cards.length)
       setCached(cacheKey, res.cards)
-      resetCardInteraction()
+      if (topCardChanged) {
+        resetCardInteraction()
+      }
       onDueCountChange?.()
     } finally {
       setLoading(false)
