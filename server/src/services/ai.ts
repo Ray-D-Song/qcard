@@ -76,7 +76,7 @@ export interface AiToolRunner {
     messages: AgentChatMessage[],
     tools: AgentToolDefinition[],
     cfAiBinding?: SystemAiConfig['cfAiBinding'],
-    options?: { maxTokens?: number }
+    options?: { maxTokens?: number; temperature?: number }
   ): Promise<AgentTurnResult>
   runTurnStream?(
     target: ResolvedAiTarget,
@@ -85,6 +85,7 @@ export interface AiToolRunner {
     cfAiBinding?: SystemAiConfig['cfAiBinding'],
     options?: {
       maxTokens?: number
+      temperature?: number
       onProgress?: (progress: AiStreamProgress) => void | Promise<void>
     }
   ): Promise<AgentTurnResult>
@@ -99,6 +100,7 @@ const AddQuestionArgsSchema = z.object({
   correctAnswer: z.string().min(1),
   explanation: z.string().default(''),
   hint: z.string().default(''),
+  sourceChunkIndices: z.array(z.number().int().nonnegative()).optional(),
 })
 
 const GradeQuestionArgsSchema = z.object({
@@ -119,11 +121,18 @@ const CommitMemoryProfileArgsSchema = z.object({
   deltaSummary: z.string().default(''),
   diagnosticCoverage: z.number().min(0).max(100).optional(),
   coverageNote: z.string().default(''),
+  coveredChunkIndices: z.array(z.number().int().nonnegative()).optional(),
 })
 
 const ReportCoverageArgsSchema = z.object({
-  diagnosticCoverage: z.number().min(0).max(100),
+  diagnosticCoverage: z.number().min(0).max(100).optional(),
+  coveredChunkIndices: z.array(z.number().int().nonnegative()).optional(),
   coverageNote: z.string().default(''),
+})
+
+const PlanFlashcardsArgsSchema = z.object({
+  plannedCount: z.number().int().min(1).max(40),
+  rationale: z.string().default(''),
 })
 
 const CreateFlashcardArgsSchema = z.object({
@@ -722,11 +731,13 @@ async function runSingleAiTurn(
   cfAiBinding?: SystemAiConfig['cfAiBinding'],
   options?: {
     maxTokens?: number
+    temperature?: number
     stream?: boolean
     onProgress?: (progress: AiStreamProgress) => void | Promise<void>
   }
 ): Promise<AgentTurnResult> {
   const maxTokens = options?.maxTokens ?? 4096
+  const temperature = options?.temperature ?? 0.3
   const openAiTools = toOpenAiTools(tools)
   const useStream = Boolean(options?.stream) && openAiTools.length === 0
 
@@ -735,7 +746,7 @@ async function runSingleAiTurn(
     const payload: Record<string, unknown> = {
       messages,
       max_tokens: maxTokens,
-      temperature: 0.3,
+      temperature,
     }
     if (openAiTools.length > 0) payload.tools = openAiTools
     if (useStream) payload.stream = true
@@ -751,7 +762,7 @@ async function runSingleAiTurn(
     model: target.model,
     messages,
     max_tokens: maxTokens,
-    temperature: 0.3,
+    temperature,
   }
   if (openAiTools.length > 0) {
     reqBody.tools = openAiTools
@@ -792,12 +803,14 @@ export const defaultAiToolRunner: AiToolRunner = {
   runTurn(target, messages, tools, cfAiBinding, options) {
     return runSingleAiTurn(target, messages, tools, cfAiBinding, {
       maxTokens: options?.maxTokens,
+      temperature: options?.temperature,
       stream: false,
     })
   },
   runTurnStream(target, messages, tools, cfAiBinding, options) {
     return runSingleAiTurn(target, messages, tools, cfAiBinding, {
       maxTokens: options?.maxTokens,
+      temperature: options?.temperature,
       stream: true,
       onProgress: options?.onProgress,
     })
@@ -805,6 +818,7 @@ export const defaultAiToolRunner: AiToolRunner = {
 }
 
 export interface KnowledgeChunkItem {
+  id?: string
   chunkIndex: number
   heading: string
   content: string
@@ -852,7 +866,7 @@ function executeKnowledgeTool(
   args: Record<string, unknown>,
   chunks: KnowledgeChunkItem[],
   coveredChunkIndices?: Set<number>
-): { handled: boolean; resultText: string; logSummary?: string } {
+): { handled: boolean; resultText: string; logSummary?: string; readIndices?: number[] } {
   if (name === 'list_knowledge_sections') {
     const hasCoverage = Boolean(coveredChunkIndices && coveredChunkIndices.size > 0)
     const uncoveredIndices: number[] = []
@@ -896,6 +910,7 @@ function executeKnowledgeTool(
       handled: true,
       resultText: JSON.stringify({ chunks: items }),
       logSummary: `阅读分块 ${indices.map((i) => `[${i}] ${chunks[i]!.heading}`).join('、')}`,
+      readIndices: indices,
     }
   }
 
@@ -957,6 +972,7 @@ export interface GeneratedQuestionRecord {
   correctAnswer: string
   explanation: string
   hint: string
+  sourceChunkIds: string[]
 }
 
 export async function runQuizAgent(options: {
@@ -971,6 +987,7 @@ export async function runQuizAgent(options: {
   chunks: KnowledgeChunkItem[]
   currentProfile: MemoryProfileData | null
   previousConcepts?: string[]
+  previousCoveredChunkIds?: string[]
   onQuestionAdded?: (question: GeneratedQuestionRecord, orderIndex: number) => Promise<void>
   onLogUpdate?: (logs: AgentStepLog[]) => Promise<void>
 }): Promise<{ questions: GeneratedQuestionRecord[]; summary: string }> {
@@ -992,14 +1009,18 @@ export async function runQuizAgent(options: {
     ])
   ).filter(Boolean)
 
-  const coveredTerms = coveredConceptNames.map((n) => n.toLowerCase()).filter((n) => n.length >= 2)
+  const prevChunkIdSet = new Set(options.previousCoveredChunkIds ?? [])
   const coveredChunkIndices = new Set<number>()
-  if (coveredTerms.length > 0) {
+  options.chunks.forEach((chunk, idx) => {
+    if (chunk.id && prevChunkIdSet.has(chunk.id)) {
+      coveredChunkIndices.add(idx)
+    }
+  })
+  if (coveredConceptNames.length > 0) {
+    const matchedIds = collectKeywordMatchedChunkIds(options.chunks, coveredConceptNames)
     options.chunks.forEach((chunk, idx) => {
-      const hay = `${chunk.heading}\n${chunk.content}`.toLowerCase()
-      if (coveredTerms.some((term) => hay.includes(term))) {
-        coveredChunkIndices.add(idx)
-      }
+      const key = chunk.id ?? String(idx)
+      if (matchedIds.has(key)) coveredChunkIndices.add(idx)
     })
   }
   const uncoveredSections = options.chunks
@@ -1086,6 +1107,11 @@ export async function runQuizAgent(options: {
             description: 'mcq 必须与 options 某一项完全一致；boolean 为 "正确" 或 "错误"；short_answer 为参考要点',
           },
           explanation: { type: 'string', description: '详细解析与资料依据' },
+          sourceChunkIndices: {
+            type: 'array',
+            items: { type: 'integer' },
+            description: '可选：本题直接考查的知识分块编号数组，例如 [3, 4]',
+          },
         },
         required: ['conceptName', 'questionType', 'prompt', 'hint', 'options', 'correctAnswer', 'explanation'],
       },
@@ -1149,6 +1175,7 @@ ${profileSummaryLine}${avoidLine}
 
   const addedQuestions: GeneratedQuestionRecord[] = []
   const exploreLogs: string[] = []
+  let lastReadChunkIndices: number[] = []
   let quizSummary = ''
   let finished = false
   let nudged = false
@@ -1187,6 +1214,9 @@ ${profileSummaryLine}${avoidLine}
       )
       if (kRes.handled) {
         if (kRes.logSummary) exploreLogs.push(kRes.logSummary)
+        if (kRes.readIndices && kRes.readIndices.length > 0) {
+          lastReadChunkIndices = kRes.readIndices
+        }
         toolOutputs.push({ id: tc.id, name: tc.name, output: kRes.resultText })
         continue
       }
@@ -1203,9 +1233,31 @@ ${profileSummaryLine}${avoidLine}
         }
 
         const q = parsed.data
+        const sourceIndices =
+          q.sourceChunkIndices && q.sourceChunkIndices.length > 0
+            ? q.sourceChunkIndices.filter((idx) => idx >= 0 && idx < options.chunks.length)
+            : lastReadChunkIndices
+        const sourceChunkIds = Array.from(
+          new Set(
+            sourceIndices
+              .map((idx) => options.chunks[idx]?.id ?? String(idx))
+              .filter(Boolean)
+          )
+        )
+        const record: GeneratedQuestionRecord = {
+          conceptName: q.conceptName,
+          conceptDescription: q.conceptDescription,
+          questionType: q.questionType,
+          prompt: q.prompt,
+          options: q.options,
+          correctAnswer: q.correctAnswer,
+          explanation: q.explanation,
+          hint: q.hint,
+          sourceChunkIds,
+        }
         const orderIndex = addedQuestions.length
-        addedQuestions.push(q)
-        await options.onQuestionAdded?.(q, orderIndex)
+        addedQuestions.push(record)
+        await options.onQuestionAdded?.(record, orderIndex)
         toolOutputs.push({
           id: tc.id,
           name: tc.name,
@@ -1310,43 +1362,16 @@ function extractCoverageTokens(phrase: string): { full: string; tokens: string[]
   }
 }
 
-export function summarizeKnowledgeCoverage(
-  chunks: KnowledgeChunkItem[],
-  assessedConceptNames: string[],
-  options?: {
-    extraSearchPhrases?: string[]
-    testedQuestionsCount?: number
-  }
-): {
-  totalChunks: number
-  matchedChunks: number
-  fallbackPercentage: number
-  uncoveredHeadings: string[]
-  outlineText: string
-} {
-  const combinedPhrases = Array.from(
-    new Set([...assessedConceptNames, ...(options?.extraSearchPhrases ?? [])].map((s) => s.trim()).filter(Boolean))
-  )
-
-  if (chunks.length === 0) {
-    return {
-      totalChunks: 0,
-      matchedChunks: 0,
-      fallbackPercentage: combinedPhrases.length > 0 || (options?.testedQuestionsCount ?? 0) > 0 ? 100 : 0,
-      uncoveredHeadings: [],
-      outlineText: '暂无知识库章节',
-    }
-  }
-
-  const conceptMatchers = combinedPhrases.map(extractCoverageTokens).filter((m) => m.full.length >= 2)
-  let matchedChunks = 0
-  const uncoveredHeadings: string[] = []
-  const outlineLines: string[] = []
+function collectKeywordMatchedChunkIds(chunks: KnowledgeChunkItem[], phrases: string[]): Set<string> {
+  const uniquePhrases = Array.from(new Set(phrases.map((s) => s.trim()).filter(Boolean)))
+  const matchers = uniquePhrases.map(extractCoverageTokens).filter((m) => m.full.length >= 2)
+  const matched = new Set<string>()
+  if (matchers.length === 0 || chunks.length === 0) return matched
 
   chunks.forEach((c, idx) => {
     const headingLower = c.heading.toLowerCase()
     const hay = `${headingLower}\n${c.content.toLowerCase()}`
-    const isCovered = conceptMatchers.some((m) => {
+    const hit = matchers.some((m) => {
       if (hay.includes(m.full)) return true
       if (m.tokens.length === 0) return false
       if (m.tokens.some((tok) => headingLower.includes(tok))) return true
@@ -1360,37 +1385,145 @@ export function summarizeKnowledgeCoverage(
       }
       return false
     })
-    if (isCovered) {
-      matchedChunks += 1
+    if (hit) {
+      matched.add(c.id ?? String(idx))
+    }
+  })
+  return matched
+}
+
+function fnv1a32(input: string, seed = 0x811c9dc5): string {
+  let hash = seed >>> 0
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash.toString(16).padStart(8, '0')
+}
+
+export function computeCoverageSignature(chunkIds: string[], completedQuestionIds: string[]): string {
+  const sortedChunks = [...chunkIds].sort().join(',')
+  const sortedQuestions = [...completedQuestionIds].sort().join(',')
+  const payload = `${sortedChunks}|${sortedQuestions}`
+  return `v1:${chunkIds.length}:${completedQuestionIds.length}:${fnv1a32(payload, 0x811c9dc5)}${fnv1a32(payload, 0x9e3779b1)}`
+}
+
+export function computeDeterministicChunkCoverage(
+  chunks: KnowledgeChunkItem[],
+  coveredChunkIds: Iterable<string>
+): {
+  percentage: number
+  matchedCount: number
+  totalCount: number
+  liveCoveredIds: string[]
+  uncoveredHeadings: string[]
+  coverageNote: string
+} {
+  if (chunks.length === 0) {
+    return {
+      percentage: 0,
+      matchedCount: 0,
+      totalCount: 0,
+      liveCoveredIds: [],
+      uncoveredHeadings: [],
+      coverageNote: '暂无知识库资料',
+    }
+  }
+
+  const inputSet = new Set(coveredChunkIds)
+  let totalWeight = 0
+  let coveredWeight = 0
+  let matchedCount = 0
+  const liveCoveredIds: string[] = []
+  const uncoveredHeadings: string[] = []
+
+  chunks.forEach((c, idx) => {
+    const key = c.id ?? String(idx)
+    const weight = Math.max(120, Math.min(2400, c.content.trim().length))
+    totalWeight += weight
+    if (inputSet.has(key)) {
+      coveredWeight += weight
+      matchedCount += 1
+      liveCoveredIds.push(key)
     } else if (c.heading.trim()) {
       uncoveredHeadings.push(c.heading.trim())
     }
+  })
+
+  const uniqueUncovered = Array.from(new Set(uncoveredHeadings))
+  const percentage = totalWeight > 0 ? Math.min(100, Math.round((coveredWeight / totalWeight) * 100)) : 0
+  const previewUncovered = uniqueUncovered.slice(0, 3).join('、')
+  const coverageNote =
+    matchedCount === 0
+      ? `共 ${chunks.length} 个知识分块，尚未开始摸底做题`
+      : percentage < 100 && previewUncovered
+        ? `已覆盖 ${matchedCount} / ${chunks.length} 个知识分块（${percentage}%）；尚有 ${previewUncovered} 等章节待摸底`
+        : `已覆盖全项目 ${matchedCount} / ${chunks.length} 个核心知识分块（${percentage}%）`
+
+  return {
+    percentage,
+    matchedCount,
+    totalCount: chunks.length,
+    liveCoveredIds,
+    uncoveredHeadings: uniqueUncovered,
+    coverageNote,
+  }
+}
+
+export function summarizeKnowledgeCoverage(
+  chunks: KnowledgeChunkItem[],
+  assessedConceptNames: string[],
+  options?: {
+    extraSearchPhrases?: string[]
+    testedQuestionsCount?: number
+    preCoveredIds?: Iterable<string>
+  }
+): {
+  totalChunks: number
+  matchedChunks: number
+  matchedChunkIds: string[]
+  fallbackPercentage: number
+  uncoveredHeadings: string[]
+  outlineText: string
+} {
+  const combinedPhrases = Array.from(
+    new Set([...assessedConceptNames, ...(options?.extraSearchPhrases ?? [])].map((s) => s.trim()).filter(Boolean))
+  )
+
+  if (chunks.length === 0) {
+    return {
+      totalChunks: 0,
+      matchedChunks: 0,
+      matchedChunkIds: [],
+      fallbackPercentage: combinedPhrases.length > 0 || (options?.testedQuestionsCount ?? 0) > 0 ? 100 : 0,
+      uncoveredHeadings: [],
+      outlineText: '暂无知识库章节',
+    }
+  }
+
+  const matchedIdSet = collectKeywordMatchedChunkIds(chunks, combinedPhrases)
+  if (options?.preCoveredIds) {
+    for (const id of options.preCoveredIds) matchedIdSet.add(id)
+  }
+
+  const outlineLines: string[] = []
+  chunks.forEach((c, idx) => {
+    const key = c.id ?? String(idx)
+    const isCovered = matchedIdSet.has(key)
     if (idx < 100) {
       const label = `${c.filename ? `${c.filename} / ` : ''}${c.heading || '正文'}`
       outlineLines.push(`[${idx}] ${label} (${c.content.length}字)${isCovered ? ' [已测]' : ' [未摸底]'}`)
     }
   })
 
-  const uniqueUncovered = Array.from(new Set(uncoveredHeadings))
-  const ratioPct = Math.round((matchedChunks / chunks.length) * 100)
-  const effectiveTopics = Math.max(
-    assessedConceptNames.length,
-    Math.round((options?.testedQuestionsCount ?? 0) * 0.8)
-  )
-  const breadthFloor =
-    effectiveTopics > 0
-      ? Math.min(95, Math.round((Math.min(chunks.length, effectiveTopics) / chunks.length) * 85))
-      : 0
-  const fallbackPercentage =
-    assessedConceptNames.length > 0 || (options?.testedQuestionsCount ?? 0) > 0
-      ? Math.min(100, Math.max(ratioPct, breadthFloor))
-      : 0
+  const det = computeDeterministicChunkCoverage(chunks, matchedIdSet)
 
   return {
     totalChunks: chunks.length,
-    matchedChunks,
-    fallbackPercentage,
-    uncoveredHeadings: uniqueUncovered,
+    matchedChunks: det.matchedCount,
+    matchedChunkIds: det.liveCoveredIds,
+    fallbackPercentage: det.percentage,
+    uncoveredHeadings: det.uncoveredHeadings,
     outlineText: outlineLines.join('\n') + (chunks.length > 100 ? `\n...（其余 ${chunks.length - 100} 个分块略）` : ''),
   }
 }
@@ -1404,7 +1537,13 @@ export async function aiEvaluateAndReviseProfile(options: {
   projectTitle: string
   currentProfile: MemoryProfileData | null
   knowledgeChunks?: KnowledgeChunkItem[]
-  historicalQuestions?: Array<{ conceptName: string; prompt: string; isCorrect?: boolean | null }>
+  previousCoveredChunkIds?: string[]
+  historicalQuestions?: Array<{
+    conceptName: string
+    prompt: string
+    isCorrect?: boolean | null
+    sourceChunkIds?: string[]
+  }>
   hasNewDocsSinceProfile?: boolean
   questionsWithAnswers: Array<{
     id: string
@@ -1416,12 +1555,14 @@ export async function aiEvaluateAndReviseProfile(options: {
     userImageDataUris?: string[]
     explanation: string
     hintViewed?: boolean
+    sourceChunkIds?: string[]
   }>
 }): Promise<{
   grades: Array<{ questionId: string; isCorrect: boolean; gradingNote: string }>
   newProfile: MemoryProfileData
   deltaSummary: string
   score: number
+  coveredChunkIds: string[]
 }> {
   const runner = options.runner ?? defaultAiToolRunner
   const stepExec: AgentStepExecutor = options.stepExecutor ?? {
@@ -1518,6 +1659,11 @@ export async function aiEvaluateAndReviseProfile(options: {
             type: 'string',
             description: '一句话概括当前摸底已覆盖内容与仍待覆盖的章节（例如：已覆盖前3章核心概念，还剩时序电路与卡诺图待测）',
           },
+          coveredChunkIndices: {
+            type: 'array',
+            items: { type: 'integer' },
+            description: '累计已被历史与本次题目覆盖的知识分块编号数组，例如 [0, 1, 3, 4]',
+          },
         },
         required: ['overallSummary', 'deltaSummary', 'diagnosticCoverage', 'coverageNote'],
       },
@@ -1525,6 +1671,15 @@ export async function aiEvaluateAndReviseProfile(options: {
   ]
 
   const historicalQuestions = options.historicalQuestions ?? []
+  const chunks = options.knowledgeChunks ?? []
+  const preCoveredIds = new Set<string>(options.previousCoveredChunkIds ?? [])
+  for (const hq of historicalQuestions) {
+    for (const id of hq.sourceChunkIds ?? []) preCoveredIds.add(id)
+  }
+  for (const cq of options.questionsWithAnswers) {
+    for (const id of cq.sourceChunkIds ?? []) preCoveredIds.add(id)
+  }
+
   const allKnownConceptNames = Array.from(
     new Set([
       ...(options.currentProfile?.concepts.map((c) => c.name) ?? []),
@@ -1539,9 +1694,10 @@ export async function aiEvaluateAndReviseProfile(options: {
   ]
   const totalTestedQuestionsCount = historicalQuestions.length + options.questionsWithAnswers.length
 
-  const coverageSnapshot = summarizeKnowledgeCoverage(options.knowledgeChunks ?? [], allKnownConceptNames, {
+  const coverageSnapshot = summarizeKnowledgeCoverage(chunks, allKnownConceptNames, {
     extraSearchPhrases,
     testedQuestionsCount: totalTestedQuestionsCount,
+    preCoveredIds,
   })
 
   const questionImageBlocks: Array<{
@@ -1657,6 +1813,7 @@ ${JSON.stringify(serializedQuestions, null, 2)}`
   let deltaSummary = ''
   let agentDiagnosticCoverage: number | undefined
   let agentCoverageNote = ''
+  let agentCoveredIndices: number[] = []
   let committed = false
 
   let nudgedForCommit = false
@@ -1709,6 +1866,11 @@ ${JSON.stringify(serializedQuestions, null, 2)}`
           }
           if (parsed.data.coverageNote.trim()) {
             agentCoverageNote = parsed.data.coverageNote.trim()
+          }
+          if (parsed.data.coveredChunkIndices?.length) {
+            agentCoveredIndices = parsed.data.coveredChunkIndices.filter(
+              (idx) => idx >= 0 && idx < chunks.length
+            )
           }
           committed = true
           toolOutputs.push({ id: tc.id, name: tc.name, output: '{"ok":true}' })
@@ -1842,28 +2004,28 @@ ${JSON.stringify(serializedQuestions, null, 2)}`
       ? Math.round(concepts.reduce((sum, c) => sum + c.mastery, 0) / concepts.length)
       : score
 
-  const finalCoverageSnapshot = summarizeKnowledgeCoverage(
-    options.knowledgeChunks ?? [],
-    concepts.map((c) => c.name),
-    {
-      extraSearchPhrases,
-      testedQuestionsCount: totalTestedQuestionsCount,
-    }
-  )
-  const rawCoverage = agentDiagnosticCoverage ?? finalCoverageSnapshot.fallbackPercentage
+  const allPhrasesForMatch = Array.from(new Set([...concepts.map((c) => c.name), ...extraSearchPhrases]))
+  const finalLedgerIds = new Set<string>(preCoveredIds)
+  for (const matchedId of collectKeywordMatchedChunkIds(chunks, allPhrasesForMatch)) {
+    finalLedgerIds.add(matchedId)
+  }
+  for (const idx of agentCoveredIndices) {
+    const chunkKey = chunks[idx]?.id ?? String(idx)
+    finalLedgerIds.add(chunkKey)
+  }
+
+  const deterministic = computeDeterministicChunkCoverage(chunks, finalLedgerIds)
   const prevCoverage =
     options.currentProfile && !options.hasNewDocsSinceProfile
       ? Math.max(0, Math.min(100, Math.round(options.currentProfile.diagnosticCoverage ?? 0)))
       : 0
-  const resolvedDiagnosticCoverage = Math.max(prevCoverage, rawCoverage)
-  const remainingPreview = finalCoverageSnapshot.uncoveredHeadings.slice(0, 3).join('、')
-  const fallbackCoverageNote =
-    finalCoverageSnapshot.totalChunks > 0
-      ? remainingPreview && resolvedDiagnosticCoverage < 100
-        ? `已评估 ${concepts.length} 个知识点；尚有 ${remainingPreview} 等章节待摸底`
-        : `已评估 ${concepts.length} 个核心知识点`
-      : `已评估 ${concepts.length} 个知识点`
-  const resolvedCoverageNote = agentCoverageNote || fallbackCoverageNote
+  const baseCoverage =
+    chunks.length > 0 ? deterministic.percentage : (agentDiagnosticCoverage ?? 100)
+  const resolvedDiagnosticCoverage = Math.max(prevCoverage, baseCoverage)
+  const resolvedCoverageNote =
+    chunks.length > 0
+      ? deterministic.coverageNote
+      : agentCoverageNote || `已评估 ${concepts.length} 个知识点`
 
   const fallbackSummary = `本次测验得分 ${score}%，当前综合掌握度 ${overallMastery}%。`
 
@@ -1892,11 +2054,13 @@ ${JSON.stringify(serializedQuestions, null, 2)}`
     },
     deltaSummary: deltaSummary || overallSummary || fallbackSummary,
     score,
+    coveredChunkIds: deterministic.liveCoveredIds,
   }
 }
 
 /**
- * Evaluates what percentage of the project's knowledge base has been covered by existing quizzes/concepts.
+ * Evaluates what percentage of the project's knowledge base has been covered by existing quizzes/concepts
+ * using a persisted chunk coverage ledger + deterministic weighted computation (zero jitter on unchanged state).
  */
 export async function aiEvaluateDiagnosticCoverage(options: {
   target: ResolvedAiTarget
@@ -1906,88 +2070,100 @@ export async function aiEvaluateDiagnosticCoverage(options: {
   chunks: KnowledgeChunkItem[]
   assessedConcepts: Array<{ name: string; attempts: number; mastery: number }>
   testedQuestionsCount: number
-  testedQuestions?: Array<{ conceptName: string; prompt: string }>
-}): Promise<{ diagnosticCoverage: number; coverageNote: string }> {
+  testedQuestions?: Array<{ conceptName: string; prompt: string; sourceChunkIds?: string[] }>
+  previousCoveredChunkIds?: string[]
+  hasNewDocsSinceProfile?: boolean
+}): Promise<{
+  diagnosticCoverage: number
+  coverageNote: string
+  coveredChunkIds: string[]
+  coveredChunkCount: number
+  totalChunkCount: number
+}> {
   const runner = options.runner ?? defaultAiToolRunner
+  const chunks = options.chunks
+  const testedQuestions = options.testedQuestions ?? []
   const conceptNames = options.assessedConcepts.map((c) => c.name)
-  const extraSearchPhrases = (options.testedQuestions ?? []).map(
-    (q) => `${q.conceptName} ${q.prompt.slice(0, 80)}`
-  )
-  const snapshot = summarizeKnowledgeCoverage(options.chunks, conceptNames, {
-    extraSearchPhrases,
-    testedQuestionsCount: options.testedQuestionsCount,
-  })
 
-  if (options.chunks.length === 0 || (conceptNames.length === 0 && options.testedQuestionsCount === 0)) {
+  if (chunks.length === 0 || (conceptNames.length === 0 && options.testedQuestionsCount === 0)) {
     return {
       diagnosticCoverage: 0,
       coverageNote:
-        options.chunks.length > 0
-          ? `共 ${options.chunks.length} 个知识分块，尚未开始摸底做题`
-          : '暂无知识库资料',
+        chunks.length > 0 ? `共 ${chunks.length} 个知识分块，尚未开始摸底做题` : '暂无知识库资料',
+      coveredChunkIds: [],
+      coveredChunkCount: 0,
+      totalChunkCount: chunks.length,
     }
   }
+
+  const baseLedger = new Set<string>(options.previousCoveredChunkIds ?? [])
+  for (const tq of testedQuestions) {
+    for (const id of tq.sourceChunkIds ?? []) baseLedger.add(id)
+  }
+  const extraSearchPhrases = testedQuestions.map((q) => `${q.conceptName} ${q.prompt.slice(0, 80)}`)
+  for (const matchedId of collectKeywordMatchedChunkIds(chunks, [...conceptNames, ...extraSearchPhrases])) {
+    baseLedger.add(matchedId)
+  }
+
+  const snapshot = summarizeKnowledgeCoverage(chunks, conceptNames, {
+    extraSearchPhrases,
+    testedQuestionsCount: options.testedQuestionsCount,
+    preCoveredIds: baseLedger,
+  })
 
   const tools: AgentToolDefinition[] = [
     ...buildKnowledgeTools(),
     {
       name: 'report_diagnostic_coverage',
-      description: '提交 Agent 对当前摸底进度与覆盖百分比的最终评估结果。',
+      description: '提交离散的知识分块覆盖清单（coveredChunkIndices）与覆盖摘要，由系统精确加权算出百分比。',
       parameters: {
         type: 'object',
         properties: {
+          coveredChunkIndices: {
+            type: 'array',
+            items: { type: 'integer' },
+            description: '累计已被测试覆盖的所有分块索引列表（0 到 totalChunks-1），例如 [0, 1, 3, 5]',
+          },
           diagnosticCoverage: {
             type: 'number',
             minimum: 0,
             maximum: 100,
-            description: '已做题目覆盖全项目核心知识点的百分比（0~100 整数）',
+            description: '可选参考百分比；系统将以离散分块台账精确加权计算为准',
           },
           coverageNote: {
             type: 'string',
             description: '简短说明已覆盖的板块以及还未测到的重点章节',
           },
         },
-        required: ['diagnosticCoverage', 'coverageNote'],
+        required: ['coveredChunkIndices', 'coverageNote'],
       },
     },
   ]
 
-  const testedQuestions = options.testedQuestions ?? []
   const coveredSet = new Set<number>()
-  const matchers = [...conceptNames, ...extraSearchPhrases].map(extractCoverageTokens).filter((m) => m.full.length >= 2)
-  options.chunks.forEach((ch, idx) => {
-    const headingLower = ch.heading.toLowerCase()
-    const hay = `${headingLower}\n${ch.content.toLowerCase()}`
-    if (
-      matchers.some(
-        (m) =>
-          hay.includes(m.full) ||
-          m.tokens.some((tok) => headingLower.includes(tok)) ||
-          m.tokens.some((tok) => tok.length >= 3 && hay.includes(tok))
-      )
-    ) {
-      coveredSet.add(idx)
-    }
+  chunks.forEach((ch, idx) => {
+    const key = ch.id ?? String(idx)
+    if (baseLedger.has(key)) coveredSet.add(idx)
   })
 
   const testedQuestionsDigest =
     testedQuestions.length > 0
       ? `\n累计已做题干摘录（共 ${testedQuestions.length} 题）：\n${testedQuestions
-          .slice(0, 40)
+          .slice(0, 50)
           .map((q, i) => `${i + 1}. [${q.conceptName}] ${q.prompt.replace(/\s+/g, ' ').slice(0, 68)}`)
-          .join('\n')}${testedQuestions.length > 40 ? `\n...（其余 ${testedQuestions.length - 40} 题略）` : ''}`
+          .join('\n')}${testedQuestions.length > 50 ? `\n...（其余 ${testedQuestions.length - 50} 题略）` : ''}`
       : ''
 
   const messages: AgentChatMessage[] = [
     {
       role: 'system',
-      content: `你是 QCard 的知识覆盖度评估 Agent。请结合项目全部知识库目录与用户累计已做过的题目/知识点，评估目前的「摸底覆盖百分比」。
-请调用 report_diagnostic_coverage 工具输出最终评估（如有需要可先用 list_knowledge_sections / read_knowledge_chunks 查看细节）。`,
+      content: `你是 QCard 的知识覆盖度审计 Agent。你的核心职责不是“估算百分比”，而是**精确对照知识库目录与历史已做题目，输出已被测验覆盖的离散分块编号清单 coveredChunkIndices**，随后系统将根据分块内容权重确定性地算出稳定百分比。
+请调用 report_diagnostic_coverage 提交所有已测分块编号（如有需要可先用 read_knowledge_chunks 确认尚标为 [未摸底] 的分块是否已被考到）。`,
     },
     {
       role: 'user',
       content: `项目：${options.projectTitle}
-知识库总分块数：${snapshot.totalChunks}
+知识库总分块数：${snapshot.totalChunks}（当前已有确定性溯源/关键词命中分块：${Array.from(coveredSet).join(', ') || '无'}）
 章节概览：
 ${snapshot.outlineText}
 
@@ -1997,12 +2173,16 @@ ${options.assessedConcepts.map((c) => `- ${c.name}（练习 ${c.attempts} 次，
     },
   ]
 
+  let agentReportedIndices: number[] = []
+  let agentNote = ''
   for (let turn = 0; turn < 5; turn++) {
-    const turnResult = await runner.runTurn(options.target, messages, tools, options.cfAiBinding)
+    const turnResult = await runner.runTurn(options.target, messages, tools, options.cfAiBinding, {
+      temperature: 0,
+    })
     if (turnResult.toolCalls.length === 0) break
     const toolOutputs: Array<{ id: string; name: string; output: string }> = []
     for (const tc of turnResult.toolCalls) {
-      const kRes = executeKnowledgeTool(tc.name, tc.arguments, options.chunks, coveredSet)
+      const kRes = executeKnowledgeTool(tc.name, tc.arguments, chunks, coveredSet)
       if (kRes.handled) {
         toolOutputs.push({ id: tc.id, name: tc.name, output: kRes.resultText })
         continue
@@ -2010,15 +2190,22 @@ ${options.assessedConcepts.map((c) => `- ${c.name}（练习 ${c.attempts} 次，
       if (tc.name === 'report_diagnostic_coverage') {
         const parsed = ReportCoverageArgsSchema.safeParse(tc.arguments)
         if (parsed.success) {
-          const pct = Math.max(0, Math.min(100, Math.round(parsed.data.diagnosticCoverage)))
-          const remaining = snapshot.uncoveredHeadings.slice(0, 3).join('、')
+          agentReportedIndices = (parsed.data.coveredChunkIndices ?? []).filter(
+            (idx) => idx >= 0 && idx < chunks.length
+          )
+          agentNote = parsed.data.coverageNote.trim()
+          toolOutputs.push({ id: tc.id, name: tc.name, output: '{"ok":true}' })
+          const mergedLedger = new Set<string>(baseLedger)
+          for (const idx of agentReportedIndices) {
+            mergedLedger.add(chunks[idx]?.id ?? String(idx))
+          }
+          const det = computeDeterministicChunkCoverage(chunks, mergedLedger)
           return {
-            diagnosticCoverage: pct,
-            coverageNote:
-              parsed.data.coverageNote.trim() ||
-              (remaining && pct < 100
-                ? `已覆盖 ${pct}% 核心内容；尚有 ${remaining} 等章节待摸底`
-                : `已覆盖全项目约 ${pct}% 核心知识点`),
+            diagnosticCoverage: det.percentage,
+            coverageNote: det.coverageNote || agentNote,
+            coveredChunkIds: det.liveCoveredIds,
+            coveredChunkCount: det.matchedCount,
+            totalChunkCount: det.totalCount,
           }
         }
         toolOutputs.push({ id: tc.id, name: tc.name, output: JSON.stringify({ error: parsed.error.message }) })
@@ -2029,13 +2216,13 @@ ${options.assessedConcepts.map((c) => `- ${c.name}（练习 ${c.attempts} 次，
     appendAssistantAndToolMessages(messages, turnResult, toolOutputs)
   }
 
-  const remaining = snapshot.uncoveredHeadings.slice(0, 3).join('、')
+  const fallbackDet = computeDeterministicChunkCoverage(chunks, baseLedger)
   return {
-    diagnosticCoverage: snapshot.fallbackPercentage,
-    coverageNote:
-      remaining && snapshot.fallbackPercentage < 100
-        ? `已评估 ${conceptNames.length} 个知识点；尚有 ${remaining} 等章节待摸底`
-        : `已评估 ${conceptNames.length} 个核心知识点`,
+    diagnosticCoverage: fallbackDet.percentage,
+    coverageNote: fallbackDet.coverageNote || agentNote,
+    coveredChunkIds: fallbackDet.liveCoveredIds,
+    coveredChunkCount: fallbackDet.matchedCount,
+    totalChunkCount: fallbackDet.totalCount,
   }
 }
 
@@ -2044,23 +2231,54 @@ export async function aiGenerateFlashcards(options: {
   cfAiBinding?: SystemAiConfig['cfAiBinding']
   runner?: AiToolRunner
   projectTitle: string
-  count: number
+  count?: number
   preferWeak: boolean
   cardTypes: Array<'basic' | 'cloze'>
   chunks: KnowledgeChunkItem[]
   profile: MemoryProfileData | null
   existingFronts: string[]
-}): Promise<{ cards: Array<z.infer<typeof CreateFlashcardArgsSchema>> }> {
+  existingConceptCounts?: Record<string, number>
+  wrongQuestions?: Array<{ conceptName: string; prompt: string; gradingNote: string }>
+}): Promise<{
+  cards: Array<z.infer<typeof CreateFlashcardArgsSchema>>
+  plannedCount: number
+  rationale: string
+}> {
   const runner = options.runner ?? defaultAiToolRunner
   const sortedConcepts = [...(options.profile?.concepts ?? [])].sort((a, b) => a.mastery - b.mastery)
   const allowCloze = options.cardTypes.includes('cloze')
   const allowBasic = options.cardTypes.includes('basic')
+  const maxAllowedCards = 40
+  let targetCount =
+    typeof options.count === 'number' ? Math.max(1, Math.min(maxAllowedCards, Math.round(options.count))) : undefined
+  let rationale = ''
 
   const tools: AgentToolDefinition[] = [
     ...buildKnowledgeTools(),
     {
+      name: 'plan_flashcards',
+      description:
+        '在查看知识库目录、记忆档案薄弱点、错题与现有卡片分布后，由 Agent 自主规划本次应生成的卡片数量（1~40 张）与规划依据。',
+      parameters: {
+        type: 'object',
+        properties: {
+          plannedCount: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 40,
+            description: '结合薄弱知识点、误区数量、资料体量与现有卡片缺口决定的生成张数（建议 4~30 张）',
+          },
+          rationale: {
+            type: 'string',
+            description: '一句话说明为什么规划这个数量，重点覆盖哪些薄弱或未制卡知识点',
+          },
+        },
+        required: ['plannedCount', 'rationale'],
+      },
+    },
+    {
       name: 'create_flashcard',
-      description: '创建一张 Anki 记忆卡。每次调用创建 1 张卡片。',
+      description: '创建一张 Anki 记忆卡。每次调用创建 1 张卡片，可在单轮中并行调用多次。',
       parameters: {
         type: 'object',
         properties: {
@@ -2082,7 +2300,7 @@ export async function aiGenerateFlashcards(options: {
     },
     {
       name: 'finish_flashcards',
-      description: '当所有 Anki 记忆卡创建完毕后调用此工具结束。',
+      description: '当规划数量的 Anki 记忆卡均创建完毕后调用此工具结束。',
       parameters: {
         type: 'object',
         properties: { summary: { type: 'string' } },
@@ -2091,28 +2309,46 @@ export async function aiGenerateFlashcards(options: {
     },
   ]
 
+  const existingDistLines = Object.entries(options.existingConceptCounts ?? {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 20)
+    .map(([name, cnt]) => `${name}: ${cnt}张`)
+    .join('、')
+
+  const wrongLines = (options.wrongQuestions ?? [])
+    .slice(0, 12)
+    .map((w, i) => `${i + 1}. [${w.conceptName}] ${w.prompt.replace(/\s+/g, ' ').slice(0, 72)}`)
+    .join('\n')
+
   const messages: AgentChatMessage[] = [
     {
       role: 'system',
-      content: `你是 QCard 的 Anki 制卡 Agent（遵循最小信息原则与原子化制卡原则）。
-请通过调用工具完成任务，不要直接输出 JSON：
-1. 先用 list_knowledge_sections 与 read_knowledge_chunks 阅读薄弱知识点对应的原文与配图。
-2. 逐张调用 create_flashcard 创建 ${options.count} 张高质量卡片（避免与已有卡片重复）。
-3. 完成后调用 finish_flashcards。`,
+      content: `你是 QCard 的自主 Anki 制卡 Agent（遵循最小信息原则与原子化制卡原则）。
+请严格通过调用工具完成任务，不要直接输出 JSON：
+1. 先调用 list_knowledge_sections 与 read_knowledge_chunks 阅读薄弱知识点、错题对应的原文与配图。
+2. **先调用 plan_flashcards 自主决定本次最适合生成的卡片数量（1~40 张）**：
+   - 低掌握度（<70%）或存在误区/近期做错、且目前已有卡片较少的知识点：每个重点/易错点建议规划 2~3 张原子化卡片；
+   - 掌握较好或已有充足卡片覆盖的知识点：避免重复刷卡，仅针对缺口补充或跳过；
+   - 综合资料体量与尚未制卡的薄弱点，自行确定最合理的张数（通常 4~30 张，最多不超过 40 张）。
+3. 随后逐张（或同轮批量）调用 create_flashcard 创建对应数量的高质量卡片（严禁与已有卡片重复）。
+4. 全部创建完成后调用 finish_flashcards。`,
     },
     {
       role: 'user',
       content: `项目：${options.projectTitle}
-目标卡片数：${options.count} 张
+数量模式：${targetCount ? `建议参考数量 ${targetCount} 张（如明显有重复或不足可在 plan_flashcards 微调）` : '由 Agent 根据薄弱项与已有卡片缺口自主决定张数（1~40 张）'}
+知识库分块总数：${options.chunks.length} 块
 ${options.preferWeak ? '优先制卡策略：优先针对低掌握度和存在误区的知识点' : '覆盖范围：综合全项目'}
-记忆档案：${options.profile ? JSON.stringify(sortedConcepts.slice(0, 15)) : '暂无档案'}
-已有卡片正面（避免重复）：${options.existingFronts.slice(0, 25).join(' | ') || '无'}`,
+记忆档案：${options.profile ? JSON.stringify(sortedConcepts.slice(0, 25)) : '暂无档案'}
+${wrongLines ? `近期答错/待加强题目：\n${wrongLines}\n` : ''}各知识点现有卡片统计（共 ${options.existingFronts.length} 张）：${existingDistLines || '暂无'}
+已有卡片正面样本（避免重复）：${options.existingFronts.slice(0, 25).join(' | ') || '无'}`,
     },
   ]
 
   const cards: Array<z.infer<typeof CreateFlashcardArgsSchema>> = []
   let finished = false
-  const maxTurns = Math.max(10, options.count + 6)
+  let finishSummary = ''
+  const maxTurns = 16
 
   for (let turn = 0; turn < maxTurns && !finished; turn++) {
     const turnResult = await runner.runTurn(options.target, messages, tools, options.cfAiBinding)
@@ -2126,7 +2362,39 @@ ${options.preferWeak ? '优先制卡策略：优先针对低掌握度和存在�
         continue
       }
 
+      if (tc.name === 'plan_flashcards') {
+        const parsed = PlanFlashcardsArgsSchema.safeParse(tc.arguments)
+        if (parsed.success) {
+          targetCount = Math.max(1, Math.min(maxAllowedCards, parsed.data.plannedCount))
+          rationale = parsed.data.rationale.trim()
+          toolOutputs.push({
+            id: tc.id,
+            name: tc.name,
+            output: JSON.stringify({ ok: true, plannedCount: targetCount }),
+          })
+        } else {
+          toolOutputs.push({
+            id: tc.id,
+            name: tc.name,
+            output: JSON.stringify({ ok: false, error: parsed.error.message }),
+          })
+        }
+        continue
+      }
+
       if (tc.name === 'create_flashcard') {
+        const effectiveCap = targetCount ?? maxAllowedCards
+        if (cards.length >= effectiveCap) {
+          toolOutputs.push({
+            id: tc.id,
+            name: tc.name,
+            output: JSON.stringify({
+              ok: false,
+              error: `已达到本次规划上限 ${effectiveCap} 张，请调用 finish_flashcards 结束。`,
+            }),
+          })
+          continue
+        }
         const parsed = CreateFlashcardArgsSchema.safeParse(tc.arguments)
         if (parsed.success) {
           cards.push(parsed.data)
@@ -2136,7 +2404,7 @@ ${options.preferWeak ? '优先制卡策略：优先针对低掌握度和存在�
             output: JSON.stringify({
               ok: true,
               createdCount: cards.length,
-              remaining: Math.max(0, options.count - cards.length),
+              ...(targetCount ? { remaining: Math.max(0, targetCount - cards.length) } : {}),
             }),
           })
         } else {
@@ -2150,6 +2418,7 @@ ${options.preferWeak ? '优先制卡策略：优先针对低掌握度和存在�
       }
 
       if (tc.name === 'finish_flashcards') {
+        finishSummary = String(tc.arguments.summary ?? '').trim()
         finished = true
         toolOutputs.push({ id: tc.id, name: tc.name, output: '{"ok":true}' })
         continue
@@ -2164,7 +2433,11 @@ ${options.preferWeak ? '优先制卡策略：优先针对低掌握度和存在�
     throw new Error('AI 未能通过工具创建任何 Anki 卡片，请重试')
   }
 
-  return { cards }
+  return {
+    cards,
+    plannedCount: targetCount ?? cards.length,
+    rationale: rationale || finishSummary || `AI 结合记忆档案自主规划并生成了 ${cards.length} 张卡片`,
+  }
 }
 
 /**

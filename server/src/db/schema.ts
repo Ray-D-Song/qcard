@@ -94,6 +94,8 @@ export const memoryProfiles = sqliteTable('memory_profiles', {
   summary: text('summary').notNull().default(''),
   diagnosticCoverage: real('diagnostic_coverage').notNull().default(0),
   coverageNote: text('coverage_note').notNull().default(''),
+  coveredChunkIdsJson: text('covered_chunk_ids_json').notNull().default('[]'),
+  coverageSignature: text('coverage_signature').notNull().default(''),
   conceptsJson: text('concepts_json').notNull().default('[]'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
@@ -160,6 +162,7 @@ export const quizQuestions = sqliteTable('quiz_questions', {
   hintViewed: integer('hint_viewed', { mode: 'boolean' }).notNull().default(false),
   userAnswer: text('user_answer'),
   userImagesJson: text('user_images_json').notNull().default('[]'),
+  sourceChunkIdsJson: text('source_chunk_ids_json').notNull().default('[]'),
   isCorrect: integer('is_correct', { mode: 'boolean' }),
   aiGradingNote: text('ai_grading_note'),
 })

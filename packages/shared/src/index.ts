@@ -221,7 +221,7 @@ export const SubmitQuizInputSchema = z.object({
 })
 
 export const GenerateCardsInputSchema = z.object({
-  count: z.number().int().min(3).max(40).default(12),
+  count: z.number().int().min(1).max(40).optional(),
   preferWeak: z.boolean().default(true),
   cardTypes: z.array(CardTypeSchema).min(1).default(['basic', 'cloze']),
 })

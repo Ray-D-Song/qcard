@@ -14,6 +14,8 @@ import {
   memoryProfiles,
   projectAssets,
   projects,
+  quizQuestions,
+  quizSessions,
   reviewLogs,
 } from '../db/schema.js'
 import { newId, nowIso } from '../lib/crypto.js'
@@ -138,6 +140,7 @@ export function createCardRoutes(aiRunner?: AiToolRunner) {
 
       const chunks = await db
         .select({
+          id: documentChunks.id,
           chunkIndex: documentChunks.chunkIndex,
           heading: documentChunks.heading,
           content: documentChunks.content,
@@ -167,9 +170,34 @@ export function createCardRoutes(aiRunner?: AiToolRunner) {
       }
 
       const existing = await db
-        .select({ front: flashcards.front })
+        .select({ front: flashcards.front, conceptName: flashcards.conceptName })
         .from(flashcards)
         .where(and(eq(flashcards.projectId, projectId), eq(flashcards.userId, user.id)))
+
+      const existingConceptCounts: Record<string, number> = {}
+      for (const item of existing) {
+        const key = item.conceptName.trim()
+        if (key) existingConceptCounts[key] = (existingConceptCounts[key] ?? 0) + 1
+      }
+
+      const wrongRows = await db
+        .select({
+          conceptName: quizQuestions.conceptName,
+          prompt: quizQuestions.prompt,
+          aiGradingNote: quizQuestions.aiGradingNote,
+        })
+        .from(quizQuestions)
+        .innerJoin(quizSessions, eq(quizQuestions.sessionId, quizSessions.id))
+        .where(
+          and(
+            eq(quizQuestions.projectId, projectId),
+            eq(quizQuestions.userId, user.id),
+            eq(quizSessions.status, 'completed'),
+            eq(quizQuestions.isCorrect, false)
+          )
+        )
+        .orderBy(desc(quizSessions.createdAt), asc(quizQuestions.orderIndex))
+        .limit(12)
 
       let target
       try {
@@ -198,6 +226,12 @@ export function createCardRoutes(aiRunner?: AiToolRunner) {
         chunks,
         profile,
         existingFronts: existing.map((e) => e.front),
+        existingConceptCounts,
+        wrongQuestions: wrongRows.map((w) => ({
+          conceptName: w.conceptName,
+          prompt: w.prompt,
+          gradingNote: w.aiGradingNote ?? '',
+        })),
       })
 
       const now = nowIso()
@@ -231,7 +265,14 @@ export function createCardRoutes(aiRunner?: AiToolRunner) {
         inserted.push(serializeCard(row))
       }
 
-      return c.json({ cards: inserted }, 201)
+      return c.json(
+        {
+          cards: inserted,
+          plannedCount: generated.plannedCount,
+          rationale: generated.rationale,
+        },
+        201
+      )
     }
   )
 

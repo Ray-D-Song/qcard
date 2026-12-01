@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS memory_profiles (
   summary TEXT NOT NULL DEFAULT '',
   diagnostic_coverage REAL NOT NULL DEFAULT 0,
   coverage_note TEXT NOT NULL DEFAULT '',
+  covered_chunk_ids_json TEXT NOT NULL DEFAULT '[]',
+  coverage_signature TEXT NOT NULL DEFAULT '',
   concepts_json TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -110,6 +112,7 @@ CREATE TABLE IF NOT EXISTS quiz_questions (
   hint_viewed INTEGER NOT NULL DEFAULT 0,
   user_answer TEXT,
   user_images_json TEXT NOT NULL DEFAULT '[]',
+  source_chunk_ids_json TEXT NOT NULL DEFAULT '[]',
   is_correct INTEGER,
   ai_grading_note TEXT
 );
@@ -212,11 +215,20 @@ export function ensureSqliteSchema(sqlite: DatabaseSync): void {
   if (!qCols.some((c) => c.name === 'user_images_json')) {
     sqlite.exec("ALTER TABLE quiz_questions ADD COLUMN user_images_json TEXT NOT NULL DEFAULT '[]';")
   }
+  if (!qCols.some((c) => c.name === 'source_chunk_ids_json')) {
+    sqlite.exec("ALTER TABLE quiz_questions ADD COLUMN source_chunk_ids_json TEXT NOT NULL DEFAULT '[]';")
+  }
   const mpCols = sqlite.prepare('PRAGMA table_info(memory_profiles)').all() as Array<{ name?: string }>
   if (!mpCols.some((c) => c.name === 'diagnostic_coverage')) {
     sqlite.exec('ALTER TABLE memory_profiles ADD COLUMN diagnostic_coverage REAL NOT NULL DEFAULT 0;')
   }
   if (!mpCols.some((c) => c.name === 'coverage_note')) {
     sqlite.exec("ALTER TABLE memory_profiles ADD COLUMN coverage_note TEXT NOT NULL DEFAULT '';")
+  }
+  if (!mpCols.some((c) => c.name === 'covered_chunk_ids_json')) {
+    sqlite.exec("ALTER TABLE memory_profiles ADD COLUMN covered_chunk_ids_json TEXT NOT NULL DEFAULT '[]';")
+  }
+  if (!mpCols.some((c) => c.name === 'coverage_signature')) {
+    sqlite.exec("ALTER TABLE memory_profiles ADD COLUMN coverage_signature TEXT NOT NULL DEFAULT '';")
   }
 }

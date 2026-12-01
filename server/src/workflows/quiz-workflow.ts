@@ -18,13 +18,25 @@ import {
   type AiToolRunner,
   aiEvaluateAndReviseProfile,
   aiFollowUpQuestionChat,
+  computeCoverageSignature,
   resolveUserAiTarget,
   runQuizAgent,
 } from '../services/ai.js'
 
+function parseJsonStringArray(raw: string | null | undefined): string[] {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
 async function loadProjectKnowledgeChunks(db: RuntimeContextDeps['db'], projectId: string, userId: string) {
   const rows = await db
     .select({
+      id: documentChunks.id,
       chunkIndex: documentChunks.chunkIndex,
       heading: documentChunks.heading,
       content: documentChunks.content,
@@ -36,6 +48,7 @@ async function loadProjectKnowledgeChunks(db: RuntimeContextDeps['db'], projectI
     .orderBy(asc(documents.createdAt), asc(documentChunks.chunkIndex))
 
   return rows.map((c, idx) => ({
+    id: c.id,
     chunkIndex: idx,
     heading: c.heading,
     content: c.content,
@@ -90,6 +103,7 @@ export async function executeQuizAgentJob(
       .where(and(eq(quizQuestions.projectId, params.projectId), eq(quizQuestions.userId, params.userId)))
 
     const previousConcepts = Array.from(new Set(previousQuestionRows.map((r) => r.conceptName).filter(Boolean)))
+    const previousCoveredChunkIds = parseJsonStringArray(profileRow?.coveredChunkIdsJson)
 
     let target
     try {
@@ -117,6 +131,7 @@ export async function executeQuizAgentJob(
       chunks,
       currentProfile,
       previousConcepts,
+      previousCoveredChunkIds,
       onQuestionAdded: async (q, orderIndex) => {
         await db.insert(quizQuestions).values({
           id: newId(),
@@ -131,6 +146,7 @@ export async function executeQuizAgentJob(
           correctAnswer: q.correctAnswer,
           explanation: q.explanation,
           hint: q.hint,
+          sourceChunkIdsJson: JSON.stringify(q.sourceChunkIds),
         })
       },
       onLogUpdate: async (logs) => {
@@ -224,9 +240,11 @@ export async function executeGradeAgentJob(
 
     const historicalQuestionRows = await db
       .select({
+        id: quizQuestions.id,
         conceptName: quizQuestions.conceptName,
         prompt: quizQuestions.prompt,
         isCorrect: quizQuestions.isCorrect,
+        sourceChunkIdsJson: quizQuestions.sourceChunkIdsJson,
       })
       .from(quizQuestions)
       .innerJoin(quizSessions, eq(quizQuestions.sessionId, quizSessions.id))
@@ -240,6 +258,8 @@ export async function executeGradeAgentJob(
       )
       .orderBy(desc(quizSessions.createdAt), asc(quizQuestions.orderIndex))
       .limit(120)
+
+    const previousCoveredChunkIds = parseJsonStringArray(profileRow?.coveredChunkIdsJson)
 
     let hasNewDocsSinceProfile = false
     if (profileRow) {
@@ -297,6 +317,7 @@ export async function executeGradeAgentJob(
           userImageDataUris: resolved.map((r) => r.dataUri),
           explanation: q.explanation,
           hintViewed: Boolean(q.hintViewed),
+          sourceChunkIds: parseJsonStringArray(q.sourceChunkIdsJson),
         }
       })
     )
@@ -309,7 +330,13 @@ export async function executeGradeAgentJob(
       projectTitle: project.title,
       currentProfile,
       knowledgeChunks,
-      historicalQuestions: historicalQuestionRows,
+      previousCoveredChunkIds,
+      historicalQuestions: historicalQuestionRows.map((hq) => ({
+        conceptName: hq.conceptName,
+        prompt: hq.prompt,
+        isCorrect: hq.isCorrect,
+        sourceChunkIds: parseJsonStringArray(hq.sourceChunkIdsJson),
+      })),
       hasNewDocsSinceProfile,
       questionsWithAnswers: questionsWithImages,
       onLogUpdate: async (logs) => {
@@ -335,6 +362,12 @@ export async function executeGradeAgentJob(
         .where(eq(quizQuestions.id, q.id))
     }
 
+    const nextCoverageSignature = computeCoverageSignature(
+      knowledgeChunks.map((c) => c.id ?? String(c.chunkIndex)),
+      [...historicalQuestionRows.map((r) => r.id), ...questions.map((q) => q.id)]
+    )
+    const coveredChunkIdsJson = JSON.stringify(evaluation.coveredChunkIds)
+
     let profileId: string
     let nextVersion: number
 
@@ -350,6 +383,8 @@ export async function executeGradeAgentJob(
         summary: evaluation.newProfile.summary,
         diagnosticCoverage: evaluation.newProfile.diagnosticCoverage ?? 0,
         coverageNote: evaluation.newProfile.coverageNote ?? '',
+        coveredChunkIdsJson,
+        coverageSignature: nextCoverageSignature,
         conceptsJson: JSON.stringify(evaluation.newProfile.concepts),
         createdAt: now,
         updatedAt: now,
@@ -365,6 +400,8 @@ export async function executeGradeAgentJob(
           summary: evaluation.newProfile.summary,
           diagnosticCoverage: evaluation.newProfile.diagnosticCoverage ?? profileRow.diagnosticCoverage,
           coverageNote: evaluation.newProfile.coverageNote ?? profileRow.coverageNote,
+          coveredChunkIdsJson,
+          coverageSignature: nextCoverageSignature,
           conceptsJson: JSON.stringify(evaluation.newProfile.concepts),
           updatedAt: now,
         })

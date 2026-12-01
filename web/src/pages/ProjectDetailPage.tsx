@@ -91,7 +91,11 @@ export function ProjectDetailPage({
   const [quizCount, setQuizCount] = React.useState(6)
   const [quizMode, setQuizMode] = React.useState<'diagnostic' | 'weak_focus' | 'practice'>('practice')
   const [focusTopic, setFocusTopic] = React.useState('')
-  const [cardCount, setCardCount] = React.useState(10)
+  const [cardPlanNotice, setCardPlanNotice] = React.useState<{
+    createdCount: number
+    plannedCount: number
+    rationale: string
+  } | null>(null)
   const [chatSearch, setChatSearch] = React.useState('')
   const [activeChatHistory, setActiveChatHistory] = React.useState<ProjectChatHistoryItem | null>(null)
   const [chatDrawerVisible, setChatDrawerVisible] = React.useState(false)
@@ -220,11 +224,16 @@ export function ProjectDetailPage({
   const handleGenerateCards = async () => {
     setGeneratingCards(true)
     setError('')
+    setCardPlanNotice(null)
     try {
-      await api.generateCards(projectId, {
-        count: cardCount,
+      const res = await api.generateCards(projectId, {
         preferWeak: true,
         cardTypes: ['basic', 'cloze'],
+      })
+      setCardPlanNotice({
+        createdCount: res.cards.length,
+        plannedCount: res.plannedCount ?? res.cards.length,
+        rationale: res.rationale ?? '',
       })
       invalidateCached('projects')
       await loadAll()
@@ -498,7 +507,7 @@ export function ProjectDetailPage({
                       onClick={() => void handleGenerateCards()}
                     >
                       <Sparkles className="h-4 w-4" />
-                      {generatingCards ? 'AI 制卡中...' : `按档案薄弱项生成 ${cardCount} 张 Anki 卡`}
+                      {generatingCards ? 'AI 规划并制卡中...' : '按档案薄弱项智能规划生成 Anki 卡'}
                     </Button>
                     <Button
                       size="sm"
@@ -800,27 +809,19 @@ export function ProjectDetailPage({
         <TabsContent value="cards" className="space-y-4">
           <Card>
             <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-sm font-medium">生成数量：</span>
-                {[8, 12, 20].map((n) => (
-                  <Button
-                    key={n}
-                    type="button"
-                    size="sm"
-                    variant={cardCount === n ? 'default' : 'outline'}
-                    onClick={() => setCardCount(n)}
-                  >
-                    {n} 张
-                  </Button>
-                ))}
+              <div className="space-y-0.5">
+                <div className="text-sm font-medium">Agent 自主规划制卡</div>
+                <p className="text-xs text-muted-foreground">
+                  AI 将结合记忆档案薄弱点、错题与现有卡片分布，自主决定最合适的制卡数量（避免重复刷卡）。
+                </p>
               </div>
-              <div className="flex gap-2 flex-wrap">
+              <div className="flex gap-2 flex-wrap shrink-0">
                 <Button
                   disabled={generatingCards || !profile}
                   onClick={() => void handleGenerateCards()}
                 >
                   <Sparkles className="h-4 w-4" />
-                  {generatingCards ? '制卡中...' : profile ? 'AI 生成 Anki 记忆卡' : '请先完成摸底测验'}
+                  {generatingCards ? 'AI 规划并制卡中...' : profile ? 'AI 智能规划生成 Anki 卡' : '请先完成摸底测验'}
                 </Button>
                 {cards.length > 0 && (
                   <Button variant="outline" asChild>
@@ -833,10 +834,21 @@ export function ProjectDetailPage({
             </CardContent>
           </Card>
 
+          {cardPlanNotice && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-900 space-y-1">
+              <div className="font-medium">
+                本次 AI 规划生成 {cardPlanNotice.plannedCount} 张，已新增 {cardPlanNotice.createdCount} 张 Anki 卡片
+              </div>
+              {cardPlanNotice.rationale && (
+                <div className="text-emerald-800/90 leading-relaxed">{cardPlanNotice.rationale}</div>
+              )}
+            </div>
+          )}
+
           {cards.length === 0 ? (
             <Card className="border-dashed">
               <CardContent className="py-10 text-center text-sm text-muted-foreground">
-                暂无卡片。完成摸底测验建档后，点击上方「AI 生成 Anki 记忆卡」。
+                暂无卡片。完成摸底测验建档后，点击上方「AI 智能规划生成 Anki 卡」。
               </CardContent>
             </Card>
           ) : (

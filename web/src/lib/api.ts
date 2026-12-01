@@ -411,12 +411,15 @@ export const api = {
   listAllDueCards: () => request<{ cards: FlashcardItem[] }>('/cards/due'),
   generateCards: (
     projectId: string,
-    data: { count: number; preferWeak: boolean; cardTypes: Array<'basic' | 'cloze'> }
+    data: { count?: number; preferWeak: boolean; cardTypes: Array<'basic' | 'cloze'> }
   ) =>
-    request<{ cards: FlashcardItem[] }>(`/projects/${projectId}/cards/generate`, {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
+    request<{ cards: FlashcardItem[]; plannedCount?: number; rationale?: string }>(
+      `/projects/${projectId}/cards/generate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }
+    ),
   updateCard: (cardId: string, data: { front?: string; back?: string; suspended?: boolean }) =>
     request<{ card: FlashcardItem }>(`/cards/${cardId}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteCard: (cardId: string) => request<{ ok: boolean }>(`/cards/${cardId}`, { method: 'DELETE' }),

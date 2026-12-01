@@ -190,10 +190,17 @@ function createMockToolRunner(): AiToolRunner {
         return {
           assistantText: '',
           reasoningSnippet: '',
-          toolCalls: [{ id: 'tc-flist', name: 'list_knowledge_sections', arguments: {} }],
+          toolCalls: [
+            { id: 'tc-flist', name: 'list_knowledge_sections', arguments: {} },
+            {
+              id: 'tc-fplan',
+              name: 'plan_flashcards',
+              arguments: { plannedCount: 2, rationale: '围绕 Raft 与 CAP 两个核心高频概念各自制卡 1 张' },
+            },
+          ],
         }
       }
-      if (last?.role === 'tool' && last.name === 'list_knowledge_sections') {
+      if (last?.role === 'tool') {
         return {
           assistantText: '',
           reasoningSnippet: '',
@@ -494,11 +501,17 @@ describe('QCard POC End-to-End', () => {
     const genCardsRes = await app.request(`/api/projects/${project.id}/cards/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
-      body: JSON.stringify({ count: 6, preferWeak: true, cardTypes: ['basic', 'cloze'] }),
+      body: JSON.stringify({ preferWeak: true, cardTypes: ['basic', 'cloze'] }),
     })
     expect(genCardsRes.status).toBe(201)
-    const genCardsData = (await genCardsRes.json()) as { cards: Array<{ id: string }> }
+    const genCardsData = (await genCardsRes.json()) as {
+      cards: Array<{ id: string }>
+      plannedCount: number
+      rationale: string
+    }
     expect(genCardsData.cards.length).toBe(2)
+    expect(genCardsData.plannedCount).toBe(2)
+    expect(genCardsData.rationale).toContain('Raft')
 
     const revRes = await app.request(`/api/cards/${genCardsData.cards[0]!.id}/review`, {
       method: 'POST',
@@ -549,8 +562,8 @@ describe('QCard POC End-to-End', () => {
     expect(sub2Data.session.status).toBe('completed')
     expect(sub2Data.session.score).toBe(100)
     expect(sub2Data.memoryProfile?.version).toBe(2)
-    expect(sub2Data.memoryProfile?.diagnosticCoverage).toBe(85)
-    expect(sub2Data.memoryProfile?.coverageNote).toContain('85%')
+    expect(sub2Data.memoryProfile?.diagnosticCoverage).toBe(100)
+    expect(sub2Data.memoryProfile?.coverageNote).toContain('100%')
 
     const covRes = await app.request(`/api/projects/${project.id}/coverage`, {
       method: 'POST',
@@ -558,14 +571,14 @@ describe('QCard POC End-to-End', () => {
     })
     expect(covRes.status).toBe(200)
     const covData = (await covRes.json()) as { diagnosticCoverage: number; coverageNote: string }
-    expect(covData.diagnosticCoverage).toBe(90)
-    expect(covData.coverageNote).toContain('90%')
+    expect(covData.diagnosticCoverage).toBe(100)
+    expect(covData.coverageNote).toContain('100%')
 
     const projDetailAfterCov = (await (
       await app.request(`/api/projects/${project.id}`, { headers: { Cookie: cookie } })
     ).json()) as { memoryProfile?: { diagnosticCoverage: number; coverageNote: string } }
-    expect(projDetailAfterCov.memoryProfile?.diagnosticCoverage).toBe(90)
-    expect(projDetailAfterCov.memoryProfile?.coverageNote).toContain('90%')
+    expect(projDetailAfterCov.memoryProfile?.diagnosticCoverage).toBe(100)
+    expect(projDetailAfterCov.memoryProfile?.coverageNote).toContain('100%')
 
     const q3Res = await app.request(`/api/projects/${project.id}/quizzes`, {
       method: 'POST',
@@ -1596,7 +1609,9 @@ describe('QCard POC End-to-End', () => {
           return { assistantText: 'done', reasoningSnippet: '', toolCalls: [] }
         }
 
+        let coverageAgentCalls = 0
         if (sys.includes('覆盖度评估 Agent')) {
+          coverageAgentCalls += 1
           return {
             assistantText: '',
             reasoningSnippet: '',
@@ -1604,7 +1619,11 @@ describe('QCard POC End-to-End', () => {
               {
                 id: 'cov_manual',
                 name: 'report_diagnostic_coverage',
-                arguments: { diagnosticCoverage: 45, coverageNote: '已覆盖前 4 章内容' },
+                arguments: {
+                  coveredChunkIndices: [0, 1, 2, 3],
+                  diagnosticCoverage: 50,
+                  coverageNote: '已覆盖前 4 章内容',
+                },
               },
             ],
           }
@@ -1673,7 +1692,9 @@ describe('QCard POC End-to-End', () => {
     })
     const { project } = (await pRes.json()) as { project: { id: string } }
 
-    const mdContent = multiChunks.map((c) => `## ${c.heading}\n\n${c.content}`).join('\n\n')
+    const mdContent = multiChunks
+      .map((c) => `## ${c.heading}\n\n${c.content}${' 详细解析与例题推导过程补充说明，确保每个知识点分块超过分块阈值。'.repeat(25)}`)
+      .join('\n\n')
     const mdForm = new FormData()
     mdForm.append('files', new File([mdContent], 'logic.md', { type: 'text/markdown' }))
     expect(
@@ -1703,15 +1724,26 @@ describe('QCard POC End-to-End', () => {
     })
     await waitForQuizStatus(app, s1.id, cookie, 'grading')
 
-    // Re-evaluate coverage -> sets 45%
+    // Re-evaluate coverage after Quiz 1 -> hits signature ledger deterministically at 38% (3 / 8 chunks), repeat call stays identical
     const evalRes = await app.request(`/api/projects/${project.id}/coverage`, {
       method: 'POST',
       headers: { Cookie: cookie },
     })
     expect(evalRes.status).toBe(200)
-    expect(((await evalRes.json()) as { diagnosticCoverage: number }).diagnosticCoverage).toBe(45)
+    const eval1 = (await evalRes.json()) as { diagnosticCoverage: number; coveredChunkCount: number }
+    expect(eval1.diagnosticCoverage).toBe(38)
+    expect(eval1.coveredChunkCount).toBe(3)
 
-    // Quiz 2 -> grading agent must see historical tested questions and NOT drop 45% down to 25%!
+    const evalRepeat = await app.request(`/api/projects/${project.id}/coverage`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+    })
+    expect(evalRepeat.status).toBe(200)
+    const eval2 = (await evalRepeat.json()) as { diagnosticCoverage: number; coveredChunkCount: number }
+    expect(eval2.diagnosticCoverage).toBe(eval1.diagnosticCoverage)
+    expect(eval2.coveredChunkCount).toBe(eval1.coveredChunkCount)
+
+    // Quiz 2 -> grading agent sees historical tested questions and increases coverage from 50% to 75% (6/8)
     const q2Res = await app.request(`/api/projects/${project.id}/quizzes`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
@@ -1733,6 +1765,336 @@ describe('QCard POC End-to-End', () => {
       await app.request(`/api/projects/${project.id}`, { headers: { Cookie: cookie } })
     ).json()) as { memoryProfile: { diagnosticCoverage: number; concepts: Array<{ name: string }> } }
     expect(projDetail.memoryProfile.concepts.length).toBe(6)
-    expect(projDetail.memoryProfile.diagnosticCoverage).toBeGreaterThanOrEqual(45)
+    expect(projDetail.memoryProfile.diagnosticCoverage).toBeGreaterThanOrEqual(75)
+  })
+
+  it('plans Anki card count autonomously by Agent and keeps coverage deterministic across repeated re-evaluations and new docs', async () => {
+    let coverageRunCount = 0
+    let flashcardSawExistingStats = false
+    let flashcardSawWrongQuestion = false
+
+    const agentRunner: AiToolRunner = {
+      async runTurn(_target, messages, tools, _cf, turnOpts) {
+        const sys = contentToString(messages[0]?.content as string | AgentContentPart[] | undefined)
+        const last = messages[messages.length - 1]
+        const firstUser = contentToString(messages[1]?.content as string | AgentContentPart[] | undefined)
+
+        if (sys.includes('自主 Anki 制卡 Agent')) {
+          if (last?.role === 'user') {
+            flashcardSawExistingStats = firstUser.includes('各知识点现有卡片统计')
+            flashcardSawWrongQuestion = firstUser.includes('近期答错/待加强题目')
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                { id: 'f-sec', name: 'list_knowledge_sections', arguments: {} },
+                {
+                  id: 'f-plan',
+                  name: 'plan_flashcards',
+                  arguments: {
+                    plannedCount: 3,
+                    rationale: '针对答错的卡诺图化简和时序触发器共规划 3 张原子卡片',
+                  },
+                },
+              ],
+            }
+          }
+          return {
+            assistantText: '',
+            reasoningSnippet: '',
+            toolCalls: [
+              {
+                id: 'f-c1',
+                name: 'create_flashcard',
+                arguments: {
+                  conceptName: '卡诺图化简',
+                  cardType: 'basic',
+                  front: '卡诺图合并相邻 1 格时，每次圈选的数量必须是？',
+                  back: '2 的整数次幂（1、2、4、8...）',
+                  tags: ['logic'],
+                },
+              },
+              {
+                id: 'f-c2',
+                name: 'create_flashcard',
+                arguments: {
+                  conceptName: 'JK 触发器',
+                  cardType: 'cloze',
+                  front: 'JK 触发器当 J=1, K=1 时输出状态会 {{c1::翻转}}。',
+                  back: 'Q^{n+1} = ¬Q^n',
+                  tags: ['logic'],
+                },
+              },
+              {
+                id: 'f-c3',
+                name: 'create_flashcard',
+                arguments: {
+                  conceptName: '卡诺图化简',
+                  cardType: 'basic',
+                  front: '什么是卡诺图中的冗余圈？',
+                  back: '圈内所有最小项已被其他主蕴含项完全覆盖的圈。',
+                  tags: ['logic'],
+                },
+              },
+              // Extra card beyond plannedCount (3) should be rejected cleanly by cap guard
+              {
+                id: 'f-c4-overcap',
+                name: 'create_flashcard',
+                arguments: {
+                  conceptName: '冗余项',
+                  cardType: 'basic',
+                  front: '超出规划的卡片',
+                  back: '不应写入',
+                  tags: ['logic'],
+                },
+              },
+              { id: 'f-done', name: 'finish_flashcards', arguments: { summary: '完成 3 张' } },
+            ],
+          }
+        }
+
+        if (sys.includes('覆盖度审计 Agent')) {
+          coverageRunCount += 1
+          // Assert deterministic temperature 0 is passed for chunk classification
+          expect(turnOpts?.temperature).toBe(0)
+          return {
+            assistantText: '',
+            reasoningSnippet: '',
+            toolCalls: [
+              {
+                id: 'cov-ledger',
+                name: 'report_diagnostic_coverage',
+                arguments: {
+                  coveredChunkIndices: [0, 1],
+                  coverageNote: '已覆盖前两章',
+                },
+              },
+            ],
+          }
+        }
+
+        if (sys.includes('出题 Agent')) {
+          if (last?.role === 'user') {
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                { id: 'qr1', name: 'read_knowledge_chunks', arguments: { indices: [0, 1] } },
+                {
+                  id: 'qq1',
+                  name: 'add_quiz_question',
+                  arguments: {
+                    conceptName: '卡诺图化简',
+                    questionType: 'short_answer',
+                    prompt: '如何识别卡诺图冗余圈？',
+                    options: [],
+                    correctAnswer: '检查是否所有格都被覆盖',
+                    explanation: '无独立最小项即可删去。',
+                    hint: '看有没有孤立 1',
+                    sourceChunkIndices: [0],
+                  },
+                },
+                {
+                  id: 'qq2',
+                  name: 'add_quiz_question',
+                  arguments: {
+                    conceptName: 'JK 触发器',
+                    questionType: 'short_answer',
+                    prompt: '写出 J=K=1 时 JK 触发器行为',
+                    options: [],
+                    correctAnswer: '翻转',
+                    explanation: '特性方程决定',
+                    hint: 'Q* = ¬Q',
+                    sourceChunkIndices: [1],
+                  },
+                },
+                {
+                  id: 'qq3',
+                  name: 'add_quiz_question',
+                  arguments: {
+                    conceptName: '组合逻辑竞争冒险',
+                    questionType: 'boolean',
+                    prompt: '增加冗余项可消除部分竞争冒险。',
+                    options: ['正确', '错误'],
+                    correctAnswer: '正确',
+                    explanation: '代数消元',
+                    hint: '看卡诺图相邻切圈',
+                    sourceChunkIndices: [0],
+                  },
+                },
+                { id: 'qf', name: 'finish_quiz', arguments: { summary: '完成出题' } },
+              ],
+            }
+          }
+          return { assistantText: '', reasoningSnippet: '', toolCalls: [] }
+        }
+
+        if (sys.includes('学习评估 Agent')) {
+          if (last?.role === 'user') {
+            const ids = Array.from(firstUser.matchAll(/"id":\s*"([^"]+)"/g)).map((m) => m[1]!)
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                ...ids.map((id, i) => ({
+                  id: `g-${i}`,
+                  name: 'grade_question',
+                  arguments: { questionId: id, isCorrect: i === 2, gradingNote: i === 2 ? '对' : '误区待补' },
+                })),
+                {
+                  id: 'c-1',
+                  name: 'update_concept_mastery',
+                  arguments: { name: '卡诺图化简', suggestedMastery: 45, misconceptions: ['漏看冗余圈'] },
+                },
+                {
+                  id: 'c-2',
+                  name: 'update_concept_mastery',
+                  arguments: { name: 'JK 触发器', suggestedMastery: 50, misconceptions: ['次态方程记忆混淆'] },
+                },
+                {
+                  id: 'cm',
+                  name: 'commit_memory_profile',
+                  arguments: {
+                    overallSummary: '前两章有薄弱点',
+                    deltaSummary: '建档 v1',
+                    coverageNote: '已测前两章',
+                    coveredChunkIndices: [0, 1],
+                  },
+                },
+              ],
+            }
+          }
+          return { assistantText: '', reasoningSnippet: '', toolCalls: [] }
+        }
+
+        // Ensure unused tools parameter doesn't complain
+        void tools
+        return { assistantText: 'OK', reasoningSnippet: '', toolCalls: [] }
+      },
+    }
+
+    const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
+    const app = createApp(deps, { aiRunner: agentRunner })
+
+    const reg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'plan-ledger@qcard.dev', name: 'Planner', password: 'password123' }),
+    })
+    const cookie = extractCookie(reg)
+
+    const pRes = await app.request('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: '稳定进度与自主制卡测试' }),
+    })
+    const { project } = (await pRes.json()) as { project: { id: string } }
+
+    // Doc 1 with 4 distinct chunks (>600 chars per section so chunkMarkdown splits into 4 chunks; 2 covered -> 50%)
+    const pad = '这是该章节的详尽推导与典型例题解析内容，用于展开核心公式与定义说明。'.repeat(22)
+    const doc1 = new FormData()
+    doc1.append(
+      'files',
+      new File(
+        [
+          `# 1. 卡诺图\n卡诺图化简规则。${pad}\n\n# 2. JK 触发器\n翻转特性。${pad}\n\n# 3. 编码器\n优先编码。${pad}\n\n# 4. 译码器\n3-8 译码器。${pad}`,
+        ],
+        'ch1.md',
+        { type: 'text/markdown' }
+      )
+    )
+    expect(
+      (
+        await app.request(`/api/projects/${project.id}/documents`, {
+          method: 'POST',
+          headers: { Cookie: cookie },
+          body: doc1,
+        })
+      ).status
+    ).toBe(201)
+
+    const qRes = await app.request(`/api/projects/${project.id}/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ mode: 'diagnostic', questionCount: 3 }),
+    })
+    const { session } = (await qRes.json()) as { session: { id: string } }
+    const ready = await waitForQuizReady(app, session.id, cookie)
+    await app.request(`/api/quizzes/${session.id}/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        answers: ready.questions.map((q) => ({ questionId: q.id, userAnswer: '错误' })),
+      }),
+    })
+    await waitForQuizStatus(app, session.id, cookie, 'grading')
+
+    // Call /coverage 3 times with unchanged docs & quizzes -> 0 LLM calls because signature matches grading ledger!
+    const c1 = (await (
+      await app.request(`/api/projects/${project.id}/coverage`, { method: 'POST', headers: { Cookie: cookie } })
+    ).json()) as { diagnosticCoverage: number; coveredChunkCount: number; totalChunkCount: number }
+    const c2 = (await (
+      await app.request(`/api/projects/${project.id}/coverage`, { method: 'POST', headers: { Cookie: cookie } })
+    ).json()) as { diagnosticCoverage: number }
+    expect(c1.diagnosticCoverage).toBe(50)
+    expect(c1.coveredChunkCount).toBe(2)
+    expect(c1.totalChunkCount).toBe(4)
+    expect(c2.diagnosticCoverage).toBe(50)
+    expect(coverageRunCount).toBe(0)
+
+    // Upload Doc 2 with 4 new chunks -> signature invalidates, coverage recalculates deterministically to 2/8 = 25%
+    const doc2 = new FormData()
+    doc2.append(
+      'files',
+      new File(
+        [
+          `# 5. ROM\n只读存储器。${pad}\n\n# 6. RAM\n随机访问。${pad}\n\n# 7. DAC\n转换器。${pad}\n\n# 8. ADC\n逐次逼近。${pad}`,
+        ],
+        'ch2.md',
+        { type: 'text/markdown' }
+      )
+    )
+    expect(
+      (
+        await app.request(`/api/projects/${project.id}/documents`, {
+          method: 'POST',
+          headers: { Cookie: cookie },
+          body: doc2,
+        })
+      ).status
+    ).toBe(201)
+
+    const cAfterDoc = (await (
+      await app.request(`/api/projects/${project.id}/coverage`, { method: 'POST', headers: { Cookie: cookie } })
+    ).json()) as { diagnosticCoverage: number; coveredChunkCount: number; totalChunkCount: number }
+    expect(coverageRunCount).toBe(1)
+    expect(cAfterDoc.coveredChunkCount).toBe(2)
+    expect(cAfterDoc.totalChunkCount).toBe(8)
+    expect(cAfterDoc.diagnosticCoverage).toBe(25)
+
+    // Repeat call after new doc hits new signature immediately (still coverageRunCount = 1, same 25%)
+    const cAfterDocRepeat = (await (
+      await app.request(`/api/projects/${project.id}/coverage`, { method: 'POST', headers: { Cookie: cookie } })
+    ).json()) as { diagnosticCoverage: number }
+    expect(coverageRunCount).toBe(1)
+    expect(cAfterDocRepeat.diagnosticCoverage).toBe(25)
+
+    // Agent autonomous Anki generation without passing count
+    const cardGenRes = await app.request(`/api/projects/${project.id}/cards/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ preferWeak: true, cardTypes: ['basic', 'cloze'] }),
+    })
+    expect(cardGenRes.status).toBe(201)
+    const cardGenJson = (await cardGenRes.json()) as {
+      cards: Array<{ id: string }>
+      plannedCount: number
+      rationale: string
+    }
+    expect(cardGenJson.plannedCount).toBe(3)
+    expect(cardGenJson.cards).toHaveLength(3)
+    expect(cardGenJson.rationale).toContain('规划 3 张')
+    expect(flashcardSawExistingStats).toBe(true)
+    expect(flashcardSawWrongQuestion).toBe(true)
   })
 })

@@ -25,6 +25,8 @@ import {
   type AiToolRunner,
   aiEvaluateDiagnosticCoverage,
   aiGenerateQuestionSuggestions,
+  computeCoverageSignature,
+  computeDeterministicChunkCoverage,
   resolveUserAiTarget,
 } from '../services/ai.js'
 import { executeChatAgentJob, executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
@@ -935,6 +937,7 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
 
     const chunkRows = await db
       .select({
+        id: documentChunks.id,
         chunkIndex: documentChunks.chunkIndex,
         heading: documentChunks.heading,
         content: documentChunks.content,
@@ -944,6 +947,14 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
       .leftJoin(documents, eq(documentChunks.documentId, documents.id))
       .where(and(eq(documentChunks.projectId, projectId), eq(documentChunks.userId, user.id)))
       .orderBy(asc(documents.createdAt), asc(documentChunks.chunkIndex))
+
+    const mappedChunks = chunkRows.map((ch, idx) => ({
+      id: ch.id,
+      chunkIndex: idx,
+      heading: ch.heading,
+      content: ch.content,
+      filename: ch.filename ?? undefined,
+    }))
 
     const [profileRow] = await db
       .select()
@@ -956,6 +967,7 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
         id: quizQuestions.id,
         conceptName: quizQuestions.conceptName,
         prompt: quizQuestions.prompt,
+        sourceChunkIdsJson: quizQuestions.sourceChunkIdsJson,
       })
       .from(quizQuestions)
       .innerJoin(quizSessions, eq(quizQuestions.sessionId, quizSessions.id))
@@ -968,6 +980,47 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
       )
       .orderBy(desc(quizSessions.createdAt), asc(quizQuestions.orderIndex))
 
+    const parseJsonStringArray = (raw: string | null | undefined): string[] => {
+      if (!raw) return []
+      try {
+        const parsed = JSON.parse(raw)
+        return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+      } catch {
+        return []
+      }
+    }
+
+    const currentSignature = computeCoverageSignature(
+      mappedChunks.map((ch) => ch.id),
+      testedRows.map((r) => r.id)
+    )
+    const previousCoveredIds = parseJsonStringArray(profileRow?.coveredChunkIdsJson)
+
+    // If documents and completed quiz questions have not changed since the last ledger audit,
+    // compute deterministically from the persisted chunk ledger so repeated clicks have 0% variance.
+    if (profileRow && profileRow.coverageSignature === currentSignature && currentSignature) {
+      const det = computeDeterministicChunkCoverage(mappedChunks, previousCoveredIds)
+      if (
+        det.percentage !== Math.round(profileRow.diagnosticCoverage) ||
+        det.coverageNote !== profileRow.coverageNote
+      ) {
+        await db
+          .update(memoryProfiles)
+          .set({
+            diagnosticCoverage: det.percentage,
+            coverageNote: det.coverageNote,
+            updatedAt: nowIso(),
+          })
+          .where(eq(memoryProfiles.id, profileRow.id))
+      }
+      return c.json({
+        diagnosticCoverage: det.percentage,
+        coverageNote: det.coverageNote,
+        coveredChunkCount: det.matchedCount,
+        totalChunkCount: det.totalCount,
+      })
+    }
+
     let assessedConcepts: Array<{ name: string; attempts: number; mastery: number }> = []
     if (profileRow?.conceptsJson) {
       try {
@@ -978,6 +1031,19 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
         }>
       } catch {
         assessedConcepts = []
+      }
+    }
+
+    let hasNewDocsSinceProfile = false
+    if (profileRow) {
+      const [latestDoc] = await db
+        .select({ createdAt: documents.createdAt })
+        .from(documents)
+        .where(and(eq(documents.projectId, projectId), eq(documents.userId, user.id)))
+        .orderBy(desc(documents.createdAt))
+        .limit(1)
+      if (latestDoc && latestDoc.createdAt > profileRow.updatedAt) {
+        hasNewDocsSinceProfile = true
       }
     }
 
@@ -1002,15 +1068,16 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
       cfAiBinding: ai.cfAiBinding,
       runner: aiRunner,
       projectTitle: project.title,
-      chunks: chunkRows.map((ch, idx) => ({
-        chunkIndex: idx,
-        heading: ch.heading,
-        content: ch.content,
-        filename: ch.filename ?? undefined,
-      })),
+      chunks: mappedChunks,
       assessedConcepts,
       testedQuestionsCount: testedRows.length,
-      testedQuestions: testedRows.map((r) => ({ conceptName: r.conceptName, prompt: r.prompt })),
+      testedQuestions: testedRows.map((r) => ({
+        conceptName: r.conceptName,
+        prompt: r.prompt,
+        sourceChunkIds: parseJsonStringArray(r.sourceChunkIdsJson),
+      })),
+      previousCoveredChunkIds: previousCoveredIds,
+      hasNewDocsSinceProfile,
     })
 
     if (profileRow) {
@@ -1019,12 +1086,19 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
         .set({
           diagnosticCoverage: result.diagnosticCoverage,
           coverageNote: result.coverageNote,
+          coveredChunkIdsJson: JSON.stringify(result.coveredChunkIds),
+          coverageSignature: currentSignature,
           updatedAt: nowIso(),
         })
         .where(eq(memoryProfiles.id, profileRow.id))
     }
 
-    return c.json(result)
+    return c.json({
+      diagnosticCoverage: result.diagnosticCoverage,
+      coverageNote: result.coverageNote,
+      coveredChunkCount: result.coveredChunkCount,
+      totalChunkCount: result.totalChunkCount,
+    })
   })
 
   return routes

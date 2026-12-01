@@ -479,7 +479,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
   const handleGenerateCards = async () => {
     setGeneratingCards(true)
     try {
-      await api.generateCards(projectId, { count: 10, preferWeak: true, cardTypes: ['basic', 'cloze'] })
+      await api.generateCards(projectId, { preferWeak: true, cardTypes: ['basic', 'cloze'] })
       invalidateCached(`project:${projectId}`)
       invalidateCached('projects')
       navigate(`/projects/${projectId}`)
