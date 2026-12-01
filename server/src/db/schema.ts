@@ -164,6 +164,30 @@ export const quizQuestions = sqliteTable('quiz_questions', {
   aiGradingNote: text('ai_grading_note'),
 })
 
+export const questionChatMessages = sqliteTable('question_chat_messages', {
+  id: text('id').primaryKey(),
+  questionId: text('question_id')
+    .notNull()
+    .references(() => quizQuestions.id, { onDelete: 'cascade' }),
+  sessionId: text('session_id')
+    .notNull()
+    .references(() => quizSessions.id, { onDelete: 'cascade' }),
+  projectId: text('project_id')
+    .notNull()
+    .references(() => projects.id, { onDelete: 'cascade' }),
+  userId: text('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  role: text('role').$type<'user' | 'assistant'>().notNull(),
+  status: text('status').$type<'completed' | 'generating' | 'failed'>().notNull().default('completed'),
+  content: text('content').notNull().default(''),
+  reasoning: text('reasoning').notNull().default(''),
+  imagesJson: text('images_json').notNull().default('[]'),
+  errorMessage: text('error_message').notNull().default(''),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+})
+
 export const flashcards = sqliteTable('flashcards', {
   id: text('id').primaryKey(),
   projectId: text('project_id')

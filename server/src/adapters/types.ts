@@ -54,6 +54,12 @@ export interface GradeJobParams {
   userId: string
 }
 
+export interface ChatJobParams {
+  assistantMessageId: string
+  questionId: string
+  userId: string
+}
+
 export interface RuntimeContextDeps {
   runtime: 'node' | 'cloudflare'
   db: QCardDb
@@ -65,6 +71,7 @@ export interface RuntimeContextDeps {
   waitUntil?: (promise: Promise<unknown>) => void
   dispatchQuizJob?: (params: QuizJobParams) => Promise<void>
   dispatchGradeJob?: (params: GradeJobParams) => Promise<void>
+  dispatchChatJob?: (params: ChatJobParams) => Promise<void>
 }
 
 export type AppVariables = {

@@ -4,8 +4,9 @@ import initSqlJs, { type SqlJsStatic } from 'sql.js'
 import sqlWasmModule from 'sql.js/dist/sql-wasm.wasm'
 import { SCHEMA_STATEMENTS } from '../db/migrate.js'
 import * as schema from '../db/schema.js'
-import { executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
+import { executeChatAgentJob, executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
 import type {
+  ChatJobParams,
   CloudflareAiBinding,
   GradeJobParams,
   QCardDb,
@@ -20,6 +21,7 @@ export interface WorkerBindings {
   AI?: CloudflareAiBinding
   QUIZ_WORKFLOW?: Workflow<QuizJobParams>
   QUIZ_GRADE_WORKFLOW?: Workflow<GradeJobParams>
+  CHAT_WORKFLOW?: Workflow<ChatJobParams>
   ASSETS?: { fetch(request: Request): Promise<Response> }
   JWT_SECRET?: string
   AI_BASE_URL?: string
@@ -69,9 +71,11 @@ async function ensureD1Ready(d1: D1Database, envJwtSecret?: string): Promise<str
   if (!cachedSchemaInit) {
     cachedSchemaInit = (async () => {
       const { results } = await d1
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('users', 'project_assets')")
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('users', 'project_assets', 'question_chat_messages')"
+        )
         .all<{ name: string }>()
-      if ((results?.length ?? 0) < 2) {
+      if ((results?.length ?? 0) < 3) {
         await d1.batch(SCHEMA_STATEMENTS.map((stmt) => d1.prepare(stmt)))
       }
       const cols = await d1.prepare('PRAGMA table_info(quiz_sessions)').all<{ name: string }>()
@@ -198,6 +202,18 @@ export async function createCloudflareDeps(
         return
       }
       const p = executeGradeAgentJob({ db, ai: aiConfig, storage }, params)
+      if (waitUntil) waitUntil(p)
+      else void p
+    },
+    dispatchChatJob: async (params) => {
+      if (env.CHAT_WORKFLOW) {
+        await env.CHAT_WORKFLOW.create({
+          id: `${params.assistantMessageId}-${Date.now()}`,
+          params,
+        })
+        return
+      }
+      const p = executeChatAgentJob({ db, ai: aiConfig, storage }, params)
       if (waitUntil) waitUntil(p)
       else void p
     },

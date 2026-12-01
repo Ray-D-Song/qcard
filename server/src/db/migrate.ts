@@ -170,6 +170,24 @@ CREATE TABLE IF NOT EXISTS project_assets (
 );
 
 CREATE INDEX IF NOT EXISTS idx_assets_project ON project_assets(project_id, user_id);
+
+CREATE TABLE IF NOT EXISTS question_chat_messages (
+  id TEXT PRIMARY KEY NOT NULL,
+  question_id TEXT NOT NULL REFERENCES quiz_questions(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL REFERENCES quiz_sessions(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'completed',
+  content TEXT NOT NULL DEFAULT '',
+  reasoning TEXT NOT NULL DEFAULT '',
+  images_json TEXT NOT NULL DEFAULT '[]',
+  error_message TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_qchat_question ON question_chat_messages(question_id, user_id, created_at);
 `
 
 export const SCHEMA_STATEMENTS: string[] = SCHEMA_DDL.trim()

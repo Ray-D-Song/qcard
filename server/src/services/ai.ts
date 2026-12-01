@@ -68,7 +68,8 @@ export interface AiToolRunner {
     target: ResolvedAiTarget,
     messages: AgentChatMessage[],
     tools: AgentToolDefinition[],
-    cfAiBinding?: SystemAiConfig['cfAiBinding']
+    cfAiBinding?: SystemAiConfig['cfAiBinding'],
+    options?: { maxTokens?: number }
   ): Promise<AgentTurnResult>
 }
 
@@ -447,12 +448,20 @@ function parseToolArgs(raw: unknown): Record<string, unknown> {
 
 function extractThinkSnippet(rawText: string): { cleanText: string; reasoning: string } {
   const thinks: string[] = []
-  const cleanText = rawText
+  let cleanText = rawText
     .replace(/<(?:think|thinking)>([\s\S]*?)<\/(?:think|thinking)>/gi, (_full, inner: string) => {
       if (inner.trim()) thinks.push(inner.trim())
       return ''
     })
     .trim()
+
+  // Handle truncated/unclosed <think> when max_tokens cuts off before </think>
+  const unclosedMatch = cleanText.match(/^<(?:think|thinking)>([\s\S]*)$/i)
+  if (unclosedMatch) {
+    if (unclosedMatch[1]?.trim()) thinks.push(unclosedMatch[1].trim())
+    cleanText = ''
+  }
+
   return {
     cleanText,
     reasoning: thinks.join('\n\n'),
@@ -524,7 +533,8 @@ function normalizeProviderResponse(resp: unknown): AgentTurnResult {
 }
 
 export const defaultAiToolRunner: AiToolRunner = {
-  async runTurn(target, messages, tools, cfAiBinding) {
+  async runTurn(target, messages, tools, cfAiBinding, options) {
+    const maxTokens = options?.maxTokens ?? 4096
     const openAiTools = tools.map((t) => ({
       type: 'function' as const,
       function: {
@@ -538,7 +548,7 @@ export const defaultAiToolRunner: AiToolRunner = {
       if (!cfAiBinding) throw new Error('Cloudflare AI binding 不可用')
       const payload: Record<string, unknown> = {
         messages,
-        max_tokens: 4096,
+        max_tokens: maxTokens,
         temperature: 0.3,
       }
       if (openAiTools.length > 0) payload.tools = openAiTools
@@ -558,7 +568,7 @@ export const defaultAiToolRunner: AiToolRunner = {
     const reqBody: Record<string, unknown> = {
       model: target.model,
       messages,
-      max_tokens: 4096,
+      max_tokens: maxTokens,
       temperature: 0.3,
     }
     if (openAiTools.length > 0) {
@@ -1901,9 +1911,38 @@ ${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
 
   const messages: AgentChatMessage[] = [{ role: 'system', content: systemPrompt }, ...chatMessages]
 
-  const result = await runner.runTurn(options.target, messages, [], options.cfAiBinding)
-  const reply = result.assistantText.trim()
-  const reasoning = (result.reasoningText ?? result.reasoningSnippet ?? '').trim()
+  const result = await runner.runTurn(options.target, messages, [], options.cfAiBinding, {
+    maxTokens: 8192,
+  })
+  let reply = result.assistantText.trim()
+  let reasoning = (result.reasoningText ?? result.reasoningSnippet ?? '').trim()
+
+  // If thinking tokens exhausted the first turn before outputting final text, prompt once for direct final answer
+  if (!reply && reasoning) {
+    const summaryTurn = await runner.runTurn(
+      options.target,
+      [
+        ...messages,
+        {
+          role: 'assistant',
+          content: `（初步思考：\n${reasoning.slice(0, 2500)}\n）`,
+        },
+        {
+          role: 'user',
+          content: '请直接根据以上分析，用清晰简洁的简体中文给出最终解答正文，不需要再输出思考过程。',
+        },
+      ],
+      [],
+      options.cfAiBinding,
+      { maxTokens: 2048 }
+    )
+    reply = summaryTurn.assistantText.trim()
+    if (!reply) {
+      reply = reasoning
+      reasoning = ''
+    }
+  }
+
   if (!reply) {
     throw new Error('AI 未返回有效回复，请重试')
   }

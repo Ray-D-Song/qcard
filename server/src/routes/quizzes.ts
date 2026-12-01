@@ -14,6 +14,7 @@ import {
   documents,
   memoryProfiles,
   projects,
+  questionChatMessages,
   quizQuestions,
   quizSessions,
 } from '../db/schema.js'
@@ -23,11 +24,10 @@ import { requireAuth } from '../middleware/auth.js'
 import {
   type AiToolRunner,
   aiEvaluateDiagnosticCoverage,
-  aiFollowUpQuestionChat,
   aiGenerateQuestionSuggestions,
   resolveUserAiTarget,
 } from '../services/ai.js'
-import { executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
+import { executeChatAgentJob, executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
 
 function normalizeProjectImageUrls(projectId: string, urls?: string[]): string[] {
   if (!Array.isArray(urls)) return []
@@ -544,11 +544,143 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
     return c.json({ hint: question.hint, hintViewed: true })
   })
 
+  routes.get('/quizzes/questions/:questionId/messages', async (c) => {
+    const { db } = c.get('deps')
+    const user = c.get('user')
+    const questionId = c.req.param('questionId')
+
+    const [question] = await db
+      .select({ id: quizQuestions.id })
+      .from(quizQuestions)
+      .where(and(eq(quizQuestions.id, questionId), eq(quizQuestions.userId, user.id)))
+      .limit(1)
+    if (!question) return c.json({ error: '题目不存在' }, 404)
+
+    const rows = await db
+      .select()
+      .from(questionChatMessages)
+      .where(and(eq(questionChatMessages.questionId, questionId), eq(questionChatMessages.userId, user.id)))
+      .orderBy(asc(questionChatMessages.createdAt))
+
+    const nowMs = Date.now()
+    const normalized = await Promise.all(
+      rows.map(async (row) => {
+        if (row.status === 'generating') {
+          const ts = Date.parse(row.updatedAt || row.createdAt)
+          if (Number.isFinite(ts) && nowMs - ts > STALE_TASK_MS) {
+            const timeoutMsg = '后台思考超时，请点击重试。'
+            await db
+              .update(questionChatMessages)
+              .set({ status: 'failed', errorMessage: timeoutMsg, updatedAt: nowIso() })
+              .where(eq(questionChatMessages.id, row.id))
+            return { ...row, status: 'failed' as const, errorMessage: timeoutMsg }
+          }
+        }
+        return row
+      })
+    )
+
+    return c.json({
+      messages: normalized.map((m) => ({
+        id: m.id,
+        role: m.role,
+        status: m.status,
+        content: m.content,
+        reasoning: m.reasoning,
+        images: JSON.parse(m.imagesJson || '[]') as string[],
+        errorMessage: m.errorMessage,
+        createdAt: m.createdAt,
+        updatedAt: m.updatedAt,
+      })),
+    })
+  })
+
+  routes.delete('/quizzes/questions/:questionId/messages', async (c) => {
+    const { db } = c.get('deps')
+    const user = c.get('user')
+    const questionId = c.req.param('questionId')
+
+    const [question] = await db
+      .select({ id: quizQuestions.id })
+      .from(quizQuestions)
+      .where(and(eq(quizQuestions.id, questionId), eq(quizQuestions.userId, user.id)))
+      .limit(1)
+    if (!question) return c.json({ error: '题目不存在' }, 404)
+
+    await db
+      .delete(questionChatMessages)
+      .where(and(eq(questionChatMessages.questionId, questionId), eq(questionChatMessages.userId, user.id)))
+
+    return c.json({ ok: true })
+  })
+
+  routes.post('/quizzes/questions/:questionId/messages/:messageId/retry', async (c) => {
+    const deps = c.get('deps')
+    const { db, ai, storage } = deps
+    const user = c.get('user')
+    const questionId = c.req.param('questionId')
+    const messageId = c.req.param('messageId')
+
+    const [msg] = await db
+      .select()
+      .from(questionChatMessages)
+      .where(
+        and(
+          eq(questionChatMessages.id, messageId),
+          eq(questionChatMessages.questionId, questionId),
+          eq(questionChatMessages.userId, user.id)
+        )
+      )
+      .limit(1)
+
+    if (!msg || msg.role !== 'assistant') return c.json({ error: '回复记录不存在' }, 404)
+    if (msg.status === 'generating') return c.json({ error: '正在思考生成中，请稍候' }, 400)
+
+    const updatedAt = nowIso()
+    await db
+      .update(questionChatMessages)
+      .set({
+        status: 'generating',
+        content: '',
+        reasoning: '',
+        errorMessage: '',
+        updatedAt,
+      })
+      .where(eq(questionChatMessages.id, msg.id))
+
+    const jobParams = { assistantMessageId: msg.id, questionId, userId: user.id }
+    if (deps.dispatchChatJob && !aiRunner) {
+      await deps.dispatchChatJob(jobParams)
+    } else {
+      const p = executeChatAgentJob({ db, ai, storage }, jobParams, undefined, aiRunner)
+      if (deps.waitUntil) deps.waitUntil(p)
+      else void p
+    }
+
+    return c.json(
+      {
+        message: {
+          id: msg.id,
+          role: 'assistant' as const,
+          status: 'generating' as const,
+          content: '',
+          reasoning: '',
+          images: [],
+          errorMessage: '',
+          createdAt: msg.createdAt,
+          updatedAt,
+        },
+      },
+      202
+    )
+  })
+
   routes.post(
     '/quizzes/questions/:questionId/chat',
     zValidator('json', QuestionFollowUpInputSchema),
     async (c) => {
-      const { db, ai, storage } = c.get('deps')
+      const deps = c.get('deps')
+      const { db, ai, storage } = deps
       const user = c.get('user')
       const questionId = c.req.param('questionId')
       const body = c.req.valid('json')
@@ -571,31 +703,6 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
       if (session.status !== 'completed') {
         return c.json({ error: '测验尚未批改完成，暂不可追问' }, 400)
       }
-
-      const [project] = await db
-        .select()
-        .from(projects)
-        .where(and(eq(projects.id, question.projectId), eq(projects.userId, user.id)))
-        .limit(1)
-
-      const allChunks = await db
-        .select({
-          chunkIndex: documentChunks.chunkIndex,
-          heading: documentChunks.heading,
-          content: documentChunks.content,
-        })
-        .from(documentChunks)
-        .where(eq(documentChunks.projectId, question.projectId))
-        .orderBy(asc(documentChunks.chunkIndex))
-        .limit(60)
-
-      const conceptLower = question.conceptName.toLowerCase()
-      const matched = allChunks.filter(
-        (ch) =>
-          ch.heading.toLowerCase().includes(conceptLower) ||
-          ch.content.toLowerCase().includes(conceptLower)
-      )
-      const contextChunks = matched.length > 0 ? matched.slice(0, 4) : allChunks.slice(0, 3)
 
       let target
       try {
@@ -621,68 +728,125 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
         )
       }
 
-      let rawQuestionImages: string[] = []
-      try {
-        const parsed = JSON.parse(question.userImagesJson || '[]')
-        if (Array.isArray(parsed)) rawQuestionImages = parsed.filter((u): u is string => typeof u === 'string')
-      } catch {
-        rawQuestionImages = []
+      const existingRows = await db
+        .select({
+          id: questionChatMessages.id,
+          status: questionChatMessages.status,
+          updatedAt: questionChatMessages.updatedAt,
+          createdAt: questionChatMessages.createdAt,
+        })
+        .from(questionChatMessages)
+        .where(and(eq(questionChatMessages.questionId, questionId), eq(questionChatMessages.userId, user.id)))
+
+      const activeGenerating = existingRows.find((r) => {
+        if (r.status !== 'generating') return false
+        const ts = Date.parse(r.updatedAt || r.createdAt)
+        return !Number.isFinite(ts) || Date.now() - ts <= STALE_TASK_MS
+      })
+      if (activeGenerating) {
+        return c.json({ error: '上一条追问仍在思考生成中，请稍候' }, 409)
       }
 
-      const questionAnswerImages =
-        target.supportsVision && rawQuestionImages.length > 0
-          ? await resolveProjectImagesToDataUris({
-              db,
-              storage,
-              userId: user.id,
-              projectId: question.projectId,
-              imageUrls: rawQuestionImages,
-            })
-          : []
+      // If no server history yet and client passed multiple prior turns, seed prior completed turns cleanly
+      const baseMs = Date.now()
+      if (existingRows.length === 0 && body.messages.length > 1) {
+        for (let i = 0; i < body.messages.length - 1; i++) {
+          const item = body.messages[i]!
+          const ts = new Date(baseMs - (body.messages.length - i) * 10).toISOString()
+          const cleanedImages = normalizeProjectImageUrls(question.projectId, item.images)
+          await db.insert(questionChatMessages).values({
+            id: newId(),
+            questionId,
+            sessionId: question.sessionId,
+            projectId: question.projectId,
+            userId: user.id,
+            role: item.role,
+            status: 'completed',
+            content: item.content,
+            reasoning: '',
+            imagesJson: JSON.stringify(cleanedImages),
+            errorMessage: '',
+            createdAt: ts,
+            updatedAt: ts,
+          })
+        }
+      }
 
-      const resolvedHistory = await Promise.all(
-        body.messages.map(async (m) => {
-          const urls = m.role === 'user' && m.images?.length ? m.images : []
-          const resolved =
-            target.supportsVision && urls.length > 0
-              ? await resolveProjectImagesToDataUris({
-                  db,
-                  storage,
-                  userId: user.id,
-                  projectId: question.projectId,
-                  imageUrls: urls,
-                })
-              : []
-          return {
-            role: m.role,
-            content: m.content,
-            imageDataUris: resolved.map((r) => r.dataUri),
-          }
-        })
-      )
+      const lastMsg = body.messages[body.messages.length - 1]!
+      const userImages = normalizeProjectImageUrls(question.projectId, lastMsg.images)
+      const userIdMsg = newId()
+      const assistantIdMsg = newId()
+      const userTs = new Date(baseMs).toISOString()
+      const assistantTs = new Date(baseMs + 1).toISOString()
 
-      const { reply, reasoning } = await aiFollowUpQuestionChat({
-        target,
-        cfAiBinding: ai.cfAiBinding,
-        runner: aiRunner,
-        projectTitle: project?.title ?? '学习项目',
-        question: {
-          conceptName: question.conceptName,
-          questionType: question.questionType,
-          prompt: question.prompt,
-          options: JSON.parse(question.optionsJson || '[]') as string[],
-          correctAnswer: question.correctAnswer,
-          userAnswer: question.userAnswer ?? '',
-          userImageDataUris: questionAnswerImages.map((r) => r.dataUri),
-          isCorrect: Boolean(question.isCorrect),
-          aiGradingNote: question.aiGradingNote ?? '',
-          explanation: question.explanation ?? '',
-        },
-        contextChunks,
-        history: resolvedHistory,
+      await db.insert(questionChatMessages).values({
+        id: userIdMsg,
+        questionId,
+        sessionId: question.sessionId,
+        projectId: question.projectId,
+        userId: user.id,
+        role: 'user',
+        status: 'completed',
+        content: lastMsg.content,
+        reasoning: '',
+        imagesJson: JSON.stringify(userImages),
+        errorMessage: '',
+        createdAt: userTs,
+        updatedAt: userTs,
       })
 
-      return c.json({ reply, ...(reasoning ? { reasoning } : {}) })
+      await db.insert(questionChatMessages).values({
+        id: assistantIdMsg,
+        questionId,
+        sessionId: question.sessionId,
+        projectId: question.projectId,
+        userId: user.id,
+        role: 'assistant',
+        status: 'generating',
+        content: '',
+        reasoning: '',
+        imagesJson: '[]',
+        errorMessage: '',
+        createdAt: assistantTs,
+        updatedAt: assistantTs,
+      })
+
+      const jobParams = { assistantMessageId: assistantIdMsg, questionId, userId: user.id }
+      if (deps.dispatchChatJob && !aiRunner) {
+        await deps.dispatchChatJob(jobParams)
+      } else {
+        const p = executeChatAgentJob({ db, ai, storage }, jobParams, undefined, aiRunner)
+        if (deps.waitUntil) deps.waitUntil(p)
+        else void p
+      }
+
+      return c.json(
+        {
+          userMessage: {
+            id: userIdMsg,
+            role: 'user' as const,
+            status: 'completed' as const,
+            content: lastMsg.content,
+            reasoning: '',
+            images: userImages,
+            errorMessage: '',
+            createdAt: userTs,
+            updatedAt: userTs,
+          },
+          assistantMessage: {
+            id: assistantIdMsg,
+            role: 'assistant' as const,
+            status: 'generating' as const,
+            content: '',
+            reasoning: '',
+            images: [],
+            errorMessage: '',
+            createdAt: assistantTs,
+            updatedAt: assistantTs,
+          },
+        },
+        202
+      )
     }
   )
 

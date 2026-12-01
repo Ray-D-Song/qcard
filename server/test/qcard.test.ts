@@ -275,6 +275,33 @@ async function waitForQuizReady(
   return waitForQuizStatus(app, sessionId, cookie, 'generating')
 }
 
+async function waitForChatReply(
+  app: ReturnType<typeof createApp>,
+  questionId: string,
+  assistantMessageId: string,
+  cookie: string
+) {
+  for (let i = 0; i < 60; i++) {
+    const res = await app.request(`/api/quizzes/questions/${questionId}/messages`, {
+      headers: { Cookie: cookie },
+    })
+    const data = (await res.json()) as {
+      messages: Array<{
+        id: string
+        role: string
+        status: string
+        content: string
+        reasoning: string
+        errorMessage: string
+      }>
+    }
+    const target = data.messages.find((m) => m.id === assistantMessageId)
+    if (target && target.status !== 'generating') return target
+    await new Promise((r) => setTimeout(r, 15))
+  }
+  throw new Error('Timed out waiting for chat job')
+}
+
 describe('QCard POC End-to-End', () => {
   it('enforces first-user admin, registration toggle, and tenant isolation', async () => {
     const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
@@ -437,11 +464,13 @@ describe('QCard POC End-to-End', () => {
         messages: [{ role: 'user', content: '为什么不是所有节点都接收写请求？' }],
       }),
     })
-    expect(chatRes.status).toBe(200)
-    const chatData = (await chatRes.json()) as { reply: string; reasoning?: string }
-    expect(chatData.reply).toContain('Raft')
-    expect(chatData.reasoning).toContain('核心约束')
-    expect((chatData.reasoning ?? '').length).toBeGreaterThan(240)
+    expect(chatRes.status).toBe(202)
+    const chatQueued = (await chatRes.json()) as { assistantMessage: { id: string } }
+    const chatDone = await waitForChatReply(app, q1Data.questions[1]!.id, chatQueued.assistantMessage.id, cookie)
+    expect(chatDone.status).toBe('completed')
+    expect(chatDone.content).toContain('Raft')
+    expect(chatDone.reasoning).toContain('核心约束')
+    expect(chatDone.reasoning.length).toBeGreaterThan(240)
 
     const saveMyAi = await app.request('/api/auth/me/ai-config', {
       method: 'PUT',
@@ -1029,9 +1058,11 @@ describe('QCard POC End-to-End', () => {
         messages: [{ role: 'user', content: '请检查我这两张图里的推导过程', images: [asset.url] }],
       }),
     })
-    expect(chatRes.status).toBe(200)
-    const chatData = (await chatRes.json()) as { reply: string }
-    expect(chatData.reply).toContain('手写推导')
+    expect(chatRes.status).toBe(202)
+    const chatQueued = (await chatRes.json()) as { assistantMessage: { id: string } }
+    const chatDone = await waitForChatReply(app, qId, chatQueued.assistantMessage.id, cookie)
+    expect(chatDone.status).toBe('completed')
+    expect(chatDone.content).toContain('手写推导')
     expect(chatImageUrlsCount).toBe(2)
 
     // Switching personal config to CF text-only model auto-disables vision & rejects chat images

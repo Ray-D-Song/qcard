@@ -107,6 +107,18 @@ export interface FlashcardItem {
   intervals: Record<ReviewRating, string>
 }
 
+export interface QuestionChatMessageItem {
+  id: string
+  role: 'user' | 'assistant'
+  status: 'completed' | 'generating' | 'failed'
+  content: string
+  reasoning?: string
+  images?: string[]
+  errorMessage?: string
+  createdAt: string
+  updatedAt: string
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData
   const res = await fetch(`/api${path}`, {
@@ -333,12 +345,28 @@ export const api = {
     request<{ hint: string; hintViewed: boolean }>(`/quizzes/questions/${questionId}/hint`, {
       method: 'POST',
     }),
-  chatQuestionFollowUp: (questionId: string, messages: QuestionFollowUpMessage[], signal?: AbortSignal) =>
-    request<{ reply: string; reasoning?: string }>(`/quizzes/questions/${questionId}/chat`, {
-      method: 'POST',
-      body: JSON.stringify({ messages }),
+  getQuestionMessages: (questionId: string, signal?: AbortSignal) =>
+    request<{ messages: QuestionChatMessageItem[] }>(`/quizzes/questions/${questionId}/messages`, {
       signal,
     }),
+  clearQuestionMessages: (questionId: string) =>
+    request<{ ok: boolean }>(`/quizzes/questions/${questionId}/messages`, {
+      method: 'DELETE',
+    }),
+  retryQuestionChatMessage: (questionId: string, messageId: string) =>
+    request<{ message: QuestionChatMessageItem }>(
+      `/quizzes/questions/${questionId}/messages/${messageId}/retry`,
+      { method: 'POST' }
+    ),
+  chatQuestionFollowUp: (questionId: string, messages: QuestionFollowUpMessage[], signal?: AbortSignal) =>
+    request<{ userMessage: QuestionChatMessageItem; assistantMessage: QuestionChatMessageItem }>(
+      `/quizzes/questions/${questionId}/chat`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ messages }),
+        signal,
+      }
+    ),
   getQuestionSuggestions: (questionId: string, signal?: AbortSignal) =>
     request<{ suggestions: string[]; model: string }>(`/quizzes/questions/${questionId}/suggestions`, {
       signal,

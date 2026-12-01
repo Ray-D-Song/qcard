@@ -1,7 +1,6 @@
 import {
   AssistantRuntimeProvider,
   AuiIf,
-  type ChatModelAdapter,
   ComposerPrimitive,
   type ImageMessagePart,
   MessagePrimitive,
@@ -10,21 +9,22 @@ import {
   type ThreadMessageLike,
   useAui,
   useAuiState,
-  useLocalRuntime,
+  useExternalStoreRuntime,
 } from '@assistant-ui/react'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
-import { Brain, ChevronDown, ImagePlus, Loader2, RotateCcw, Send, Square, X } from 'lucide-react'
+import { Brain, ChevronDown, ImagePlus, Loader2, RefreshCw, RotateCcw, Send, X } from 'lucide-react'
 import * as React from 'react'
 import remarkGfm from 'remark-gfm'
 import { ImageLightbox } from '@/components/ImageUploadZone'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@/contexts/AuthContext'
-import { type QuizQuestionItem, api } from '@/lib/api'
+import { type QuestionChatMessageItem, type QuizQuestionItem, api } from '@/lib/api'
+import { getCached, invalidateCached, setCached } from '@/lib/cache'
 import { extractImageFilesFromDataTransfer, uploadPreparedImage } from '@/lib/image-upload'
 import { cn } from '@/lib/utils'
 
-interface StoredChatMessage {
+interface LegacyStoredMessage {
   role: 'user' | 'assistant'
   content: string
   reasoning?: string
@@ -39,33 +39,37 @@ interface PendingChatImage {
   error?: string
 }
 
-function getStorageKey(questionId: string) {
+function getLegacyStorageKey(questionId: string) {
   return `qcard_qchat_${questionId}`
 }
 
-function loadStoredMessages(questionId: string): StoredChatMessage[] {
+function loadLegacyMessages(questionId: string): QuestionChatMessageItem[] {
   try {
-    const raw = window.localStorage.getItem(getStorageKey(questionId))
+    const raw = window.localStorage.getItem(getLegacyStorageKey(questionId))
     if (!raw) return []
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (item): item is StoredChatMessage =>
-        Boolean(item) &&
-        typeof item === 'object' &&
-        ((item as StoredChatMessage).role === 'user' || (item as StoredChatMessage).role === 'assistant') &&
-        typeof (item as StoredChatMessage).content === 'string'
-    )
+    const now = new Date().toISOString()
+    return parsed
+      .filter(
+        (item): item is LegacyStoredMessage =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          ((item as LegacyStoredMessage).role === 'user' || (item as LegacyStoredMessage).role === 'assistant') &&
+          typeof (item as LegacyStoredMessage).content === 'string'
+      )
+      .map((item, idx) => ({
+        id: `legacy-${idx}`,
+        role: item.role,
+        status: 'completed' as const,
+        content: item.content,
+        reasoning: item.reasoning,
+        images: item.images,
+        createdAt: now,
+        updatedAt: now,
+      }))
   } catch {
     return []
-  }
-}
-
-function saveStoredMessages(questionId: string, messages: StoredChatMessage[]) {
-  try {
-    window.localStorage.setItem(getStorageKey(questionId), JSON.stringify(messages))
-  } catch {
-    // Ignore storage quota errors
   }
 }
 
@@ -111,9 +115,8 @@ function ReasoningBlock({ text }: ReasoningMessagePartProps) {
   )
 }
 
-function extractMessageParts(parts: readonly { type: string; text?: string; image?: string }[]): {
+function extractAppendParts(parts: readonly { type: string; text?: string; image?: string }[]): {
   content: string
-  reasoning: string
   images: string[]
 } {
   const content = parts
@@ -121,15 +124,10 @@ function extractMessageParts(parts: readonly { type: string; text?: string; imag
     .map((p) => p.text!)
     .join('\n')
     .trim()
-  const reasoning = parts
-    .filter((p) => p.type === 'reasoning' && typeof p.text === 'string')
-    .map((p) => p.text!)
-    .join('\n\n')
-    .trim()
   const images = parts
     .filter((p) => p.type === 'image' && typeof p.image === 'string')
     .map((p) => p.image!)
-  return { content, reasoning, images }
+  return { content, images }
 }
 
 const suggestionsCache = new Map<string, string[]>()
@@ -147,6 +145,49 @@ function getFallbackSuggestions(question: QuizQuestionItem): string[] {
       ]
 }
 
+function convertToThreadMessage(m: QuestionChatMessageItem): ThreadMessageLike {
+  if (m.role === 'user') {
+    const parts: Array<{ type: 'text'; text: string } | { type: 'image'; image: string }> = []
+    if (m.content) parts.push({ type: 'text', text: m.content })
+    for (const url of m.images ?? []) {
+      parts.push({ type: 'image', image: url })
+    }
+    return {
+      id: m.id,
+      role: 'user',
+      content: parts.length > 0 ? parts : [{ type: 'text', text: '' }],
+    }
+  }
+
+  if (m.status === 'generating') {
+    return {
+      id: m.id,
+      role: 'assistant',
+      content: [],
+      status: { type: 'running' },
+    }
+  }
+
+  if (m.status === 'failed') {
+    return {
+      id: m.id,
+      role: 'assistant',
+      content: [{ type: 'text', text: '' }],
+      status: { type: 'incomplete', reason: 'error', error: m.errorMessage || '请求失败' },
+    }
+  }
+
+  const parts: Array<{ type: 'reasoning'; text: string } | { type: 'text'; text: string }> = []
+  if (m.reasoning) parts.push({ type: 'reasoning', text: m.reasoning })
+  parts.push({ type: 'text', text: m.content })
+  return {
+    id: m.id,
+    role: 'assistant',
+    content: parts,
+    status: { type: 'complete', reason: 'stop' },
+  }
+}
+
 function QuestionFollowUpBody({
   projectId,
   question,
@@ -154,6 +195,10 @@ function QuestionFollowUpBody({
   supportsVision,
   suggestions,
   loadingSuggestions,
+  chatMessages,
+  loadingHistory,
+  elapsedSec,
+  onRetryMessage,
   onClear,
   onClose,
 }: {
@@ -163,6 +208,10 @@ function QuestionFollowUpBody({
   supportsVision: boolean
   suggestions: string[]
   loadingSuggestions: boolean
+  chatMessages: QuestionChatMessageItem[]
+  loadingHistory: boolean
+  elapsedSec: number
+  onRetryMessage: (messageId: string) => void
   onClear: () => void
   onClose: () => void
 }) {
@@ -179,6 +228,12 @@ function QuestionFollowUpBody({
   const [isDragging, setIsDragging] = React.useState(false)
   const [uploadError, setUploadError] = React.useState('')
   const [lightboxSrc, setLightboxSrc] = React.useState<string | null>(null)
+
+  const messagesById = React.useMemo(() => {
+    const map = new Map<string, QuestionChatMessageItem>()
+    for (const m of chatMessages) map.set(m.id, m)
+    return map
+  }, [chatMessages])
 
   React.useEffect(() => {
     return () => {
@@ -391,7 +446,7 @@ function QuestionFollowUpBody({
       <ThreadPrimitive.Viewport className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
         <AuiIf condition={(s) => s.thread.isEmpty}>
           <div className="py-2 space-y-2.5">
-            {loadingSuggestions ? (
+            {loadingSuggestions || loadingHistory ? (
               <div className="space-y-2.5" aria-hidden="true">
                 <div className="h-3.5 w-14 rounded bg-muted animate-pulse" />
                 <div className="flex flex-col gap-1.5">
@@ -426,34 +481,55 @@ function QuestionFollowUpBody({
         </AuiIf>
 
         <ThreadPrimitive.Messages>
-          {({ message }) => (
-            <MessagePrimitive.Root
-              className={cn('flex w-full', message.role === 'user' ? 'justify-end' : 'justify-start')}
-            >
-              {message.role === 'user' ? (
-                <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-primary text-primary-foreground px-3.5 py-2 text-sm leading-relaxed shadow-xs space-y-1">
-                  <MessagePrimitive.Parts components={{ Image: UserImagePart }} />
-                </div>
-              ) : (
-                <div className="max-w-[92%] rounded-2xl rounded-bl-sm border bg-secondary/50 text-foreground px-3.5 py-2.5 shadow-xs space-y-1.5">
-                  <AuiIf condition={(s) => s.message.status?.type === 'running' && s.message.content.length === 0}>
-                    <div className="flex items-center gap-2 text-xs text-muted-foreground py-0.5">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                      <span>AI 助教思考中...</span>
-                    </div>
-                  </AuiIf>
-                  <MessagePrimitive.Parts
-                    components={{ Text: MarkdownText, Image: UserImagePart, Reasoning: ReasoningBlock }}
-                  />
-                  <MessagePrimitive.Error>
-                    <div className="text-xs text-destructive pt-1">
-                      请求失败，请检查 AI 配置后重试。
-                    </div>
-                  </MessagePrimitive.Error>
-                </div>
-              )}
-            </MessagePrimitive.Root>
-          )}
+          {({ message }) => {
+            const rawMsg = messagesById.get(message.id)
+            return (
+              <MessagePrimitive.Root
+                className={cn('flex w-full', message.role === 'user' ? 'justify-end' : 'justify-start')}
+              >
+                {message.role === 'user' ? (
+                  <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-primary text-primary-foreground px-3.5 py-2 text-sm leading-relaxed shadow-xs space-y-1">
+                    <MessagePrimitive.Parts components={{ Image: UserImagePart }} />
+                  </div>
+                ) : (
+                  <div className="max-w-[92%] rounded-2xl rounded-bl-sm border bg-secondary/50 text-foreground px-3.5 py-2.5 shadow-xs space-y-1.5">
+                    {rawMsg?.status === 'generating' ? (
+                      <div className="space-y-1 py-0.5">
+                        <div className="flex items-center gap-2 text-xs font-medium text-foreground">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />
+                          <span>AI 助教正在后台深度思考... · {elapsedSec}s</span>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          已提交持久工作流执行，刷新或收起对话框后可恢复结果
+                        </p>
+                      </div>
+                    ) : rawMsg?.status === 'failed' ? (
+                      <div className="space-y-2 py-0.5">
+                        <div className="text-xs text-destructive leading-relaxed break-words">
+                          {rawMsg.errorMessage || '请求失败，请检查 AI 配置后重试。'}
+                        </div>
+                        {!rawMsg.id.startsWith('temp-') && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2.5 text-xs gap-1"
+                            onClick={() => onRetryMessage(rawMsg.id)}
+                          >
+                            <RefreshCw className="h-3 w-3" /> 重新生成
+                          </Button>
+                        )}
+                      </div>
+                    ) : (
+                      <MessagePrimitive.Parts
+                        components={{ Text: MarkdownText, Image: UserImagePart, Reasoning: ReasoningBlock }}
+                      />
+                    )}
+                  </div>
+                )}
+              </MessagePrimitive.Root>
+            )
+          }}
         </ThreadPrimitive.Messages>
       </ThreadPrimitive.Viewport>
 
@@ -542,24 +618,15 @@ function QuestionFollowUpBody({
               className="flex-1 max-h-28 resize-none bg-transparent text-sm outline-none placeholder:text-muted-foreground py-1"
             />
 
-            {!isRunning ? (
-              <button
-                type="button"
-                aria-label="发送"
-                disabled={!canSend}
-                onClick={handleSend}
-                className="h-8 w-8 rounded-lg bg-primary text-primary-foreground flex items-center justify-center shrink-0 hover:bg-primary/90 disabled:opacity-40 cursor-pointer transition-colors"
-              >
-                <Send className="h-3.5 w-3.5" />
-              </button>
-            ) : (
-              <ComposerPrimitive.Cancel
-                aria-label="停止"
-                className="h-8 w-8 rounded-lg bg-destructive text-white flex items-center justify-center shrink-0 hover:bg-destructive/90 cursor-pointer transition-colors"
-              >
-                <Square className="h-3 w-3 fill-current" />
-              </ComposerPrimitive.Cancel>
-            )}
+            <button
+              type="button"
+              aria-label="发送"
+              disabled={!canSend}
+              onClick={handleSend}
+              className="h-8 w-8 rounded-lg bg-primary text-primary-foreground flex items-center justify-center shrink-0 hover:bg-primary/90 disabled:opacity-40 cursor-pointer transition-colors"
+            >
+              {isRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+            </button>
           </div>
         </ComposerPrimitive.Root>
       </div>
@@ -573,17 +640,26 @@ function QuestionFollowUpThread({
   projectId,
   question,
   questionIndex,
-  onClear,
   onClose,
 }: {
   projectId: string
   question: QuizQuestionItem
   questionIndex: number
-  onClear: () => void
   onClose: () => void
 }) {
   const { capabilities } = useAuth()
   const supportsVision = capabilities.supportsVision
+  const chatCacheKey = `qchat:${question.id}`
+  const initialCached = getCached<QuestionChatMessageItem[]>(chatCacheKey)
+
+  const [chatMessages, setChatMessages] = React.useState<QuestionChatMessageItem[]>(
+    () => initialCached ?? loadLegacyMessages(question.id)
+  )
+  const chatMessagesRef = React.useRef(chatMessages)
+  chatMessagesRef.current = chatMessages
+
+  const [loadingHistory, setLoadingHistory] = React.useState(() => initialCached === undefined)
+  const [elapsedSec, setElapsedSec] = React.useState(0)
 
   const [suggestions, setSuggestions] = React.useState<string[]>(
     () => suggestionsCache.get(question.id) ?? []
@@ -591,6 +667,41 @@ function QuestionFollowUpThread({
   const [loadingSuggestions, setLoadingSuggestions] = React.useState(
     () => !suggestionsCache.has(question.id)
   )
+
+  const refreshMessages = React.useCallback(
+    async (signal?: AbortSignal) => {
+      const res = await api.getQuestionMessages(question.id, signal)
+      if (res.messages.length > 0) {
+        setChatMessages(res.messages)
+        setCached(chatCacheKey, res.messages)
+        try {
+          window.localStorage.removeItem(getLegacyStorageKey(question.id))
+        } catch {
+          // Ignore storage errors
+        }
+      } else {
+        const legacy = loadLegacyMessages(question.id)
+        if (legacy.length > 0) {
+          setChatMessages(legacy)
+        } else {
+          setChatMessages([])
+          setCached(chatCacheKey, [])
+        }
+      }
+      return res.messages
+    },
+    [question.id, chatCacheKey]
+  )
+
+  React.useEffect(() => {
+    const controller = new AbortController()
+    refreshMessages(controller.signal)
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingHistory(false)
+      })
+    return () => controller.abort()
+  }, [refreshMessages])
 
   React.useEffect(() => {
     const cached = suggestionsCache.get(question.id)
@@ -620,65 +731,136 @@ function QuestionFollowUpThread({
     return () => controller.abort()
   }, [question])
 
-  const initialMessages = React.useMemo<ThreadMessageLike[]>(() => {
-    return loadStoredMessages(question.id).map((m) => {
-      const parts: Array<
-        { type: 'reasoning'; text: string } | { type: 'text'; text: string } | { type: 'image'; image: string }
-      > = []
-      if (m.reasoning) parts.push({ type: 'reasoning', text: m.reasoning })
-      if (m.content) parts.push({ type: 'text', text: m.content })
-      for (const url of m.images ?? []) {
-        parts.push({ type: 'image', image: url })
-      }
-      return {
-        role: m.role,
-        content: parts.length > 0 ? parts : [{ type: 'text', text: '' }],
-      }
-    })
-  }, [question.id])
+  const generatingMsg = chatMessages.find((m) => m.status === 'generating')
+  const isGenerating = Boolean(generatingMsg)
 
-  const adapter = React.useMemo<ChatModelAdapter>(
-    () => ({
-      async run({ messages, abortSignal }) {
-        const storedHistory: StoredChatMessage[] = messages
-          .filter((m): m is typeof m & { role: 'user' | 'assistant' } => m.role === 'user' || m.role === 'assistant')
-          .map((m) => {
-            const { content, reasoning, images } = extractMessageParts(
-              m.content as readonly { type: string; text?: string; image?: string }[]
-            )
-            return {
-              role: m.role,
-              content,
-              ...(reasoning ? { reasoning } : {}),
-              ...(images.length > 0 ? { images } : {}),
-            }
-          })
-          .filter((m) => m.content.length > 0 || (m.images && m.images.length > 0))
+  // Poll every 1s while background ChatWorkflow is executing
+  React.useEffect(() => {
+    if (!isGenerating) return
+    const timer = window.setInterval(() => {
+      void refreshMessages().catch(() => {})
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [isGenerating, refreshMessages])
 
-        const apiHistory = storedHistory.map((m) => ({
+  React.useEffect(() => {
+    if (!generatingMsg) {
+      setElapsedSec(0)
+      return
+    }
+    const startMs = Date.parse(generatingMsg.createdAt) || Date.now()
+    const update = () => setElapsedSec(Math.max(0, Math.round((Date.now() - startMs) / 1000)))
+    update()
+    const timer = window.setInterval(update, 1000)
+    return () => window.clearInterval(timer)
+  }, [generatingMsg])
+
+  const handleNewMessage = React.useCallback(
+    async (appendMessage: { content: readonly { type: string; text?: string; image?: string }[] }) => {
+      const { content, images } = extractAppendParts(appendMessage.content)
+      if (!content && images.length === 0) return
+
+      const now = new Date().toISOString()
+      const tempUserId = `temp-user-${Date.now()}`
+      const tempAssistantId = `temp-assistant-${Date.now()}`
+
+      const completedHistory = chatMessagesRef.current
+        .filter((m) => m.status === 'completed' && (m.content.trim().length > 0 || (m.images?.length ?? 0) > 0))
+        .map((m) => ({
           role: m.role,
           content: m.content,
-          ...(m.images ? { images: m.images } : {}),
+          ...(m.images && m.images.length > 0 ? { images: m.images } : {}),
         }))
 
-        const { reply, reasoning } = await api.chatQuestionFollowUp(question.id, apiHistory, abortSignal)
-        saveStoredMessages(question.id, [
-          ...storedHistory,
-          { role: 'assistant', content: reply, ...(reasoning ? { reasoning } : {}) },
-        ])
+      const newTurn = {
+        role: 'user' as const,
+        content,
+        ...(images.length > 0 ? { images } : {}),
+      }
 
-        return {
-          content: [
-            ...(reasoning ? [{ type: 'reasoning' as const, text: reasoning }] : []),
-            { type: 'text' as const, text: reply },
-          ],
-        }
-      },
-    }),
-    [question.id]
+      const optimisticUser: QuestionChatMessageItem = {
+        id: tempUserId,
+        role: 'user',
+        status: 'completed',
+        content,
+        images,
+        createdAt: now,
+        updatedAt: now,
+      }
+      const optimisticAssistant: QuestionChatMessageItem = {
+        id: tempAssistantId,
+        role: 'assistant',
+        status: 'generating',
+        content: '',
+        createdAt: now,
+        updatedAt: now,
+      }
+
+      setChatMessages((prev) => [...prev, optimisticUser, optimisticAssistant])
+
+      try {
+        const res = await api.chatQuestionFollowUp(question.id, [...completedHistory, newTurn])
+        setChatMessages((prev) => {
+          const filtered = prev.filter((m) => m.id !== tempUserId && m.id !== tempAssistantId)
+          const next = [...filtered, res.userMessage, res.assistantMessage]
+          setCached(chatCacheKey, next)
+          return next
+        })
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : '发送失败，请重试'
+        setChatMessages((prev) =>
+          prev.map((m) =>
+            m.id === tempAssistantId ? { ...m, status: 'failed', errorMessage: errMsg } : m
+          )
+        )
+      }
+    },
+    [question.id, chatCacheKey]
   )
 
-  const runtime = useLocalRuntime(adapter, { initialMessages })
+  const handleRetryMessage = React.useCallback(
+    async (messageId: string) => {
+      setChatMessages((prev) =>
+        prev.map((m) =>
+          m.id === messageId
+            ? { ...m, status: 'generating', content: '', reasoning: '', errorMessage: '' }
+            : m
+        )
+      )
+      try {
+        const res = await api.retryQuestionChatMessage(question.id, messageId)
+        setChatMessages((prev) => {
+          const next = prev.map((m) => (m.id === messageId ? res.message : m))
+          setCached(chatCacheKey, next)
+          return next
+        })
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : '重试失败'
+        setChatMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, status: 'failed', errorMessage: errMsg } : m))
+        )
+      }
+    },
+    [question.id, chatCacheKey]
+  )
+
+  const handleClear = React.useCallback(async () => {
+    setChatMessages([])
+    invalidateCached(chatCacheKey)
+    try {
+      window.localStorage.removeItem(getLegacyStorageKey(question.id))
+    } catch {
+      // Ignore storage errors
+    }
+    await api.clearQuestionMessages(question.id).catch(() => {})
+  }, [question.id, chatCacheKey])
+
+  const runtime = useExternalStoreRuntime({
+    messages: chatMessages,
+    isRunning: isGenerating,
+    convertMessage: convertToThreadMessage,
+    onNew: handleNewMessage,
+  })
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -689,7 +871,11 @@ function QuestionFollowUpThread({
         supportsVision={supportsVision}
         suggestions={suggestions}
         loadingSuggestions={loadingSuggestions}
-        onClear={onClear}
+        chatMessages={chatMessages}
+        loadingHistory={loadingHistory}
+        elapsedSec={elapsedSec}
+        onRetryMessage={(id) => void handleRetryMessage(id)}
+        onClear={() => void handleClear()}
         onClose={onClose}
       />
     </AssistantRuntimeProvider>
@@ -707,24 +893,12 @@ export function QuestionFollowUpChat({
   questionIndex: number
   onClose: () => void
 }) {
-  const [resetNonce, setResetNonce] = React.useState(0)
-
-  const handleClear = React.useCallback(() => {
-    try {
-      window.localStorage.removeItem(getStorageKey(question.id))
-    } catch {
-      // Ignore storage errors
-    }
-    setResetNonce((n) => n + 1)
-  }, [question.id])
-
   return (
     <QuestionFollowUpThread
-      key={`${question.id}-${resetNonce}`}
+      key={question.id}
       projectId={projectId}
       question={question}
       questionIndex={questionIndex}
-      onClear={handleClear}
       onClose={onClose}
     />
   )

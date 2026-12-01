@@ -1,12 +1,13 @@
 import type { AgentStepLog, MemoryProfileData, QuizMode } from '@qcard/shared'
-import { and, asc, eq } from 'drizzle-orm'
-import type { GradeJobParams, QuizJobParams, RuntimeContextDeps } from '../adapters/types.js'
+import { and, asc, eq, lte } from 'drizzle-orm'
+import type { ChatJobParams, GradeJobParams, QuizJobParams, RuntimeContextDeps } from '../adapters/types.js'
 import {
   documentChunks,
   documents,
   memoryProfileRevisions,
   memoryProfiles,
   projects,
+  questionChatMessages,
   quizQuestions,
   quizSessions,
 } from '../db/schema.js'
@@ -16,6 +17,7 @@ import {
   type AgentStepExecutor,
   type AiToolRunner,
   aiEvaluateAndReviseProfile,
+  aiFollowUpQuestionChat,
   resolveUserAiTarget,
   runQuizAgent,
 } from '../services/ai.js'
@@ -373,5 +375,181 @@ export async function executeGradeAgentJob(
         generationLogJson: JSON.stringify(revertedLogs),
       })
       .where(eq(quizSessions.id, params.sessionId))
+  }
+}
+
+export async function executeChatAgentJob(
+  deps: Pick<RuntimeContextDeps, 'db' | 'ai' | 'storage'>,
+  params: ChatJobParams,
+  stepExecutor?: AgentStepExecutor,
+  aiToolRunner?: AiToolRunner
+): Promise<void> {
+  const { db, ai, storage } = deps
+  const stepExec: AgentStepExecutor = stepExecutor ?? {
+    do: async (_name, fn) => fn(),
+  }
+
+  try {
+    const [pendingMsg] = await db
+      .select()
+      .from(questionChatMessages)
+      .where(and(eq(questionChatMessages.id, params.assistantMessageId), eq(questionChatMessages.userId, params.userId)))
+      .limit(1)
+
+    if (!pendingMsg || pendingMsg.status !== 'generating') return
+
+    const [question] = await db
+      .select()
+      .from(quizQuestions)
+      .where(and(eq(quizQuestions.id, params.questionId), eq(quizQuestions.userId, params.userId)))
+      .limit(1)
+    if (!question) throw new Error('题目不存在')
+
+    const [project] = await db
+      .select()
+      .from(projects)
+      .where(and(eq(projects.id, question.projectId), eq(projects.userId, params.userId)))
+      .limit(1)
+
+    const allChunks = await db
+      .select({
+        chunkIndex: documentChunks.chunkIndex,
+        heading: documentChunks.heading,
+        content: documentChunks.content,
+      })
+      .from(documentChunks)
+      .where(eq(documentChunks.projectId, question.projectId))
+      .orderBy(asc(documentChunks.chunkIndex))
+      .limit(60)
+
+    const conceptLower = question.conceptName.toLowerCase()
+    const matched = allChunks.filter(
+      (ch) =>
+        ch.heading.toLowerCase().includes(conceptLower) ||
+        ch.content.toLowerCase().includes(conceptLower)
+    )
+    const contextChunks = matched.length > 0 ? matched.slice(0, 4) : allChunks.slice(0, 3)
+
+    const historyRows = await db
+      .select()
+      .from(questionChatMessages)
+      .where(
+        and(
+          eq(questionChatMessages.questionId, params.questionId),
+          eq(questionChatMessages.userId, params.userId),
+          lte(questionChatMessages.createdAt, pendingMsg.createdAt)
+        )
+      )
+      .orderBy(asc(questionChatMessages.createdAt))
+
+    const completedHistory = historyRows.filter(
+      (m) => m.id !== pendingMsg.id && (m.role === 'user' || m.status === 'completed')
+    )
+
+    let target
+    try {
+      target = await resolveUserAiTarget(db, params.userId, ai)
+    } catch (err) {
+      if (!aiToolRunner) throw err
+      target = {
+        kind: 'openai_compatible' as const,
+        model: 'mock',
+        supportsVision: true,
+        baseUrl: 'http://mock',
+        apiKey: 'mock',
+      }
+    }
+
+    let rawQuestionImages: string[] = []
+    try {
+      const parsed = JSON.parse(question.userImagesJson || '[]')
+      if (Array.isArray(parsed)) rawQuestionImages = parsed.filter((u): u is string => typeof u === 'string')
+    } catch {
+      rawQuestionImages = []
+    }
+
+    const questionAnswerImages =
+      target.supportsVision && rawQuestionImages.length > 0
+        ? await resolveProjectImagesToDataUris({
+            db,
+            storage,
+            userId: params.userId,
+            projectId: question.projectId,
+            imageUrls: rawQuestionImages,
+          })
+        : []
+
+    const resolvedHistory = await Promise.all(
+      completedHistory.map(async (m) => {
+        let urls: string[] = []
+        if (m.role === 'user') {
+          try {
+            const parsed = JSON.parse(m.imagesJson || '[]')
+            if (Array.isArray(parsed)) urls = parsed.filter((u): u is string => typeof u === 'string')
+          } catch {
+            urls = []
+          }
+        }
+        const resolved =
+          target.supportsVision && urls.length > 0
+            ? await resolveProjectImagesToDataUris({
+                db,
+                storage,
+                userId: params.userId,
+                projectId: question.projectId,
+                imageUrls: urls,
+              })
+            : []
+        return {
+          role: m.role,
+          content: m.content,
+          imageDataUris: resolved.map((r) => r.dataUri),
+        }
+      })
+    )
+
+    const result = await stepExec.do('chat-agent-turn', () =>
+      aiFollowUpQuestionChat({
+        target,
+        cfAiBinding: ai.cfAiBinding,
+        runner: aiToolRunner,
+        projectTitle: project?.title ?? '学习项目',
+        question: {
+          conceptName: question.conceptName,
+          questionType: question.questionType,
+          prompt: question.prompt,
+          options: JSON.parse(question.optionsJson || '[]') as string[],
+          correctAnswer: question.correctAnswer,
+          userAnswer: question.userAnswer ?? '',
+          userImageDataUris: questionAnswerImages.map((r) => r.dataUri),
+          isCorrect: Boolean(question.isCorrect),
+          aiGradingNote: question.aiGradingNote ?? '',
+          explanation: question.explanation ?? '',
+        },
+        contextChunks,
+        history: resolvedHistory,
+      })
+    )
+
+    await db
+      .update(questionChatMessages)
+      .set({
+        status: 'completed',
+        content: result.reply,
+        reasoning: result.reasoning ?? '',
+        errorMessage: '',
+        updatedAt: nowIso(),
+      })
+      .where(eq(questionChatMessages.id, pendingMsg.id))
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'AI 回复生成失败'
+    await db
+      .update(questionChatMessages)
+      .set({
+        status: 'failed',
+        errorMessage: message,
+        updatedAt: nowIso(),
+      })
+      .where(eq(questionChatMessages.id, params.assistantMessageId))
   }
 }
