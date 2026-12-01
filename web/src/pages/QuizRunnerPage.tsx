@@ -128,7 +128,57 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
   const [renderedChatId, setRenderedChatId] = React.useState<string | null>(null)
   const [chatVisible, setChatVisible] = React.useState(false)
   const [hintModalQuestionId, setHintModalQuestionId] = React.useState<string | null>(null)
+  const [draftStatus, setDraftStatus] = React.useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [error, setError] = React.useState('')
+  const pendingDraftRef = React.useRef<Map<string, string>>(new Map())
+  const draftTimerRef = React.useRef<number | null>(null)
+
+  const flushDraft = React.useCallback(
+    async (keepalive = false) => {
+      if (draftTimerRef.current !== null) {
+        window.clearTimeout(draftTimerRef.current)
+        draftTimerRef.current = null
+      }
+      if (pendingDraftRef.current.size === 0) return
+      const entries = Array.from(pendingDraftRef.current.entries())
+      pendingDraftRef.current.clear()
+      if (!keepalive) setDraftStatus('saving')
+      try {
+        await api.saveQuizDraft(
+          sessionId,
+          entries.map(([questionId, userAnswer]) => ({ questionId, userAnswer })),
+          keepalive
+        )
+        if (!keepalive) setDraftStatus('saved')
+      } catch {
+        for (const [k, v] of entries) {
+          if (!pendingDraftRef.current.has(k)) {
+            pendingDraftRef.current.set(k, v)
+          }
+        }
+        if (!keepalive) setDraftStatus('error')
+      }
+    },
+    [sessionId]
+  )
+
+  React.useEffect(() => {
+    const onBeforeUnload = () => {
+      void flushDraft(true)
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushDraft(true)
+      }
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      void flushDraft(true)
+    }
+  }, [flushDraft])
 
   React.useEffect(() => {
     if (activeChatQuestionId) {
@@ -149,14 +199,17 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
 
   const fetchQuiz = React.useCallback(async () => {
     const res = await api.getQuiz(sessionId)
+    const mergedQuestions = res.questions.map((q) =>
+      pendingDraftRef.current.has(q.id) ? { ...q, userAnswer: pendingDraftRef.current.get(q.id)! } : q
+    )
     setSession(res.session)
-    setQuestions(res.questions)
+    setQuestions(mergedQuestions)
     if (res.memoryProfile) {
       setUpdatedProfile(res.memoryProfile)
     }
     setCached<QuizRunnerCache>(cacheKey, {
       session: res.session,
-      questions: res.questions,
+      questions: mergedQuestions,
       memoryProfile: res.memoryProfile ?? null,
     })
     if (res.session.status === 'completed') {
@@ -164,24 +217,32 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
       invalidateCached('projects')
     }
     setAnswers((prev) => {
-      if (Object.keys(prev).length > 0) return prev
-      const init: Record<string, string> = {}
-      for (const q of res.questions) {
-        if (q.userAnswer) init[q.id] = q.userAnswer
+      const next = { ...prev }
+      for (const q of mergedQuestions) {
+        if (!pendingDraftRef.current.has(q.id) && next[q.id] === undefined && q.userAnswer) {
+          next[q.id] = q.userAnswer
+        }
       }
-      return init
+      return next
     })
     return res
   }, [sessionId, cacheKey, projectId])
 
   React.useEffect(() => {
+    setDraftStatus('idle')
     const existing = getCached<QuizRunnerCache>(cacheKey)
     if (existing) {
       setSession(existing.session)
       setQuestions(existing.questions)
+      const init: Record<string, string> = {}
+      for (const q of existing.questions) {
+        if (q.userAnswer) init[q.id] = q.userAnswer
+      }
+      setAnswers(init)
       if (existing.memoryProfile) setUpdatedProfile(existing.memoryProfile)
       setLoading(false)
     } else {
+      setAnswers({})
       setLoading(true)
     }
     fetchQuiz()
@@ -218,7 +279,38 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
 
   const answeredCount = questions.filter((q) => (answers[q.id] ?? '').trim().length > 0).length
 
+  const handleAnswerChange = React.useCallback(
+    (questionId: string, value: string) => {
+      setAnswers((prev) => ({ ...prev, [questionId]: value }))
+      setQuestions((prev) => {
+        const nextQuestions = prev.map((q) => (q.id === questionId ? { ...q, userAnswer: value } : q))
+        if (session) {
+          setCached<QuizRunnerCache>(cacheKey, {
+            session,
+            questions: nextQuestions,
+            memoryProfile: updatedProfile,
+          })
+        }
+        return nextQuestions
+      })
+      pendingDraftRef.current.set(questionId, value)
+      setDraftStatus('saving')
+      if (draftTimerRef.current !== null) {
+        window.clearTimeout(draftTimerRef.current)
+      }
+      draftTimerRef.current = window.setTimeout(() => {
+        void flushDraft(false)
+      }, 300)
+    },
+    [session, cacheKey, updatedProfile, flushDraft]
+  )
+
   const handleSubmit = async () => {
+    if (draftTimerRef.current !== null) {
+      window.clearTimeout(draftTimerRef.current)
+      draftTimerRef.current = null
+    }
+    pendingDraftRef.current.clear()
     setSubmitting(true)
     setError('')
     try {
@@ -444,8 +536,13 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
       {!isCompleted && (
         <Card className="sticky top-14 md:top-3 z-20 bg-card/95 backdrop-blur-md shadow-xs border-border">
           <CardContent className="p-3.5 sm:p-4 space-y-2">
-            <div className="flex justify-between text-xs text-muted-foreground">
-              <span className="font-medium text-foreground">答题进度</span>
+            <div className="flex justify-between items-center text-xs text-muted-foreground">
+              <div className="flex items-center gap-2">
+                <span className="font-medium text-foreground">答题进度</span>
+                {draftStatus === 'saving' && <span className="text-[11px] text-muted-foreground">同步草稿...</span>}
+                {draftStatus === 'saved' && <span className="text-[11px] text-emerald-600">已云端保存</span>}
+                {draftStatus === 'error' && <span className="text-[11px] text-destructive">草稿同步失败</span>}
+              </div>
               <span className="font-semibold text-primary">
                 {answeredCount} / {questions.length} 题
               </span>
@@ -542,7 +639,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
                   disabled={isCompleted}
                   placeholder="输入你的理解或关键要点..."
                   value={answers[q.id] ?? ''}
-                  onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                  onChange={(e) => handleAnswerChange(q.id, e.target.value)}
                 />
               ) : (
                 <div className="grid gap-2">
@@ -555,7 +652,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
                         key={opt}
                         type="button"
                         disabled={isCompleted}
-                        onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: opt }))}
+                        onClick={() => handleAnswerChange(q.id, opt)}
                         className={cn(
                           'w-full text-left rounded-xl border px-4 py-3 text-sm transition-all cursor-pointer min-h-[44px]',
                           !isCompleted && selected && 'border-primary bg-primary/8 text-primary font-medium ring-1 ring-primary',

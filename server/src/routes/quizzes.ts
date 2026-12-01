@@ -330,6 +330,47 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
     return c.json({ ok: true })
   })
 
+  routes.put('/quizzes/:sessionId/draft', zValidator('json', SubmitQuizInputSchema), async (c) => {
+    const { db } = c.get('deps')
+    const user = c.get('user')
+    const sessionId = c.req.param('sessionId')
+    const body = c.req.valid('json')
+
+    const [session] = await db
+      .select({ id: quizSessions.id, status: quizSessions.status })
+      .from(quizSessions)
+      .where(and(eq(quizSessions.id, sessionId), eq(quizSessions.userId, user.id)))
+      .limit(1)
+
+    if (!session) return c.json({ error: '测验不存在' }, 404)
+    if (session.status !== 'in_progress') {
+      return c.json({ error: '仅作答中的测验支持保存草稿' }, 400)
+    }
+
+    const questions = await db
+      .select({ id: quizQuestions.id, hintViewed: quizQuestions.hintViewed })
+      .from(quizQuestions)
+      .where(and(eq(quizQuestions.sessionId, sessionId), eq(quizQuestions.userId, user.id)))
+
+    const questionMap = new Map(questions.map((q) => [q.id, q]))
+    let savedCount = 0
+
+    for (const item of body.answers) {
+      const existing = questionMap.get(item.questionId)
+      if (!existing) continue
+      await db
+        .update(quizQuestions)
+        .set({
+          userAnswer: item.userAnswer,
+          hintViewed: Boolean(existing.hintViewed || item.hintViewed),
+        })
+        .where(eq(quizQuestions.id, existing.id))
+      savedCount++
+    }
+
+    return c.json({ ok: true, savedCount })
+  })
+
   routes.post('/quizzes/:sessionId/submit', zValidator('json', SubmitQuizInputSchema), async (c) => {
     const deps = c.get('deps')
     const { db, ai } = deps

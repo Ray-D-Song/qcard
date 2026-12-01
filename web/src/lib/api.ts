@@ -280,6 +280,16 @@ export const api = {
       questions: QuizQuestionItem[]
     }>(`/quizzes/${sessionId}`),
   deleteQuiz: (sessionId: string) => request<{ ok: boolean }>(`/quizzes/${sessionId}`, { method: 'DELETE' }),
+  saveQuizDraft: (
+    sessionId: string,
+    answers: Array<{ questionId: string; userAnswer: string; hintViewed?: boolean }>,
+    keepalive?: boolean
+  ) =>
+    request<{ ok: boolean; savedCount: number }>(`/quizzes/${sessionId}/draft`, {
+      method: 'PUT',
+      body: JSON.stringify({ answers }),
+      keepalive,
+    }),
   submitQuiz: (
     sessionId: string,
     answers: Array<{ questionId: string; userAnswer: string; hintViewed?: boolean }>

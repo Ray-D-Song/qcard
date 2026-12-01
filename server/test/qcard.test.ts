@@ -504,6 +504,26 @@ describe('QCard POC End-to-End', () => {
     expect(hintData.hint).toContain('网络分区')
     expect(hintData.hintViewed).toBe(true)
 
+    const draftRes = await app.request(`/api/quizzes/${q3Created.session.id}/draft`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        answers: [{ questionId: q3Data.questions[0]!.id, userAnswer: '一致性与可用性' }],
+      }),
+    })
+    expect(draftRes.status).toBe(200)
+    const draftData = (await draftRes.json()) as { ok: boolean; savedCount: number }
+    expect(draftData.savedCount).toBe(1)
+
+    const reloadQuizRes = await app.request(`/api/quizzes/${q3Created.session.id}`, {
+      headers: { Cookie: cookie },
+    })
+    const reloadedQuiz = (await reloadQuizRes.json()) as {
+      questions: Array<{ userAnswer: string | null; hintViewed: boolean }>
+    }
+    expect(reloadedQuiz.questions[0]!.userAnswer).toBe('一致性与可用性')
+    expect(reloadedQuiz.questions[0]!.hintViewed).toBe(true)
+
     const delInProgressRes = await app.request(`/api/quizzes/${q3Created.session.id}`, {
       method: 'DELETE',
       headers: { Cookie: cookie },
