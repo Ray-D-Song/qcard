@@ -92,6 +92,8 @@ export const memoryProfiles = sqliteTable('memory_profiles', {
   version: integer('version').notNull().default(1),
   overallMastery: real('overall_mastery').notNull().default(0),
   summary: text('summary').notNull().default(''),
+  diagnosticCoverage: real('diagnostic_coverage').notNull().default(0),
+  coverageNote: text('coverage_note').notNull().default(''),
   conceptsJson: text('concepts_json').notNull().default('[]'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),

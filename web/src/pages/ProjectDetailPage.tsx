@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import * as React from 'react'
+import { DiagnosticCoverageBar } from '@/components/DiagnosticCoverageBar'
 import { MaterialUploader } from '@/components/MaterialUploader'
 import { RichContent } from '@/components/RichContent'
 import { Badge } from '@/components/ui/badge'
@@ -78,6 +79,7 @@ export function ProjectDetailPage({
   const [loading, setLoading] = React.useState(() => !cached)
   const [generatingQuiz, setGeneratingQuiz] = React.useState(false)
   const [generatingCards, setGeneratingCards] = React.useState(false)
+  const [evaluatingCoverage, setEvaluatingCoverage] = React.useState(false)
   const [quizCount, setQuizCount] = React.useState(6)
   const [quizMode, setQuizMode] = React.useState<'diagnostic' | 'weak_focus' | 'practice'>('practice')
   const [focusTopic, setFocusTopic] = React.useState('')
@@ -214,6 +216,38 @@ export function ProjectDetailPage({
     await loadAll()
   }
 
+  const handleReevaluateCoverage = async () => {
+    setEvaluatingCoverage(true)
+    setError('')
+    try {
+      const res = await api.evaluateProjectCoverage(projectId)
+      setProfile((prev) => {
+        if (!prev) return prev
+        const updated = {
+          ...prev,
+          diagnosticCoverage: res.diagnosticCoverage,
+          coverageNote: res.coverageNote,
+        }
+        if (project) {
+          setCached<ProjectDetailCache>(cacheKey, {
+            project,
+            documents,
+            profile: updated,
+            stats,
+            cards,
+            quizzes,
+          })
+        }
+        return updated
+      })
+      invalidateCached('projects')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '摸底覆盖率评估失败')
+    } finally {
+      setEvaluatingCoverage(false)
+    }
+  }
+
   if (loading) {
     return (
       <div className="space-y-5" aria-hidden="true">
@@ -344,30 +378,37 @@ export function ProjectDetailPage({
                   已就绪 {documents.length} 份资料。QCard 会先根据资料出 {quizCount} 道题了解你当前的掌握度，生成初版「记忆档案」，再据此重点生成 Anki 记忆卡。
                 </CardDescription>
               </CardHeader>
-              <CardContent className="flex flex-col sm:flex-row sm:items-center gap-3">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm text-muted-foreground">摸底题数：</span>
-                  {[5, 8, 12].map((n) => (
-                    <Button
-                      key={n}
-                      type="button"
-                      size="sm"
-                      variant={quizCount === n ? 'default' : 'outline'}
-                      onClick={() => setQuizCount(n)}
-                    >
-                      {n} 题
-                    </Button>
-                  ))}
+              <CardContent className="space-y-4">
+                <DiagnosticCoverageBar
+                  coverage={0}
+                  note={`已上传 ${documents.length} 份资料，尚未开始摸底测试；完成首次摸底后将由 AI Agent 自动评估知识点覆盖百分比。`}
+                  compact
+                />
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm text-muted-foreground">摸底题数：</span>
+                    {[5, 8, 12].map((n) => (
+                      <Button
+                        key={n}
+                        type="button"
+                        size="sm"
+                        variant={quizCount === n ? 'default' : 'outline'}
+                        onClick={() => setQuizCount(n)}
+                      >
+                        {n} 题
+                      </Button>
+                    ))}
+                  </div>
+                  <Button
+                    size="lg"
+                    disabled={generatingQuiz}
+                    onClick={() => void handleStartQuiz('diagnostic')}
+                    className="sm:ml-auto"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    {generatingQuiz ? 'AI 出题中...' : '开始 AI 摸底测验'}
+                  </Button>
                 </div>
-                <Button
-                  size="lg"
-                  disabled={generatingQuiz}
-                  onClick={() => void handleStartQuiz('diagnostic')}
-                  className="sm:ml-auto"
-                >
-                  <Sparkles className="h-4 w-4" />
-                  {generatingQuiz ? 'AI 出题中...' : '开始 AI 摸底测验'}
-                </Button>
               </CardContent>
             </Card>
           ) : (
@@ -394,7 +435,19 @@ export function ProjectDetailPage({
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  <Progress value={profile.overallMastery} />
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between text-xs text-muted-foreground">
+                      <span>综合掌握度</span>
+                      <span className="font-medium text-foreground">{Math.round(profile.overallMastery)}%</span>
+                    </div>
+                    <Progress value={profile.overallMastery} />
+                  </div>
+                  <DiagnosticCoverageBar
+                    coverage={profile.diagnosticCoverage ?? 0}
+                    note={profile.coverageNote || `已评估 ${profile.concepts.length} 个知识点，点击「增量摸底」可继续覆盖未测内容。`}
+                    evaluating={evaluatingCoverage}
+                    onReevaluate={() => void handleReevaluateCoverage()}
+                  />
                   <div className="flex flex-wrap gap-2">
                     <Button
                       size="sm"
@@ -564,7 +617,14 @@ export function ProjectDetailPage({
             </CardHeader>
             <CardContent className="space-y-4">
               {profile && (
-                <div className="space-y-2">
+                <div className="space-y-3">
+                  <DiagnosticCoverageBar
+                    coverage={profile.diagnosticCoverage ?? 0}
+                    note={profile.coverageNote}
+                    evaluating={evaluatingCoverage}
+                    onReevaluate={() => void handleReevaluateCoverage()}
+                    compact
+                  />
                   <div className="flex flex-wrap gap-2">
                     {[
                       { id: 'weak_focus' as const, label: '薄弱项强化' },

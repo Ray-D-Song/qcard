@@ -90,6 +90,13 @@ async function ensureD1Ready(d1: D1Database, envJwtSecret?: string): Promise<str
       if (!qCols.results?.some((c) => c.name === 'user_images_json')) {
         await d1.prepare("ALTER TABLE quiz_questions ADD COLUMN user_images_json TEXT NOT NULL DEFAULT '[]'").run()
       }
+      const mpCols = await d1.prepare('PRAGMA table_info(memory_profiles)').all<{ name: string }>()
+      if (!mpCols.results?.some((c) => c.name === 'diagnostic_coverage')) {
+        await d1.prepare('ALTER TABLE memory_profiles ADD COLUMN diagnostic_coverage REAL NOT NULL DEFAULT 0').run()
+      }
+      if (!mpCols.results?.some((c) => c.name === 'coverage_note')) {
+        await d1.prepare("ALTER TABLE memory_profiles ADD COLUMN coverage_note TEXT NOT NULL DEFAULT ''").run()
+      }
     })().catch((err) => {
       cachedSchemaInit = null
       throw err

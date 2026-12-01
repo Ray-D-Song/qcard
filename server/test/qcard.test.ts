@@ -87,11 +87,29 @@ function createMockToolRunner(): AiToolRunner {
         }
       }
 
+      // 2b. Coverage Evaluation Agent (check before generic '评估 Agent')
+      if (sys.includes('知识覆盖度评估 Agent')) {
+        return {
+          assistantText: '',
+          reasoningSnippet: '',
+          toolCalls: [
+            {
+              id: 'tc-cov',
+              name: 'report_diagnostic_coverage',
+              arguments: {
+                diagnosticCoverage: 90,
+                coverageNote: 'Agent 重新核对目录后确认已覆盖 90% 核心知识点',
+              },
+            },
+          ],
+        }
+      }
+
       // 2. Grading & Memory Profile Revision Agent
       if (sys.includes('评估 Agent')) {
         const userMsg = contentToString(messages[1]?.content as string | AgentContentPart[] | undefined)
         const ids = Array.from(userMsg.matchAll(/"id":\s*"([^"]+)"/g)).map((m) => m[1]!)
-        const isFirst = !userMsg.includes('"overallMastery"')
+        const isFirst = userMsg.includes('首次摸底建档')
         return {
           assistantText: '',
           reasoningSnippet: '',
@@ -131,6 +149,10 @@ function createMockToolRunner(): AiToolRunner {
               arguments: {
                 overallSummary: isFirst ? '初版摸底：CAP 掌握较好，Raft 仍需加强' : '二次做题后掌握度明显提升',
                 deltaSummary: isFirst ? '完成首次摸底，建立记忆档案 v1' : 'Raft 共识掌握度从 35% 提升至 85%',
+                diagnosticCoverage: isFirst ? 60 : 85,
+                coverageNote: isFirst
+                  ? '已覆盖 CAP 与 Raft 基础，尚余部分章节待摸底'
+                  : '已覆盖 85% 核心知识点，主要分布式一致性考点已评估',
               },
             },
           ],
@@ -489,6 +511,23 @@ describe('QCard POC End-to-End', () => {
     expect(sub2Data.session.status).toBe('completed')
     expect(sub2Data.session.score).toBe(100)
     expect(sub2Data.memoryProfile?.version).toBe(2)
+    expect(sub2Data.memoryProfile?.diagnosticCoverage).toBe(85)
+    expect(sub2Data.memoryProfile?.coverageNote).toContain('85%')
+
+    const covRes = await app.request(`/api/projects/${project.id}/coverage`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+    })
+    expect(covRes.status).toBe(200)
+    const covData = (await covRes.json()) as { diagnosticCoverage: number; coverageNote: string }
+    expect(covData.diagnosticCoverage).toBe(90)
+    expect(covData.coverageNote).toContain('90%')
+
+    const projDetailAfterCov = (await (
+      await app.request(`/api/projects/${project.id}`, { headers: { Cookie: cookie } })
+    ).json()) as { memoryProfile?: { diagnosticCoverage: number; coverageNote: string } }
+    expect(projDetailAfterCov.memoryProfile?.diagnosticCoverage).toBe(90)
+    expect(projDetailAfterCov.memoryProfile?.coverageNote).toContain('90%')
 
     const q3Res = await app.request(`/api/projects/${project.id}/quizzes`, {
       method: 'POST',

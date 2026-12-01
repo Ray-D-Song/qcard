@@ -125,6 +125,8 @@ export type ConceptMastery = z.infer<typeof ConceptMasterySchema>
 export const MemoryProfileDataSchema = z.object({
   overallMastery: z.number().min(0).max(100),
   summary: z.string(),
+  diagnosticCoverage: z.number().min(0).max(100).optional(),
+  coverageNote: z.string().optional(),
   concepts: z.array(ConceptMasterySchema),
 })
 export type MemoryProfileData = z.infer<typeof MemoryProfileDataSchema>

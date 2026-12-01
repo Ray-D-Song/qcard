@@ -42,7 +42,7 @@ export interface ProjectSummary {
   documentCount: number
   cardCount: number
   dueCount: number
-  memoryProfile: { version: number; overallMastery: number } | null
+  memoryProfile: { version: number; overallMastery: number; diagnosticCoverage?: number } | null
 }
 
 export interface DocumentItem {
@@ -59,6 +59,8 @@ export interface MemoryProfileDetail {
   id: string
   version: number
   overallMastery: number
+  diagnosticCoverage?: number
+  coverageNote?: string
   summary: string
   concepts: ConceptMastery[]
   updatedAt: string
@@ -340,6 +342,10 @@ export const api = {
   getQuestionSuggestions: (questionId: string, signal?: AbortSignal) =>
     request<{ suggestions: string[]; model: string }>(`/quizzes/questions/${questionId}/suggestions`, {
       signal,
+    }),
+  evaluateProjectCoverage: (projectId: string) =>
+    request<{ diagnosticCoverage: number; coverageNote: string }>(`/projects/${projectId}/coverage`, {
+      method: 'POST',
     }),
 
   listProjectCards: (projectId: string) => request<{ cards: FlashcardItem[] }>(`/projects/${projectId}/cards`),

@@ -11,6 +11,7 @@ import { Hono } from 'hono'
 import type { AppVariables, QCardDb } from '../adapters/types.js'
 import {
   documentChunks,
+  documents,
   memoryProfiles,
   projects,
   quizQuestions,
@@ -18,6 +19,15 @@ import {
 } from '../db/schema.js'
 import { resolveProjectImagesToDataUris } from '../lib/assets.js'
 import { newId, nowIso } from '../lib/crypto.js'
+import { requireAuth } from '../middleware/auth.js'
+import {
+  type AiToolRunner,
+  aiEvaluateDiagnosticCoverage,
+  aiFollowUpQuestionChat,
+  aiGenerateQuestionSuggestions,
+  resolveUserAiTarget,
+} from '../services/ai.js'
+import { executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
 
 function normalizeProjectImageUrls(projectId: string, urls?: string[]): string[] {
   if (!Array.isArray(urls)) return []
@@ -26,14 +36,6 @@ function normalizeProjectImageUrls(projectId: string, urls?: string[]): string[]
     new Set(urls.filter((u): u is string => typeof u === 'string' && u.startsWith(prefix)))
   ).slice(0, 6)
 }
-import { requireAuth } from '../middleware/auth.js'
-import {
-  type AiToolRunner,
-  aiFollowUpQuestionChat,
-  aiGenerateQuestionSuggestions,
-  resolveUserAiTarget,
-} from '../services/ai.js'
-import { executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
 
 const STALE_TASK_MS = 10 * 60 * 1000
 
@@ -295,6 +297,8 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
             id: profileRow.id,
             version: profileRow.version,
             overallMastery: profileRow.overallMastery,
+            diagnosticCoverage: profileRow.diagnosticCoverage,
+            coverageNote: profileRow.coverageNote,
             summary: profileRow.summary,
             concepts: JSON.parse(profileRow.conceptsJson),
             updatedAt: profileRow.updatedAt,
@@ -737,6 +741,99 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
     })
 
     return c.json({ suggestions, model: target.model })
+  })
+
+  routes.post('/projects/:projectId/coverage', async (c) => {
+    const { db, ai } = c.get('deps')
+    const user = c.get('user')
+    const projectId = c.req.param('projectId')
+
+    const [project] = await db
+      .select()
+      .from(projects)
+      .where(and(eq(projects.id, projectId), eq(projects.userId, user.id)))
+      .limit(1)
+    if (!project) return c.json({ error: '项目不存在' }, 404)
+
+    const chunkRows = await db
+      .select({
+        chunkIndex: documentChunks.chunkIndex,
+        heading: documentChunks.heading,
+        content: documentChunks.content,
+        filename: documents.filename,
+      })
+      .from(documentChunks)
+      .leftJoin(documents, eq(documentChunks.documentId, documents.id))
+      .where(and(eq(documentChunks.projectId, projectId), eq(documentChunks.userId, user.id)))
+      .orderBy(asc(documents.createdAt), asc(documentChunks.chunkIndex))
+
+    const [profileRow] = await db
+      .select()
+      .from(memoryProfiles)
+      .where(and(eq(memoryProfiles.projectId, projectId), eq(memoryProfiles.userId, user.id)))
+      .limit(1)
+
+    const testedRows = await db
+      .select({ id: quizQuestions.id, conceptName: quizQuestions.conceptName })
+      .from(quizQuestions)
+      .where(and(eq(quizQuestions.projectId, projectId), eq(quizQuestions.userId, user.id)))
+
+    let assessedConcepts: Array<{ name: string; attempts: number; mastery: number }> = []
+    if (profileRow?.conceptsJson) {
+      try {
+        assessedConcepts = JSON.parse(profileRow.conceptsJson) as Array<{
+          name: string
+          attempts: number
+          mastery: number
+        }>
+      } catch {
+        assessedConcepts = []
+      }
+    }
+
+    let target
+    try {
+      target = await resolveUserAiTarget(db, user.id, ai)
+    } catch (err) {
+      if (!aiRunner) {
+        return c.json({ error: err instanceof Error ? err.message : 'AI 未配置' }, 400)
+      }
+      target = {
+        kind: 'openai_compatible' as const,
+        model: 'mock',
+        supportsVision: false,
+        baseUrl: 'http://mock',
+        apiKey: 'mock',
+      }
+    }
+
+    const result = await aiEvaluateDiagnosticCoverage({
+      target,
+      cfAiBinding: ai.cfAiBinding,
+      runner: aiRunner,
+      projectTitle: project.title,
+      chunks: chunkRows.map((ch, idx) => ({
+        chunkIndex: idx,
+        heading: ch.heading,
+        content: ch.content,
+        filename: ch.filename ?? undefined,
+      })),
+      assessedConcepts,
+      testedQuestionsCount: testedRows.length,
+    })
+
+    if (profileRow) {
+      await db
+        .update(memoryProfiles)
+        .set({
+          diagnosticCoverage: result.diagnosticCoverage,
+          coverageNote: result.coverageNote,
+          updatedAt: nowIso(),
+        })
+        .where(eq(memoryProfiles.id, profileRow.id))
+    }
+
+    return c.json(result)
   })
 
   return routes

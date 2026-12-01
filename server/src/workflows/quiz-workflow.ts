@@ -20,6 +20,27 @@ import {
   runQuizAgent,
 } from '../services/ai.js'
 
+async function loadProjectKnowledgeChunks(db: RuntimeContextDeps['db'], projectId: string, userId: string) {
+  const rows = await db
+    .select({
+      chunkIndex: documentChunks.chunkIndex,
+      heading: documentChunks.heading,
+      content: documentChunks.content,
+      filename: documents.filename,
+    })
+    .from(documentChunks)
+    .leftJoin(documents, eq(documentChunks.documentId, documents.id))
+    .where(and(eq(documentChunks.projectId, projectId), eq(documentChunks.userId, userId)))
+    .orderBy(asc(documents.createdAt), asc(documentChunks.chunkIndex))
+
+  return rows.map((c, idx) => ({
+    chunkIndex: idx,
+    heading: c.heading,
+    content: c.content,
+    filename: c.filename ?? undefined,
+  }))
+}
+
 export async function executeQuizAgentJob(
   deps: Pick<RuntimeContextDeps, 'db' | 'ai'>,
   params: QuizJobParams,
@@ -40,19 +61,8 @@ export async function executeQuizAgentJob(
       throw new Error('项目不存在')
     }
 
-    const chunkRows = await db
-      .select({
-        chunkIndex: documentChunks.chunkIndex,
-        heading: documentChunks.heading,
-        content: documentChunks.content,
-        filename: documents.filename,
-      })
-      .from(documentChunks)
-      .leftJoin(documents, eq(documentChunks.documentId, documents.id))
-      .where(and(eq(documentChunks.projectId, params.projectId), eq(documentChunks.userId, params.userId)))
-      .orderBy(asc(documents.createdAt), asc(documentChunks.chunkIndex))
-
-    if (chunkRows.length === 0) {
+    const chunks = await loadProjectKnowledgeChunks(db, params.projectId, params.userId)
+    if (chunks.length === 0) {
       throw new Error('项目暂无可解析知识分块')
     }
 
@@ -66,6 +76,8 @@ export async function executeQuizAgentJob(
       ? {
           overallMastery: profileRow.overallMastery,
           summary: profileRow.summary,
+          diagnosticCoverage: profileRow.diagnosticCoverage,
+          coverageNote: profileRow.coverageNote,
           concepts: JSON.parse(profileRow.conceptsJson),
         }
       : null
@@ -100,12 +112,7 @@ export async function executeQuizAgentJob(
       mode: params.mode as QuizMode,
       questionCount: params.questionCount,
       focusTopic: params.focusTopic,
-      chunks: chunkRows.map((c, idx) => ({
-        chunkIndex: idx,
-        heading: c.heading,
-        content: c.content,
-        filename: c.filename ?? undefined,
-      })),
+      chunks,
       currentProfile,
       previousConcepts,
       onQuestionAdded: async (q, orderIndex) => {
@@ -205,9 +212,13 @@ export async function executeGradeAgentJob(
       ? {
           overallMastery: profileRow.overallMastery,
           summary: profileRow.summary,
+          diagnosticCoverage: profileRow.diagnosticCoverage,
+          coverageNote: profileRow.coverageNote,
           concepts: JSON.parse(profileRow.conceptsJson),
         }
       : null
+
+    const knowledgeChunks = await loadProjectKnowledgeChunks(db, project.id, params.userId)
 
     let target
     try {
@@ -263,6 +274,7 @@ export async function executeGradeAgentJob(
       stepExecutor,
       projectTitle: project.title,
       currentProfile,
+      knowledgeChunks,
       questionsWithAnswers: questionsWithImages,
       onLogUpdate: async (logs) => {
         latestLogs = logs
@@ -300,6 +312,8 @@ export async function executeGradeAgentJob(
         version: nextVersion,
         overallMastery: evaluation.newProfile.overallMastery,
         summary: evaluation.newProfile.summary,
+        diagnosticCoverage: evaluation.newProfile.diagnosticCoverage ?? 0,
+        coverageNote: evaluation.newProfile.coverageNote ?? '',
         conceptsJson: JSON.stringify(evaluation.newProfile.concepts),
         createdAt: now,
         updatedAt: now,
@@ -313,6 +327,8 @@ export async function executeGradeAgentJob(
           version: nextVersion,
           overallMastery: evaluation.newProfile.overallMastery,
           summary: evaluation.newProfile.summary,
+          diagnosticCoverage: evaluation.newProfile.diagnosticCoverage ?? profileRow.diagnosticCoverage,
+          coverageNote: evaluation.newProfile.coverageNote ?? profileRow.coverageNote,
           conceptsJson: JSON.stringify(evaluation.newProfile.concepts),
           updatedAt: now,
         })

@@ -14,6 +14,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import * as React from 'react'
+import { DiagnosticCoverageBar } from '@/components/DiagnosticCoverageBar'
 import { ImageLightbox, QuestionImageUploader } from '@/components/ImageUploadZone'
 import { QuestionFollowUpChat } from '@/components/QuestionFollowUpChat'
 import { RichContent } from '@/components/RichContent'
@@ -690,14 +691,23 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
             </div>
             <CardDescription className="text-foreground/80 mt-2">{session.aiFeedback}</CardDescription>
           </CardHeader>
-          <CardContent className="flex flex-wrap gap-2">
-            <Button disabled={generatingCards} onClick={() => void handleGenerateCards()}>
-              <Sparkles className="h-4 w-4" />
-              {generatingCards ? 'AI 正在制卡...' : '按最新档案生成 Anki 记忆卡'}
-            </Button>
-            <Button variant="outline" onClick={() => navigate(`/projects/${projectId}`)}>
-              查看完整记忆档案
-            </Button>
+          <CardContent className="space-y-3">
+            {updatedProfile && (
+              <DiagnosticCoverageBar
+                coverage={updatedProfile.diagnosticCoverage ?? 0}
+                note={updatedProfile.coverageNote}
+                compact
+              />
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button disabled={generatingCards} onClick={() => void handleGenerateCards()}>
+                <Sparkles className="h-4 w-4" />
+                {generatingCards ? 'AI 正在制卡...' : '按最新档案生成 Anki 记忆卡'}
+              </Button>
+              <Button variant="outline" onClick={() => navigate(`/projects/${projectId}`)}>
+                查看完整记忆档案
+              </Button>
+            </div>
           </CardContent>
         </Card>
       )}

@@ -145,6 +145,7 @@ projectRoutes.get('/', async (c) => {
         .select({
           version: memoryProfiles.version,
           overallMastery: memoryProfiles.overallMastery,
+          diagnosticCoverage: memoryProfiles.diagnosticCoverage,
         })
         .from(memoryProfiles)
         .where(and(eq(memoryProfiles.projectId, project.id), eq(memoryProfiles.userId, user.id)))
@@ -257,6 +258,8 @@ projectRoutes.get('/:projectId', async (c) => {
           id: profile.id,
           version: profile.version,
           overallMastery: profile.overallMastery,
+          diagnosticCoverage: profile.diagnosticCoverage,
+          coverageNote: profile.coverageNote,
           summary: profile.summary,
           concepts: JSON.parse(profile.conceptsJson),
           updatedAt: profile.updatedAt,

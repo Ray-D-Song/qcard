@@ -196,17 +196,32 @@ export function ProjectsPage({ onDueCountChange }: { onDueCountChange?: () => vo
                 </div>
 
                 {project.memoryProfile ? (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-muted-foreground flex items-center gap-1">
-                        <BrainCircuit className="h-3.5 w-3.5 text-primary" />
-                        记忆档案 v{project.memoryProfile.version}
-                      </span>
-                      <span className="font-semibold text-foreground">
-                        掌握度 {Math.round(project.memoryProfile.overallMastery)}%
-                      </span>
+                  <div className="space-y-2">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-muted-foreground flex items-center gap-1">
+                          <BrainCircuit className="h-3.5 w-3.5 text-primary" />
+                          记忆档案 v{project.memoryProfile.version}
+                        </span>
+                        <span className="font-semibold text-foreground">
+                          掌握度 {Math.round(project.memoryProfile.overallMastery)}%
+                        </span>
+                      </div>
+                      <Progress value={project.memoryProfile.overallMastery} />
                     </div>
-                    <Progress value={project.memoryProfile.overallMastery} />
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                        <span>摸底覆盖进度</span>
+                        <span className="font-medium text-indigo-700">
+                          {Math.round(project.memoryProfile.diagnosticCoverage ?? 0)}%
+                        </span>
+                      </div>
+                      <Progress
+                        value={project.memoryProfile.diagnosticCoverage ?? 0}
+                        className="h-1.5 bg-indigo-100"
+                        indicatorClassName="bg-indigo-600"
+                      />
+                    </div>
                   </div>
                 ) : (
                   <div className="flex items-center justify-between text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">

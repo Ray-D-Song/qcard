@@ -98,6 +98,13 @@ const UpdateConceptMasteryArgsSchema = z.object({
 const CommitMemoryProfileArgsSchema = z.object({
   overallSummary: z.string().min(1),
   deltaSummary: z.string().default(''),
+  diagnosticCoverage: z.number().min(0).max(100).optional(),
+  coverageNote: z.string().default(''),
+})
+
+const ReportCoverageArgsSchema = z.object({
+  diagnosticCoverage: z.number().min(0).max(100),
+  coverageNote: z.string().default(''),
 })
 
 const CreateFlashcardArgsSchema = z.object({
@@ -1040,6 +1047,59 @@ ${profileSummaryLine}${avoidLine}
   return { questions: addedQuestions, summary: quizSummary }
 }
 
+export function summarizeKnowledgeCoverage(
+  chunks: KnowledgeChunkItem[],
+  assessedConceptNames: string[]
+): {
+  totalChunks: number
+  matchedChunks: number
+  fallbackPercentage: number
+  uncoveredHeadings: string[]
+  outlineText: string
+} {
+  if (chunks.length === 0) {
+    return {
+      totalChunks: 0,
+      matchedChunks: 0,
+      fallbackPercentage: assessedConceptNames.length > 0 ? 100 : 0,
+      uncoveredHeadings: [],
+      outlineText: '暂无知识库章节',
+    }
+  }
+
+  const terms = assessedConceptNames.map((n) => n.trim().toLowerCase()).filter((n) => n.length >= 2)
+  let matchedChunks = 0
+  const uncoveredHeadings: string[] = []
+  const outlineLines: string[] = []
+
+  chunks.forEach((c, idx) => {
+    const hay = `${c.heading}\n${c.content}`.toLowerCase()
+    const isCovered = terms.some((t) => hay.includes(t))
+    if (isCovered) {
+      matchedChunks += 1
+    } else if (c.heading.trim()) {
+      uncoveredHeadings.push(c.heading.trim())
+    }
+    if (idx < 100) {
+      const label = `${c.filename ? `${c.filename} / ` : ''}${c.heading || '正文'}`
+      outlineLines.push(`[${idx}] ${label} (${c.content.length}字)${isCovered ? ' [已测]' : ' [未摸底]'}`)
+    }
+  })
+
+  const uniqueUncovered = Array.from(new Set(uncoveredHeadings))
+  const ratioPct = Math.round((matchedChunks / chunks.length) * 100)
+  const fallbackPercentage =
+    assessedConceptNames.length > 0 ? Math.min(100, Math.max(ratioPct, Math.min(25, assessedConceptNames.length * 5))) : 0
+
+  return {
+    totalChunks: chunks.length,
+    matchedChunks,
+    fallbackPercentage,
+    uncoveredHeadings: uniqueUncovered,
+    outlineText: outlineLines.join('\n') + (chunks.length > 100 ? `\n...（其余 ${chunks.length - 100} 个分块略）` : ''),
+  }
+}
+
 export async function aiEvaluateAndReviseProfile(options: {
   target: ResolvedAiTarget
   cfAiBinding?: SystemAiConfig['cfAiBinding']
@@ -1048,6 +1108,7 @@ export async function aiEvaluateAndReviseProfile(options: {
   onLogUpdate?: (logs: AgentStepLog[]) => Promise<void>
   projectTitle: string
   currentProfile: MemoryProfileData | null
+  knowledgeChunks?: KnowledgeChunkItem[]
   questionsWithAnswers: Array<{
     id: string
     conceptName: string
@@ -1144,17 +1205,36 @@ export async function aiEvaluateAndReviseProfile(options: {
     },
     {
       name: 'commit_memory_profile',
-      description: '在完成所有题目批改和知识点更新后，提交总体评价与档案变更摘要。',
+      description: '在完成所有题目批改和知识点更新后，提交总体评价、档案变更摘要以及累计摸底覆盖度评估。',
       parameters: {
         type: 'object',
         properties: {
           overallSummary: { type: 'string' },
           deltaSummary: { type: 'string' },
+          diagnosticCoverage: {
+            type: 'number',
+            minimum: 0,
+            maximum: 100,
+            description: '累计已做的所有题目对全项目知识库核心知识点的覆盖百分比（0~100 整数）',
+          },
+          coverageNote: {
+            type: 'string',
+            description: '一句话概括当前摸底已覆盖内容与仍待覆盖的章节（例如：已覆盖前3章核心概念，还剩时序电路与卡诺图待测）',
+          },
         },
-        required: ['overallSummary', 'deltaSummary'],
+        required: ['overallSummary', 'deltaSummary', 'diagnosticCoverage', 'coverageNote'],
       },
     },
   ]
+
+  const allKnownConceptNames = Array.from(
+    new Set([
+      ...(options.currentProfile?.concepts.map((c) => c.name) ?? []),
+      ...options.questionsWithAnswers.map((q) => q.conceptName),
+    ])
+  ).filter(Boolean)
+
+  const coverageSnapshot = summarizeKnowledgeCoverage(options.knowledgeChunks ?? [], allKnownConceptNames)
 
   const questionImageBlocks: Array<{
     questionNumber: number
@@ -1193,7 +1273,7 @@ export async function aiEvaluateAndReviseProfile(options: {
   const baseUserPrompt = `项目：${options.projectTitle}
 现有记忆档案：${
     options.currentProfile
-      ? `综合掌握度 ${Math.round(options.currentProfile.overallMastery)}%，已有知识点（未在本次测验出现的旧知识点系统会自动保留，无需重复更新）：${JSON.stringify(
+      ? `综合掌握度 ${Math.round(options.currentProfile.overallMastery)}%，此前摸底覆盖度 ${Math.round(options.currentProfile.diagnosticCoverage ?? 0)}%，已有知识点（未在本次测验出现的旧知识点系统会自动保留，无需重复更新）：${JSON.stringify(
           options.currentProfile.concepts.map((c) => ({
             name: c.name,
             mastery: c.mastery,
@@ -1202,6 +1282,9 @@ export async function aiEvaluateAndReviseProfile(options: {
         )}`
       : '无（首次摸底建档）'
   }
+
+项目知识库章节目录（共 ${coverageSnapshot.totalChunks} 个分块，供评估累计摸底覆盖百分比）：
+${coverageSnapshot.outlineText}
 
 本次作答详情：
 ${JSON.stringify(serializedQuestions, null, 2)}`
@@ -1237,7 +1320,9 @@ ${JSON.stringify(serializedQuestions, null, 2)}`
    - 若 hintViewed 为 true 且答对：说明依赖提示辅助才做对（非完全独立掌握），suggestedMastery 应适度扣减（例如控制在 60~78 之间，明显低于独立答对），并在 gradingNote 或 misconceptions 中注明「借助提示作答，建议脱离提示后再练巩固」；
    - 若 hintViewed 为 true 且仍答错：说明即使有提示仍存在较大理解盲区，应给较低掌握度并指出误区。
 3. 对每个涉及的知识点调用 update_concept_mastery 更新掌握度（0~100）和误区。
-4. 最后调用 commit_memory_profile 提交总体评价与本次变更摘要。`,
+4. 最后调用 commit_memory_profile 提交总体评价、变更摘要，并结合「项目知识库章节目录」与累计已测知识点（历史档案 + 本次测验）客观评估：
+   - diagnosticCoverage：累计已做的题目占全项目核心知识点的覆盖百分比（0~100）；
+   - coverageNote：简明指出已覆盖章节和尚未摸底的重要章节。`,
     },
     {
       role: 'user',
@@ -1249,6 +1334,8 @@ ${JSON.stringify(serializedQuestions, null, 2)}`
   const conceptUpdates: Array<z.infer<typeof UpdateConceptMasteryArgsSchema>> = []
   let overallSummary = ''
   let deltaSummary = ''
+  let agentDiagnosticCoverage: number | undefined
+  let agentCoverageNote = ''
   let committed = false
 
   for (let turn = 0; turn < 10 && !committed; turn++) {
@@ -1283,6 +1370,12 @@ ${JSON.stringify(serializedQuestions, null, 2)}`
         if (parsed.success) {
           overallSummary = parsed.data.overallSummary
           deltaSummary = parsed.data.deltaSummary
+          if (typeof parsed.data.diagnosticCoverage === 'number') {
+            agentDiagnosticCoverage = Math.max(0, Math.min(100, Math.round(parsed.data.diagnosticCoverage)))
+          }
+          if (parsed.data.coverageNote.trim()) {
+            agentCoverageNote = parsed.data.coverageNote.trim()
+          }
           committed = true
           toolOutputs.push({ id: tc.id, name: tc.name, output: '{"ok":true}' })
         } else {
@@ -1415,6 +1508,21 @@ ${JSON.stringify(serializedQuestions, null, 2)}`
       ? Math.round(concepts.reduce((sum, c) => sum + c.mastery, 0) / concepts.length)
       : score
 
+  const finalCoverageSnapshot = summarizeKnowledgeCoverage(
+    options.knowledgeChunks ?? [],
+    concepts.map((c) => c.name)
+  )
+  const resolvedDiagnosticCoverage =
+    agentDiagnosticCoverage ?? finalCoverageSnapshot.fallbackPercentage
+  const remainingPreview = finalCoverageSnapshot.uncoveredHeadings.slice(0, 3).join('、')
+  const fallbackCoverageNote =
+    finalCoverageSnapshot.totalChunks > 0
+      ? remainingPreview && resolvedDiagnosticCoverage < 100
+        ? `已评估 ${concepts.length} 个知识点；尚有 ${remainingPreview} 等章节待摸底`
+        : `已评估 ${concepts.length} 个核心知识点`
+      : `已评估 ${concepts.length} 个知识点`
+  const resolvedCoverageNote = agentCoverageNote || fallbackCoverageNote
+
   const fallbackSummary = `本次测验得分 ${score}%，当前综合掌握度 ${overallMastery}%。`
 
   await patchLog('grade_questions', {
@@ -1423,7 +1531,7 @@ ${JSON.stringify(serializedQuestions, null, 2)}`
   })
   await patchLog('grade_concepts', {
     status: 'done',
-    detail: `已更新 ${concepts.length} 个知识点掌握度（综合 ${overallMastery}%）`,
+    detail: `已更新 ${concepts.length} 个知识点掌握度（综合 ${overallMastery}% · 摸底覆盖 ${resolvedDiagnosticCoverage}%）`,
     items: concepts.slice(0, 8).map((c) => `${c.name} ${Math.round(c.mastery)}%`),
   })
   await patchLog('grade_commit', {
@@ -1436,10 +1544,130 @@ ${JSON.stringify(serializedQuestions, null, 2)}`
     newProfile: {
       overallMastery,
       summary: overallSummary || fallbackSummary,
+      diagnosticCoverage: resolvedDiagnosticCoverage,
+      coverageNote: resolvedCoverageNote,
       concepts,
     },
     deltaSummary: deltaSummary || overallSummary || fallbackSummary,
     score,
+  }
+}
+
+/**
+ * Evaluates what percentage of the project's knowledge base has been covered by existing quizzes/concepts.
+ */
+export async function aiEvaluateDiagnosticCoverage(options: {
+  target: ResolvedAiTarget
+  cfAiBinding?: SystemAiConfig['cfAiBinding']
+  runner?: AiToolRunner
+  projectTitle: string
+  chunks: KnowledgeChunkItem[]
+  assessedConcepts: Array<{ name: string; attempts: number; mastery: number }>
+  testedQuestionsCount: number
+}): Promise<{ diagnosticCoverage: number; coverageNote: string }> {
+  const runner = options.runner ?? defaultAiToolRunner
+  const conceptNames = options.assessedConcepts.map((c) => c.name)
+  const snapshot = summarizeKnowledgeCoverage(options.chunks, conceptNames)
+
+  if (options.chunks.length === 0 || (conceptNames.length === 0 && options.testedQuestionsCount === 0)) {
+    return {
+      diagnosticCoverage: 0,
+      coverageNote:
+        options.chunks.length > 0
+          ? `共 ${options.chunks.length} 个知识分块，尚未开始摸底做题`
+          : '暂无知识库资料',
+    }
+  }
+
+  const tools: AgentToolDefinition[] = [
+    ...buildKnowledgeTools(),
+    {
+      name: 'report_diagnostic_coverage',
+      description: '提交 Agent 对当前摸底进度与覆盖百分比的最终评估结果。',
+      parameters: {
+        type: 'object',
+        properties: {
+          diagnosticCoverage: {
+            type: 'number',
+            minimum: 0,
+            maximum: 100,
+            description: '已做题目覆盖全项目核心知识点的百分比（0~100 整数）',
+          },
+          coverageNote: {
+            type: 'string',
+            description: '简短说明已覆盖的板块以及还未测到的重点章节',
+          },
+        },
+        required: ['diagnosticCoverage', 'coverageNote'],
+      },
+    },
+  ]
+
+  const coveredSet = new Set<number>()
+  const terms = conceptNames.map((n) => n.toLowerCase()).filter((t) => t.length >= 2)
+  options.chunks.forEach((ch, idx) => {
+    const hay = `${ch.heading}\n${ch.content}`.toLowerCase()
+    if (terms.some((t) => hay.includes(t))) coveredSet.add(idx)
+  })
+
+  const messages: AgentChatMessage[] = [
+    {
+      role: 'system',
+      content: `你是 QCard 的知识覆盖度评估 Agent。请结合项目全部知识库目录与用户累计已做过的题目/知识点，评估目前的「摸底覆盖百分比」。
+请调用 report_diagnostic_coverage 工具输出最终评估（如有需要可先用 list_knowledge_sections / read_knowledge_chunks 查看细节）。`,
+    },
+    {
+      role: 'user',
+      content: `项目：${options.projectTitle}
+知识库总分块数：${snapshot.totalChunks}
+章节概览：
+${snapshot.outlineText}
+
+累计已完成题目数：${options.testedQuestionsCount} 题
+已评估知识点列表（${options.assessedConcepts.length} 个）：
+${options.assessedConcepts.map((c) => `- ${c.name}（练习 ${c.attempts} 次，掌握度 ${Math.round(c.mastery)}%）`).join('\n') || '无'}`,
+    },
+  ]
+
+  for (let turn = 0; turn < 5; turn++) {
+    const turnResult = await runner.runTurn(options.target, messages, tools, options.cfAiBinding)
+    if (turnResult.toolCalls.length === 0) break
+    const toolOutputs: Array<{ id: string; name: string; output: string }> = []
+    for (const tc of turnResult.toolCalls) {
+      const kRes = executeKnowledgeTool(tc.name, tc.arguments, options.chunks, coveredSet)
+      if (kRes.handled) {
+        toolOutputs.push({ id: tc.id, name: tc.name, output: kRes.resultText })
+        continue
+      }
+      if (tc.name === 'report_diagnostic_coverage') {
+        const parsed = ReportCoverageArgsSchema.safeParse(tc.arguments)
+        if (parsed.success) {
+          const pct = Math.max(0, Math.min(100, Math.round(parsed.data.diagnosticCoverage)))
+          const remaining = snapshot.uncoveredHeadings.slice(0, 3).join('、')
+          return {
+            diagnosticCoverage: pct,
+            coverageNote:
+              parsed.data.coverageNote.trim() ||
+              (remaining && pct < 100
+                ? `已覆盖 ${pct}% 核心内容；尚有 ${remaining} 等章节待摸底`
+                : `已覆盖全项目约 ${pct}% 核心知识点`),
+          }
+        }
+        toolOutputs.push({ id: tc.id, name: tc.name, output: JSON.stringify({ error: parsed.error.message }) })
+        continue
+      }
+      toolOutputs.push({ id: tc.id, name: tc.name, output: '{"error":"unknown tool"}' })
+    }
+    appendAssistantAndToolMessages(messages, turnResult, toolOutputs)
+  }
+
+  const remaining = snapshot.uncoveredHeadings.slice(0, 3).join('、')
+  return {
+    diagnosticCoverage: snapshot.fallbackPercentage,
+    coverageNote:
+      remaining && snapshot.fallbackPercentage < 100
+        ? `已评估 ${conceptNames.length} 个知识点；尚有 ${remaining} 等章节待摸底`
+        : `已评估 ${conceptNames.length} 个核心知识点`,
   }
 }
 
