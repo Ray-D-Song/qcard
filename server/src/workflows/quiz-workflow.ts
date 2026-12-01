@@ -8,6 +8,7 @@ import type {
   RuntimeContextDeps,
 } from '../adapters/types.js'
 import {
+  cardChatMessages,
   cardGenerationJobs,
   documentChunks,
   documents,
@@ -25,6 +26,7 @@ import {
   type AgentStepExecutor,
   type AiToolRunner,
   aiEvaluateAndReviseProfile,
+  aiFollowUpCardChat,
   aiFollowUpQuestionChat,
   aiGenerateFlashcards,
   computeCoverageSignature,
@@ -458,6 +460,112 @@ export async function executeGradeAgentJob(
   }
 }
 
+async function selectConceptContextChunks(
+  db: RuntimeContextDeps['db'],
+  projectId: string,
+  conceptName: string
+) {
+  const allChunks = await db
+    .select({
+      chunkIndex: documentChunks.chunkIndex,
+      heading: documentChunks.heading,
+      content: documentChunks.content,
+    })
+    .from(documentChunks)
+    .where(eq(documentChunks.projectId, projectId))
+    .orderBy(asc(documentChunks.chunkIndex))
+    .limit(60)
+
+  const conceptLower = conceptName.toLowerCase()
+  const matched = allChunks.filter(
+    (ch) =>
+      ch.heading.toLowerCase().includes(conceptLower) ||
+      ch.content.toLowerCase().includes(conceptLower)
+  )
+  return matched.length > 0 ? matched.slice(0, 4) : allChunks.slice(0, 3)
+}
+
+async function resolveTargetForChat(
+  db: RuntimeContextDeps['db'],
+  userId: string,
+  ai: RuntimeContextDeps['ai'],
+  aiToolRunner?: AiToolRunner
+) {
+  try {
+    return await resolveUserAiTarget(db, userId, ai)
+  } catch (err) {
+    if (!aiToolRunner) throw err
+    return {
+      kind: 'openai_compatible' as const,
+      model: 'mock',
+      supportsVision: true,
+      baseUrl: 'http://mock',
+      apiKey: 'mock',
+    }
+  }
+}
+
+async function resolveChatHistory(
+  completedHistory: Array<{ role: 'user' | 'assistant'; content: string; imagesJson: string }>,
+  options: {
+    db: RuntimeContextDeps['db']
+    storage: RuntimeContextDeps['storage']
+    userId: string
+    projectId: string
+    supportsVision: boolean
+  }
+) {
+  return Promise.all(
+    completedHistory.map(async (m) => {
+      const urls = m.role === 'user' ? parseJsonStringArray(m.imagesJson) : []
+      const resolved =
+        options.supportsVision && urls.length > 0
+          ? await resolveProjectImagesToDataUris({
+              db: options.db,
+              storage: options.storage,
+              userId: options.userId,
+              projectId: options.projectId,
+              imageUrls: urls,
+            })
+          : []
+      return {
+        role: m.role,
+        content: m.content,
+        imageDataUris: resolved.map((r) => r.dataUri),
+      }
+    })
+  )
+}
+
+function makeThrottledProgressFlusher(
+  persistProgress: (reasoning: string, content: string) => Promise<void>
+) {
+  let lastFlushedAt = 0
+  let lastReasoning = ''
+  let lastContent = ''
+  let flushChain = Promise.resolve()
+
+  return {
+    onProgress: (progress: { reasoning: string; content: string }) => {
+      if (progress.reasoning === lastReasoning && progress.content === lastContent) return
+      const now = Date.now()
+      const isFirstReasoning = !lastReasoning && Boolean(progress.reasoning)
+      const isFirstContent = !lastContent && Boolean(progress.content)
+      if (!isFirstReasoning && !isFirstContent && now - lastFlushedAt < 600) return
+
+      lastFlushedAt = now
+      lastReasoning = progress.reasoning
+      lastContent = progress.content
+      flushChain = flushChain
+        .then(() => persistProgress(progress.reasoning, progress.content))
+        .catch(() => {
+          // Best-effort live progress update; final result write below is authoritative
+        })
+    },
+    drain: () => flushChain,
+  }
+}
+
 export async function executeChatAgentJob(
   deps: Pick<RuntimeContextDeps, 'db' | 'ai' | 'storage'>,
   params: ChatJobParams,
@@ -468,8 +576,105 @@ export async function executeChatAgentJob(
   const stepExec: AgentStepExecutor = stepExecutor ?? {
     do: async (_name, fn) => fn(),
   }
+  const isCardChat = params.targetType === 'card' || (!params.questionId && Boolean(params.cardId))
+  const chatTable = isCardChat ? cardChatMessages : questionChatMessages
 
   try {
+    if (isCardChat) {
+      const cardId = params.cardId
+      if (!cardId) throw new Error('缺少卡片 ID')
+
+      const [pendingMsg] = await db
+        .select()
+        .from(cardChatMessages)
+        .where(and(eq(cardChatMessages.id, params.assistantMessageId), eq(cardChatMessages.userId, params.userId)))
+        .limit(1)
+      if (!pendingMsg || pendingMsg.status !== 'generating') return
+
+      const [card] = await db
+        .select()
+        .from(flashcards)
+        .where(and(eq(flashcards.id, cardId), eq(flashcards.userId, params.userId)))
+        .limit(1)
+      if (!card) throw new Error('卡片不存在')
+
+      const [project] = await db
+        .select()
+        .from(projects)
+        .where(and(eq(projects.id, card.projectId), eq(projects.userId, params.userId)))
+        .limit(1)
+
+      const contextChunks = await selectConceptContextChunks(db, card.projectId, card.conceptName)
+
+      const historyRows = await db
+        .select()
+        .from(cardChatMessages)
+        .where(
+          and(
+            eq(cardChatMessages.cardId, cardId),
+            eq(cardChatMessages.userId, params.userId),
+            lte(cardChatMessages.createdAt, pendingMsg.createdAt)
+          )
+        )
+        .orderBy(asc(cardChatMessages.createdAt))
+
+      const completedHistory = historyRows.filter(
+        (m) => m.id !== pendingMsg.id && (m.role === 'user' || m.status === 'completed')
+      )
+
+      const target = await resolveTargetForChat(db, params.userId, ai, aiToolRunner)
+      const resolvedHistory = await resolveChatHistory(completedHistory, {
+        db,
+        storage,
+        userId: params.userId,
+        projectId: card.projectId,
+        supportsVision: target.supportsVision,
+      })
+
+      const result = await stepExec.do('card-chat-agent-turn', async () => {
+        const flusher = makeThrottledProgressFlusher(async (reasoning, content) => {
+          await db
+            .update(cardChatMessages)
+            .set({ reasoning, content, updatedAt: nowIso() })
+            .where(and(eq(cardChatMessages.id, pendingMsg.id), eq(cardChatMessages.status, 'generating')))
+        })
+        try {
+          return await aiFollowUpCardChat({
+            target,
+            cfAiBinding: ai.cfAiBinding,
+            runner: aiToolRunner,
+            projectTitle: project?.title ?? '学习项目',
+            card: {
+              conceptName: card.conceptName,
+              cardType: card.cardType,
+              front: card.front,
+              back: card.back,
+            },
+            contextChunks,
+            history: resolvedHistory,
+            onProgress: flusher.onProgress,
+          })
+        } finally {
+          await flusher.drain()
+        }
+      })
+
+      await db
+        .update(cardChatMessages)
+        .set({
+          status: 'completed',
+          content: result.reply,
+          reasoning: result.reasoning ?? '',
+          errorMessage: '',
+          updatedAt: nowIso(),
+        })
+        .where(eq(cardChatMessages.id, pendingMsg.id))
+      return
+    }
+
+    const questionId = params.questionId
+    if (!questionId) throw new Error('缺少题目 ID')
+
     const [pendingMsg] = await db
       .select()
       .from(questionChatMessages)
@@ -481,7 +686,7 @@ export async function executeChatAgentJob(
     const [question] = await db
       .select()
       .from(quizQuestions)
-      .where(and(eq(quizQuestions.id, params.questionId), eq(quizQuestions.userId, params.userId)))
+      .where(and(eq(quizQuestions.id, questionId), eq(quizQuestions.userId, params.userId)))
       .limit(1)
     if (!question) throw new Error('题目不存在')
 
@@ -491,31 +696,14 @@ export async function executeChatAgentJob(
       .where(and(eq(projects.id, question.projectId), eq(projects.userId, params.userId)))
       .limit(1)
 
-    const allChunks = await db
-      .select({
-        chunkIndex: documentChunks.chunkIndex,
-        heading: documentChunks.heading,
-        content: documentChunks.content,
-      })
-      .from(documentChunks)
-      .where(eq(documentChunks.projectId, question.projectId))
-      .orderBy(asc(documentChunks.chunkIndex))
-      .limit(60)
-
-    const conceptLower = question.conceptName.toLowerCase()
-    const matched = allChunks.filter(
-      (ch) =>
-        ch.heading.toLowerCase().includes(conceptLower) ||
-        ch.content.toLowerCase().includes(conceptLower)
-    )
-    const contextChunks = matched.length > 0 ? matched.slice(0, 4) : allChunks.slice(0, 3)
+    const contextChunks = await selectConceptContextChunks(db, question.projectId, question.conceptName)
 
     const historyRows = await db
       .select()
       .from(questionChatMessages)
       .where(
         and(
-          eq(questionChatMessages.questionId, params.questionId),
+          eq(questionChatMessages.questionId, questionId),
           eq(questionChatMessages.userId, params.userId),
           lte(questionChatMessages.createdAt, pendingMsg.createdAt)
         )
@@ -526,28 +714,8 @@ export async function executeChatAgentJob(
       (m) => m.id !== pendingMsg.id && (m.role === 'user' || m.status === 'completed')
     )
 
-    let target
-    try {
-      target = await resolveUserAiTarget(db, params.userId, ai)
-    } catch (err) {
-      if (!aiToolRunner) throw err
-      target = {
-        kind: 'openai_compatible' as const,
-        model: 'mock',
-        supportsVision: true,
-        baseUrl: 'http://mock',
-        apiKey: 'mock',
-      }
-    }
-
-    let rawQuestionImages: string[] = []
-    try {
-      const parsed = JSON.parse(question.userImagesJson || '[]')
-      if (Array.isArray(parsed)) rawQuestionImages = parsed.filter((u): u is string => typeof u === 'string')
-    } catch {
-      rawQuestionImages = []
-    }
-
+    const target = await resolveTargetForChat(db, params.userId, ai, aiToolRunner)
+    const rawQuestionImages = parseJsonStringArray(question.userImagesJson)
     const questionAnswerImages =
       target.supportsVision && rawQuestionImages.length > 0
         ? await resolveProjectImagesToDataUris({
@@ -559,72 +727,21 @@ export async function executeChatAgentJob(
           })
         : []
 
-    const resolvedHistory = await Promise.all(
-      completedHistory.map(async (m) => {
-        let urls: string[] = []
-        if (m.role === 'user') {
-          try {
-            const parsed = JSON.parse(m.imagesJson || '[]')
-            if (Array.isArray(parsed)) urls = parsed.filter((u): u is string => typeof u === 'string')
-          } catch {
-            urls = []
-          }
-        }
-        const resolved =
-          target.supportsVision && urls.length > 0
-            ? await resolveProjectImagesToDataUris({
-                db,
-                storage,
-                userId: params.userId,
-                projectId: question.projectId,
-                imageUrls: urls,
-              })
-            : []
-        return {
-          role: m.role,
-          content: m.content,
-          imageDataUris: resolved.map((r) => r.dataUri),
-        }
-      })
-    )
+    const resolvedHistory = await resolveChatHistory(completedHistory, {
+      db,
+      storage,
+      userId: params.userId,
+      projectId: question.projectId,
+      supportsVision: target.supportsVision,
+    })
 
     const result = await stepExec.do('chat-agent-turn', async () => {
-      let lastFlushedAt = 0
-      let lastReasoning = ''
-      let lastContent = ''
-      let flushChain = Promise.resolve()
-
-      const queueProgressFlush = (progress: { reasoning: string; content: string }) => {
-        if (progress.reasoning === lastReasoning && progress.content === lastContent) return
-        const now = Date.now()
-        const isFirstReasoning = !lastReasoning && Boolean(progress.reasoning)
-        const isFirstContent = !lastContent && Boolean(progress.content)
-        if (!isFirstReasoning && !isFirstContent && now - lastFlushedAt < 600) return
-
-        lastFlushedAt = now
-        lastReasoning = progress.reasoning
-        lastContent = progress.content
-        flushChain = flushChain
-          .then(async () => {
-            await db
-              .update(questionChatMessages)
-              .set({
-                reasoning: progress.reasoning,
-                content: progress.content,
-                updatedAt: nowIso(),
-              })
-              .where(
-                and(
-                  eq(questionChatMessages.id, pendingMsg.id),
-                  eq(questionChatMessages.status, 'generating')
-                )
-              )
-          })
-          .catch(() => {
-            // Best-effort live progress update; final result write below is authoritative
-          })
-      }
-
+      const flusher = makeThrottledProgressFlusher(async (reasoning, content) => {
+        await db
+          .update(questionChatMessages)
+          .set({ reasoning, content, updatedAt: nowIso() })
+          .where(and(eq(questionChatMessages.id, pendingMsg.id), eq(questionChatMessages.status, 'generating')))
+      })
       try {
         return await aiFollowUpQuestionChat({
           target,
@@ -645,10 +762,10 @@ export async function executeChatAgentJob(
           },
           contextChunks,
           history: resolvedHistory,
-          onProgress: queueProgressFlush,
+          onProgress: flusher.onProgress,
         })
       } finally {
-        await flushChain
+        await flusher.drain()
       }
     })
 
@@ -665,13 +782,13 @@ export async function executeChatAgentJob(
   } catch (err) {
     const message = err instanceof Error ? err.message : 'AI 回复生成失败'
     await db
-      .update(questionChatMessages)
+      .update(chatTable)
       .set({
         status: 'failed',
         errorMessage: message,
         updatedAt: nowIso(),
       })
-      .where(eq(questionChatMessages.id, params.assistantMessageId))
+      .where(eq(chatTable.id, params.assistantMessageId))
   }
 }
 

@@ -2698,71 +2698,35 @@ FSRS 评分参考：
   }
 }
 
-/**
- * Answers a student's follow-up question about a graded quiz item using project knowledge context.
- */
-export async function aiFollowUpQuestionChat(options: {
-  target: ResolvedAiTarget
-  cfAiBinding?: SystemAiConfig['cfAiBinding']
-  runner?: AiToolRunner
-  projectTitle: string
-  question: {
-    conceptName: string
-    questionType: string
-    prompt: string
-    options: string[]
-    correctAnswer: string
-    userAnswer: string
-    userImageDataUris?: string[]
-    isCorrect: boolean
-    aiGradingNote: string
-    explanation: string
-  }
-  contextChunks: KnowledgeChunkItem[]
-  history: Array<{ role: 'user' | 'assistant'; content: string; imageDataUris?: string[] }>
-  onProgress?: (progress: AiStreamProgress) => void | Promise<void>
-}): Promise<{ reply: string; reasoning?: string }> {
-  const runner = options.runner ?? defaultAiToolRunner
-  const excerpt = options.contextChunks
+function formatKnowledgeExcerpt(contextChunks: KnowledgeChunkItem[]): string {
+  return contextChunks
     .slice(0, 4)
     .map((c) => `【${c.heading || `片段 ${c.chunkIndex + 1}`}】\n${c.content.slice(0, 1200)}`)
     .join('\n\n')
+}
 
-  const optionsText =
-    options.question.options.length > 0
-      ? `选项：\n${options.question.options.map((o, i) => `${i + 1}. ${o}`).join('\n')}`
-      : '题型：简答题（无选项）'
-
-  const submittedImgCount = options.question.userImageDataUris?.length ?? 0
-
-  const systemPrompt = `你是 QCard 的 AI 错题辅导助教。请围绕以下题目，结合学习资料，耐心、清晰、直击痛点地解答学生的追问。
-
-项目：${options.projectTitle}
-知识点：${options.question.conceptName}
-题干：${options.question.prompt}
-${optionsText}
-参考答案：${options.question.correctAnswer}
-学生文字作答：${options.question.userAnswer || (submittedImgCount > 0 ? '（以手写图片作答为主）' : '未作答')}
-${submittedImgCount > 0 ? `学生提交的作答图片数：${submittedImgCount} 张\n` : ''}判定结果：${options.question.isCorrect ? '正确' : '错误 / 需加强'}
-AI 批注：${options.question.aiGradingNote || '无'}
-原题解析：${options.question.explanation || '无'}
-
-${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
-1. 用简体中文回答，使用清晰的 Markdown 排版（重点加粗、分点说明或公式示例）。
-2. 先直面学生提出的具体疑问（包含学生上传的手写过程图或截图中的步骤），必要时指出思维误区，再给出可迁移的判断规律。`
-
-  const questionAnswerImgs = options.target.supportsVision ? (options.question.userImageDataUris ?? []) : []
-  let attachedQuestionImgs = false
+async function runFollowUpChatStream(options: {
+  target: ResolvedAiTarget
+  cfAiBinding?: SystemAiConfig['cfAiBinding']
+  runner: AiToolRunner
+  systemPrompt: string
+  history: Array<{ role: 'user' | 'assistant'; content: string; imageDataUris?: string[] }>
+  initialUserImageUris?: string[]
+  initialUserImageLabel?: string
+  onProgress?: (progress: AiStreamProgress) => void | Promise<void>
+}): Promise<{ reply: string; reasoning?: string }> {
+  const initialImgs = options.target.supportsVision ? (options.initialUserImageUris ?? []) : []
+  let attachedInitialImgs = false
 
   const chatMessages: AgentChatMessage[] = options.history.map((m) => {
     if (m.role === 'assistant') {
       return { role: 'assistant', content: m.content }
     }
     const msgImgs = options.target.supportsVision ? (m.imageDataUris ?? []) : []
-    const extraQuestionImgs = !attachedQuestionImgs ? questionAnswerImgs : []
-    attachedQuestionImgs = true
+    const extraImgs = !attachedInitialImgs ? initialImgs : []
+    attachedInitialImgs = true
 
-    if (msgImgs.length === 0 && extraQuestionImgs.length === 0) {
+    if (msgImgs.length === 0 && extraImgs.length === 0) {
       const skippedNotice =
         !options.target.supportsVision && (m.imageDataUris?.length ?? 0) > 0
           ? `${m.content ? `${m.content}\n` : ''}[附带 ${m.imageDataUris!.length} 张图片（当前模型未开启图片多模态）]`
@@ -2771,9 +2735,9 @@ ${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
     }
 
     const parts: AgentContentPart[] = []
-    if (extraQuestionImgs.length > 0) {
-      parts.push({ type: 'text', text: '[学生在本题原答卷上传的手写/作答图片]：' })
-      for (const uri of extraQuestionImgs) {
+    if (extraImgs.length > 0) {
+      parts.push({ type: 'text', text: options.initialUserImageLabel || '[附带作答图片]：' })
+      for (const uri of extraImgs) {
         parts.push({ type: 'image_url', image_url: { url: uri } })
       }
     }
@@ -2787,11 +2751,11 @@ ${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
     return { role: 'user', content: parts }
   })
 
-  const messages: AgentChatMessage[] = [{ role: 'system', content: systemPrompt }, ...chatMessages]
+  const messages: AgentChatMessage[] = [{ role: 'system', content: options.systemPrompt }, ...chatMessages]
 
   const runFollowUpTurn = (turnMessages: AgentChatMessage[], maxTokens: number, fixedReasoning?: string) =>
-    options.onProgress && runner.runTurnStream
-      ? runner.runTurnStream(options.target, turnMessages, [], options.cfAiBinding, {
+    options.onProgress && options.runner.runTurnStream
+      ? options.runner.runTurnStream(options.target, turnMessages, [], options.cfAiBinding, {
           maxTokens,
           onProgress: (p) =>
             options.onProgress?.({
@@ -2799,7 +2763,7 @@ ${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
               content: p.content,
             }),
         })
-      : runner.runTurn(options.target, turnMessages, [], options.cfAiBinding, { maxTokens })
+      : options.runner.runTurn(options.target, turnMessages, [], options.cfAiBinding, { maxTokens })
 
   const result = await runFollowUpTurn(messages, 8192)
   let reply = result.assistantText.trim()
@@ -2834,6 +2798,170 @@ ${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
     throw new Error('AI 未返回有效回复，请重试')
   }
   return { reply, ...(reasoning ? { reasoning } : {}) }
+}
+
+/**
+ * Answers a student's follow-up question about a graded quiz item using project knowledge context.
+ */
+export async function aiFollowUpQuestionChat(options: {
+  target: ResolvedAiTarget
+  cfAiBinding?: SystemAiConfig['cfAiBinding']
+  runner?: AiToolRunner
+  projectTitle: string
+  question: {
+    conceptName: string
+    questionType: string
+    prompt: string
+    options: string[]
+    correctAnswer: string
+    userAnswer: string
+    userImageDataUris?: string[]
+    isCorrect: boolean
+    aiGradingNote: string
+    explanation: string
+  }
+  contextChunks: KnowledgeChunkItem[]
+  history: Array<{ role: 'user' | 'assistant'; content: string; imageDataUris?: string[] }>
+  onProgress?: (progress: AiStreamProgress) => void | Promise<void>
+}): Promise<{ reply: string; reasoning?: string }> {
+  const runner = options.runner ?? defaultAiToolRunner
+  const excerpt = formatKnowledgeExcerpt(options.contextChunks)
+
+  const optionsText =
+    options.question.options.length > 0
+      ? `选项：\n${options.question.options.map((o, i) => `${i + 1}. ${o}`).join('\n')}`
+      : '题型：简答题（无选项）'
+
+  const submittedImgCount = options.question.userImageDataUris?.length ?? 0
+
+  const systemPrompt = `你是 QCard 的 AI 错题辅导助教。请围绕以下题目，结合学习资料，耐心、清晰、直击痛点地解答学生的追问。
+
+项目：${options.projectTitle}
+知识点：${options.question.conceptName}
+题干：${options.question.prompt}
+${optionsText}
+参考答案：${options.question.correctAnswer}
+学生文字作答：${options.question.userAnswer || (submittedImgCount > 0 ? '（以手写图片作答为主）' : '未作答')}
+${submittedImgCount > 0 ? `学生提交的作答图片数：${submittedImgCount} 张\n` : ''}判定结果：${options.question.isCorrect ? '正确' : '错误 / 需加强'}
+AI 批注：${options.question.aiGradingNote || '无'}
+原题解析：${options.question.explanation || '无'}
+
+${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
+1. 用简体中文回答，使用清晰的 Markdown 排版（重点加粗、分点说明或公式示例，公式请使用 $...$ / $$...$$ LaTeX 包裹）。
+2. 先直面学生提出的具体疑问（包含学生上传的手写过程图或截图中的步骤），必要时指出思维误区，再给出可迁移的判断规律。`
+
+  return runFollowUpChatStream({
+    target: options.target,
+    cfAiBinding: options.cfAiBinding,
+    runner,
+    systemPrompt,
+    history: options.history,
+    initialUserImageUris: options.question.userImageDataUris,
+    initialUserImageLabel: '[学生在本题原答卷上传的手写/作答图片]：',
+    onProgress: options.onProgress,
+  })
+}
+
+/**
+ * Answers a student's follow-up / extension question for an Anki flashcard during review.
+ */
+export async function aiFollowUpCardChat(options: {
+  target: ResolvedAiTarget
+  cfAiBinding?: SystemAiConfig['cfAiBinding']
+  runner?: AiToolRunner
+  projectTitle: string
+  card: {
+    conceptName: string
+    cardType: 'basic' | 'cloze'
+    front: string
+    back: string
+  }
+  contextChunks: KnowledgeChunkItem[]
+  history: Array<{ role: 'user' | 'assistant'; content: string; imageDataUris?: string[] }>
+  onProgress?: (progress: AiStreamProgress) => void | Promise<void>
+}): Promise<{ reply: string; reasoning?: string }> {
+  const runner = options.runner ?? defaultAiToolRunner
+  const excerpt = formatKnowledgeExcerpt(options.contextChunks)
+
+  const systemPrompt = `你是 QCard 的 Anki 记忆卡学习助教。学生正在复习这张记忆卡，请结合卡片正反面与知识库资料，用通俗透彻、启发思考的方式解答学生的追问与概念拓展需求。
+
+项目：${options.projectTitle}
+知识点：${options.card.conceptName}
+卡片类型：${options.card.cardType === 'cloze' ? 'Cloze 填空卡' : '问答记忆卡'}
+卡片正面：${options.card.front}
+卡片背面（标准答案）：${options.card.back}
+
+${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
+1. 用简体中文回答，使用清晰的 Markdown 排版（数学公式、上下标或逻辑表达式请使用 $...$ / $$...$$ LaTeX 包裹）。
+2. 优先帮助学生理解“为什么成立”、易混概念对比（如正反有效/边界特例）、以及可用于记忆的口诀或具体数值例子。`
+
+  return runFollowUpChatStream({
+    target: options.target,
+    cfAiBinding: options.cfAiBinding,
+    runner,
+    systemPrompt,
+    history: options.history,
+    onProgress: options.onProgress,
+  })
+}
+
+function parseSuggestionLines(rawText: string, fallback: string[]): string[] {
+  const lines = rawText
+    .split('\n')
+    .map((line) =>
+      line
+        .replace(/^[-*•\d.\s、()（）]+/, '')
+        .replace(/^["'「『]+|["'」』]+$/g, '')
+        .trim()
+    )
+    .filter((line) => line.length >= 4 && line.length <= 45)
+    .slice(0, 3)
+
+  return lines.length > 0 ? lines : fallback
+}
+
+/**
+ * Generates 3 tailored quick follow-up prompt options for an Anki flashcard using the auxiliary model.
+ */
+export async function aiGenerateCardSuggestions(options: {
+  target: ResolvedAiTarget
+  cfAiBinding?: SystemAiConfig['cfAiBinding']
+  runner?: AiToolRunner
+  card: {
+    conceptName: string
+    front: string
+    back: string
+  }
+}): Promise<{ suggestions: string[] }> {
+  const runner = options.runner ?? defaultAiToolRunner
+  const result = await runner.runTurn(
+    options.target,
+    [
+      {
+        role: 'system',
+        content: `你是学习助手的问题建议器（辅助模型）。请根据学生正在背诵的 Anki 记忆卡，生成 3 个最值得继续拓展追问的简短中文问题。
+要求：
+1. 每条不超过 22 个字，口语自然，直击底层原理推导、易混对比或具体例子。
+2. 每行输出 1 个问题，不要编号、不要引号、不要多余解释。`,
+      },
+      {
+        role: 'user',
+        content: `知识点：${options.card.conceptName}
+正面：${options.card.front.slice(0, 400)}
+背面：${options.card.back.slice(0, 400)}`,
+      },
+    ],
+    [],
+    options.cfAiBinding
+  )
+
+  return {
+    suggestions: parseSuggestionLines(result.assistantText, [
+      `${options.card.conceptName}为什么是这个结论？`,
+      '有哪些最容易混淆的概念要区分？',
+      '能举一个直白具体的应用例子吗？',
+    ]),
+  }
 }
 
 /**
@@ -2876,33 +3004,20 @@ export async function aiGenerateQuestionSuggestions(options: {
     options.cfAiBinding
   )
 
-  const lines = result.assistantText
-    .split('\n')
-    .map((line) =>
-      line
-        .replace(/^[-*•\d.\s、()（）]+/, '')
-        .replace(/^["'「『]+|["'」』]+$/g, '')
-        .trim()
-    )
-    .filter((line) => line.length >= 4 && line.length <= 45)
-    .slice(0, 3)
-
-  if (lines.length > 0) {
-    return { suggestions: lines }
-  }
+  const fallback = options.question.isCorrect
+    ? [
+        `${options.question.conceptName}有哪些容易考错的变式？`,
+        '这个知识点还有哪些边界条件要注意？',
+        '能出一道进阶例子巩固一下吗？',
+      ]
+    : [
+        `为什么我选的「${(options.question.userAnswer || '答案').slice(0, 10)}」不对？`,
+        `${options.question.conceptName}最核心的判断依据是什么？`,
+        '用一个直白例子帮我彻底搞懂这题',
+      ]
 
   return {
-    suggestions: options.question.isCorrect
-      ? [
-          `${options.question.conceptName}有哪些容易考错的变式？`,
-          '这个知识点还有哪些边界条件要注意？',
-          '能出一道进阶例子巩固一下吗？',
-        ]
-      : [
-          `为什么我选的「${(options.question.userAnswer || '答案').slice(0, 10)}」不对？`,
-          `${options.question.conceptName}最核心的判断依据是什么？`,
-          '用一个直白例子帮我彻底搞懂这题',
-        ],
+    suggestions: parseSuggestionLines(result.assistantText, fallback),
   }
 }
 

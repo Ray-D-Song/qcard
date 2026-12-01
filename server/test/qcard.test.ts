@@ -2367,4 +2367,239 @@ describe('QCard POC End-to-End', () => {
     expect(seenImageUrisCount).toBe(1)
     expect(((await imgEval.json()) as { suggestedRating: number }).suggestedRating).toBe(3)
   })
+
+  it('supports Anki card side extension chat with suggestions, async persistence, retry, and tenant isolation', async () => {
+    const cardChatRunner: AiToolRunner = {
+      async runTurn(_target, messages) {
+        const sys = contentToString(messages[0]?.content as string | AgentContentPart[] | undefined)
+        const last = messages[messages.length - 1]
+        if (sys.includes('问题建议器')) {
+          return {
+            assistantText: '1. 与非门与或非门禁用状态为什么相反？\n2. 如何防止约束失效？',
+            reasoningSnippet: '',
+            toolCalls: [],
+          }
+        }
+        if (sys.includes('Anki 记忆卡学习助教')) {
+          return {
+            assistantText: '与非型低有效在 $\\neg S = \\neg R = 0$ 时两个输出端都会被强行拉高为 1，从而违反互补约束。',
+            reasoningSnippet: '对比低有效与高有效门电路真值表',
+            toolCalls: [],
+          }
+        }
+        if (sys.includes('出题 Agent')) {
+          if (last?.role === 'user') {
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                {
+                  id: 'cq_1',
+                  name: 'add_quiz_question',
+                  arguments: {
+                    conceptName: '与非型SR锁存器约束',
+                    questionType: 'boolean',
+                    prompt: '与非型基本 SR 锁存器禁用状态是 00。',
+                    options: ['正确', '错误'],
+                    correctAnswer: '正确',
+                    explanation: '低有效输入全 0 时 Q 与 ¬Q 同为 1。',
+                  },
+                },
+                { id: 'cq_f', name: 'finish_quiz', arguments: { summary: 'ok' } },
+              ],
+            }
+          }
+          return { assistantText: '', reasoningSnippet: '', toolCalls: [] }
+        }
+        if (sys.includes('学习评估 Agent')) {
+          if (last?.role === 'user') {
+            const firstUser = contentToString(messages[1]?.content as string | AgentContentPart[] | undefined)
+            const qId = firstUser.match(/"id":\s*"([^"]+)"/)?.[1] ?? 'q'
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                { id: 'cg_q', name: 'grade_question', arguments: { questionId: qId, isCorrect: true, gradingNote: '对' } },
+                {
+                  id: 'cg_m',
+                  name: 'update_concept_mastery',
+                  arguments: {
+                    name: '与非型SR锁存器约束',
+                    suggestedMastery: 50,
+                    misconceptions: ['易与或非型禁用组合混淆'],
+                  },
+                },
+                {
+                  id: 'cg_c',
+                  name: 'commit_memory_profile',
+                  arguments: { overallSummary: '需要区分门级约束。' },
+                },
+              ],
+            }
+          }
+          return { assistantText: '', reasoningSnippet: '', toolCalls: [] }
+        }
+        if (sys.includes('自主 Anki 制卡 Agent')) {
+          if (last?.role === 'user') {
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                {
+                  id: 'cc_p',
+                  name: 'plan_flashcards',
+                  arguments: { plannedCount: 1, rationale: '补充锁存器约束对比卡片' },
+                },
+                {
+                  id: 'cc_1',
+                  name: 'create_flashcard',
+                  arguments: {
+                    conceptName: '与非型SR锁存器约束',
+                    cardType: 'basic',
+                    front: '与非型（低有效）基本 SR 锁存器的禁用组合与保持组合分别是什么？',
+                    back: '禁用组合为 00，保持组合为 11。',
+                    tags: ['数字逻辑'],
+                  },
+                },
+                { id: 'cc_f', name: 'finish_flashcards', arguments: { summary: 'ok' } },
+              ],
+            }
+          }
+          return { assistantText: '', reasoningSnippet: '', toolCalls: [] }
+        }
+        return { assistantText: 'done', reasoningSnippet: '', toolCalls: [] }
+      },
+    }
+
+    const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
+    const app = createApp(deps, { aiRunner: cardChatRunner })
+
+    const reg1 = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'cardchat1@example.com', name: 'CardUser', password: 'password123' }),
+    })
+    const cookie1 = reg1.headers.get('set-cookie')!.split(';')[0]!
+
+    const reg2 = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'cardchat2@example.com', name: 'OtherUser', password: 'password123' }),
+    })
+    const cookie2 = reg2.headers.get('set-cookie')!.split(';')[0]!
+
+    const projRes = await app.request('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({ title: 'SR 锁存器拓展对话测试' }),
+    })
+    const { project } = (await projRes.json()) as { project: { id: string } }
+
+    const form = new FormData()
+    form.append('files', new File(['# 锁存器\n与非型低有效基本 SR 锁存器禁用 00，保持 11。'], 'latch.md', { type: 'text/markdown' }))
+    await app.request(`/api/projects/${project.id}/documents`, { method: 'POST', headers: { Cookie: cookie1 }, body: form })
+
+    const qRes = await app.request(`/api/projects/${project.id}/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({ mode: 'diagnostic', questionCount: 3 }),
+    })
+    const qCreated = (await qRes.json()) as { session: { id: string } }
+    const qReady = await waitForQuizStatus(app, qCreated.session.id, cookie1, 'generating')
+    await app.request(`/api/quizzes/${qCreated.session.id}/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({ answers: qReady.questions.map((q) => ({ questionId: q.id, userAnswer: '正确' })) }),
+    })
+    await waitForQuizStatus(app, qCreated.session.id, cookie1, 'grading')
+
+    const genRes = await app.request(`/api/projects/${project.id}/cards/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({ preferWeak: true, cardTypes: ['basic'] }),
+    })
+    expect(genRes.status).toBe(202)
+    await waitForCardGenJob(app, project.id, cookie1)
+
+    const dueRes = await app.request(`/api/projects/${project.id}/cards/due`, { headers: { Cookie: cookie1 } })
+    const dueData = (await dueRes.json()) as { cards: Array<{ id: string; chatMessageCount: number }> }
+    expect(dueData.cards).toHaveLength(1)
+    const cardId = dueData.cards[0]!.id
+    expect(dueData.cards[0]!.chatMessageCount).toBe(0)
+
+    // Suggestions
+    const sugRes = await app.request(`/api/cards/${cardId}/suggestions`, { headers: { Cookie: cookie1 } })
+    expect(sugRes.status).toBe(200)
+    const sugData = (await sugRes.json()) as { suggestions: string[] }
+    expect(sugData.suggestions).toHaveLength(2)
+
+    // Tenant isolation on suggestions/messages/chat
+    const evilSug = await app.request(`/api/cards/${cardId}/suggestions`, { headers: { Cookie: cookie2 } })
+    expect(evilSug.status).toBe(404)
+    const evilChat = await app.request(`/api/cards/${cardId}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie2 },
+      body: JSON.stringify({ messages: [{ role: 'user', content: '偷看' }] }),
+    })
+    expect(evilChat.status).toBe(404)
+
+    // Send card chat follow-up (async 202)
+    const chatRes = await app.request(`/api/cards/${cardId}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({
+        messages: [{ role: 'user', content: '为什么与非型禁用组合是 00 而不是 11？' }],
+      }),
+    })
+    expect(chatRes.status).toBe(202)
+    const chatData = (await chatRes.json()) as {
+      userMessage: { id: string }
+      assistantMessage: { id: string; status: string }
+    }
+    expect(chatData.assistantMessage.status).toBe('generating')
+
+    // Wait for completion
+    let msgs: Array<{ id: string; role: string; status: string; content: string; reasoning?: string }> = []
+    for (let i = 0; i < 30; i++) {
+      const mRes = await app.request(`/api/cards/${cardId}/messages`, { headers: { Cookie: cookie1 } })
+      expect(mRes.status).toBe(200)
+      const body = (await mRes.json()) as { messages: typeof msgs }
+      msgs = body.messages
+      if (msgs.some((m) => m.id === chatData.assistantMessage.id && m.status === 'completed')) break
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    const assistantDone = msgs.find((m) => m.id === chatData.assistantMessage.id)
+    expect(assistantDone?.status).toBe('completed')
+    expect(assistantDone?.content).toContain('互补约束')
+    expect(assistantDone?.reasoning).toContain('真值表')
+
+    // chatMessageCount updated in card due list
+    const dueAfter = await app.request('/api/cards/due', { headers: { Cookie: cookie1 } })
+    const dueAfterData = (await dueAfter.json()) as { cards: Array<{ id: string; chatMessageCount: number }> }
+    expect(dueAfterData.cards.find((c) => c.id === cardId)?.chatMessageCount).toBe(2)
+
+    // Retry assistant message
+    const retryRes = await app.request(`/api/cards/${cardId}/messages/${chatData.assistantMessage.id}/retry`, {
+      method: 'POST',
+      headers: { Cookie: cookie1 },
+    })
+    expect(retryRes.status).toBe(202)
+    for (let i = 0; i < 30; i++) {
+      const mRes = await app.request(`/api/cards/${cardId}/messages`, { headers: { Cookie: cookie1 } })
+      const body = (await mRes.json()) as { messages: typeof msgs }
+      msgs = body.messages
+      if (msgs.some((m) => m.id === chatData.assistantMessage.id && m.status === 'completed')) break
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    expect(msgs.find((m) => m.id === chatData.assistantMessage.id)?.status).toBe('completed')
+
+    // Clear messages
+    const delRes = await app.request(`/api/cards/${cardId}/messages`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie1 },
+    })
+    expect(delRes.status).toBe(200)
+    const afterDel = await app.request(`/api/cards/${cardId}/messages`, { headers: { Cookie: cookie1 } })
+    expect(((await afterDel.json()) as { messages: unknown[] }).messages).toHaveLength(0)
+  })
 })

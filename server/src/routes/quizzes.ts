@@ -18,7 +18,7 @@ import {
   quizQuestions,
   quizSessions,
 } from '../db/schema.js'
-import { resolveProjectImagesToDataUris } from '../lib/assets.js'
+import { normalizeProjectImageUrls, resolveProjectImagesToDataUris } from '../lib/assets.js'
 import { newId, nowIso } from '../lib/crypto.js'
 import { requireAuth } from '../middleware/auth.js'
 import {
@@ -30,14 +30,6 @@ import {
   resolveUserAiTarget,
 } from '../services/ai.js'
 import { executeChatAgentJob, executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
-
-function normalizeProjectImageUrls(projectId: string, urls?: string[]): string[] {
-  if (!Array.isArray(urls)) return []
-  const prefix = `/api/projects/${projectId}/assets/`
-  return Array.from(
-    new Set(urls.filter((u): u is string => typeof u === 'string' && u.startsWith(prefix)))
-  ).slice(0, 6)
-}
 
 const STALE_TASK_MS = 10 * 60 * 1000
 

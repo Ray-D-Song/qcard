@@ -253,3 +253,24 @@ export const cardGenerationJobs = sqliteTable('card_generation_jobs', {
   createdAt: text('created_at').notNull(),
   completedAt: text('completed_at'),
 })
+
+export const cardChatMessages = sqliteTable('card_chat_messages', {
+  id: text('id').primaryKey(),
+  cardId: text('card_id')
+    .notNull()
+    .references(() => flashcards.id, { onDelete: 'cascade' }),
+  projectId: text('project_id')
+    .notNull()
+    .references(() => projects.id, { onDelete: 'cascade' }),
+  userId: text('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  role: text('role').$type<'user' | 'assistant'>().notNull(),
+  status: text('status').$type<'completed' | 'generating' | 'failed'>().notNull().default('completed'),
+  content: text('content').notNull().default(''),
+  reasoning: text('reasoning').notNull().default(''),
+  imagesJson: text('images_json').notNull().default('[]'),
+  errorMessage: text('error_message').notNull().default(''),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+})

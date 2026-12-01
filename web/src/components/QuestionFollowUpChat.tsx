@@ -12,16 +12,17 @@ import {
   useExternalStoreRuntime,
 } from '@assistant-ui/react'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
-import { Brain, ChevronDown, ImagePlus, Loader2, RefreshCw, RotateCcw, Send, X } from 'lucide-react'
+import { Brain, ChevronDown, ImagePlus, Loader2, RefreshCw, RotateCcw, Send, Sparkles, X } from 'lucide-react'
 import * as React from 'react'
 import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import { ImageLightbox } from '@/components/ImageUploadZone'
+import { RichContent } from '@/components/RichContent'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@/contexts/AuthContext'
-import { type QuestionChatMessageItem, type QuizQuestionItem, api } from '@/lib/api'
+import { type FlashcardItem, type QuestionChatMessageItem, type QuizQuestionItem, api } from '@/lib/api'
 import { getCached, invalidateCached, setCached } from '@/lib/cache'
 import { extractImageFilesFromDataTransfer, uploadPreparedImage } from '@/lib/image-upload'
 import { preprocessMathDelimiters } from '@/lib/markdown-math'
@@ -42,13 +43,10 @@ interface PendingChatImage {
   error?: string
 }
 
-function getLegacyStorageKey(questionId: string) {
-  return `qcard_qchat_${questionId}`
-}
-
-function loadLegacyMessages(questionId: string): QuestionChatMessageItem[] {
+function loadLegacyMessages(legacyStorageKey?: string): QuestionChatMessageItem[] {
+  if (!legacyStorageKey) return []
   try {
-    const raw = window.localStorage.getItem(getLegacyStorageKey(questionId))
+    const raw = window.localStorage.getItem(legacyStorageKey)
     if (!raw) return []
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed)) return []
@@ -202,10 +200,32 @@ function convertToThreadMessage(m: QuestionChatMessageItem): ThreadMessageLike {
   }
 }
 
-function QuestionFollowUpBody({
-  projectId,
-  question,
-  questionIndex,
+interface FollowUpChatAdapter {
+  subjectId: string
+  projectId: string
+  cacheKey: string
+  legacyStorageKey?: string
+  conceptName: string
+  badgeLabel: string
+  badgeVariant: 'success' | 'destructive' | 'secondary' | 'outline'
+  clearTitle: string
+  placeholderWithVision: string
+  placeholderNoVision: string
+  renderContextStrip: (openLightbox: (src: string) => void) => React.ReactNode
+  getFallbackSuggestions: () => string[]
+  fetchSuggestions: (signal?: AbortSignal) => Promise<{ suggestions: string[] }>
+  fetchMessages: (signal?: AbortSignal) => Promise<{ messages: QuestionChatMessageItem[] }>
+  sendChat: (
+    messages: Array<{ role: 'user' | 'assistant'; content: string; images?: string[] }>
+  ) => Promise<{ userMessage: QuestionChatMessageItem; assistantMessage: QuestionChatMessageItem }>
+  retryMessage: (messageId: string) => Promise<{ message: QuestionChatMessageItem }>
+  clearMessages: () => Promise<unknown>
+  onMessageSent?: () => void
+  onCleared?: () => void
+}
+
+function FollowUpChatBody({
+  adapter,
   supportsVision,
   suggestions,
   loadingSuggestions,
@@ -216,9 +236,7 @@ function QuestionFollowUpBody({
   onClear,
   onClose,
 }: {
-  projectId: string
-  question: QuizQuestionItem
-  questionIndex: number
+  adapter: FollowUpChatAdapter
   supportsVision: boolean
   suggestions: string[]
   loadingSuggestions: boolean
@@ -278,7 +296,7 @@ function QuestionFollowUpBody({
         batch.map(async (file, i) => {
           const itemId = created[i]!.id
           try {
-            const url = await uploadPreparedImage(projectId, file)
+            const url = await uploadPreparedImage(adapter.projectId, file)
             setPendingImages((prev) =>
               prev.map((img) => (img.id === itemId ? { ...img, uploadedUrl: url, uploading: false } : img))
             )
@@ -292,7 +310,7 @@ function QuestionFollowUpBody({
         })
       )
     },
-    [projectId, supportsVision]
+    [adapter.projectId, supportsVision]
   )
 
   const removePendingImage = React.useCallback((id: string) => {
@@ -395,10 +413,10 @@ function QuestionFollowUpBody({
       {/* Header */}
       <div className="flex items-center justify-between gap-2 px-4 py-3 border-b shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <Badge variant={question.isCorrect ? 'success' : 'destructive'} className="text-[11px]">
-            第 {questionIndex} 题
+          <Badge variant={adapter.badgeVariant} className="text-[11px]">
+            {adapter.badgeLabel}
           </Badge>
-          <span className="font-medium text-sm text-foreground truncate">{question.conceptName}</span>
+          <span className="font-medium text-sm text-foreground truncate">{adapter.conceptName}</span>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -407,7 +425,7 @@ function QuestionFollowUpBody({
             variant="ghost"
             size="sm"
             className="h-8 w-8 p-0 text-muted-foreground"
-            title="清空此题对话"
+            title={adapter.clearTitle}
             onClick={onClear}
           >
             <RotateCcw className="h-3.5 w-3.5" />
@@ -425,36 +443,8 @@ function QuestionFollowUpBody({
         </div>
       </div>
 
-      {/* Question Context Strip */}
-      <div className="px-4 py-2.5 bg-secondary/45 border-b text-xs space-y-1.5 shrink-0">
-        <div className="font-medium text-foreground line-clamp-2">{question.prompt}</div>
-        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
-          <span>
-            你的作答：
-            <strong className={question.isCorrect ? 'text-emerald-700' : 'text-red-600'}>
-              {question.userAnswer || (question.userImages?.length ? '（见手写图片）' : '未作答')}
-            </strong>
-          </span>
-          <span>
-            参考答案：<strong className="text-foreground">{question.correctAnswer}</strong>
-          </span>
-        </div>
-        {question.userImages && question.userImages.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 pt-0.5">
-            {question.userImages.map((url, idx) => (
-              <button
-                key={url}
-                type="button"
-                onClick={() => setLightboxSrc(url)}
-                className="h-11 w-11 rounded-md border bg-white overflow-hidden cursor-pointer hover:ring-2 hover:ring-primary/40"
-                title={`作答图片 ${idx + 1}`}
-              >
-                <img src={url} alt={`作答图片 ${idx + 1}`} className="w-full h-full object-cover" />
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+      {/* Subject Context Strip */}
+      {adapter.renderContextStrip((src) => setLightboxSrc(src))}
 
       {/* Thread Messages */}
       <ThreadPrimitive.Viewport className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
@@ -633,9 +623,7 @@ function QuestionFollowUpBody({
                 }
               }}
               placeholder={
-                supportsVision
-                  ? '继续提问，或 Ctrl+V / 拖拽图片...（Enter 发送）'
-                  : '针对这道题继续提问...（Enter 发送）'
+                supportsVision ? adapter.placeholderWithVision : adapter.placeholderNoVision
               }
               rows={1}
               className="flex-1 max-h-28 resize-none bg-transparent text-sm outline-none placeholder:text-muted-foreground py-1"
@@ -659,24 +647,19 @@ function QuestionFollowUpBody({
   )
 }
 
-function QuestionFollowUpThread({
-  projectId,
-  question,
-  questionIndex,
+function FollowUpChatThread({
+  adapter,
   onClose,
 }: {
-  projectId: string
-  question: QuizQuestionItem
-  questionIndex: number
+  adapter: FollowUpChatAdapter
   onClose: () => void
 }) {
   const { capabilities } = useAuth()
   const supportsVision = capabilities.supportsVision
-  const chatCacheKey = `qchat:${question.id}`
-  const initialCached = getCached<QuestionChatMessageItem[]>(chatCacheKey)
+  const initialCached = getCached<QuestionChatMessageItem[]>(adapter.cacheKey)
 
   const [chatMessages, setChatMessages] = React.useState<QuestionChatMessageItem[]>(
-    () => initialCached ?? loadLegacyMessages(question.id)
+    () => initialCached ?? loadLegacyMessages(adapter.legacyStorageKey)
   )
   const chatMessagesRef = React.useRef(chatMessages)
   chatMessagesRef.current = chatMessages
@@ -685,35 +668,40 @@ function QuestionFollowUpThread({
   const [elapsedSec, setElapsedSec] = React.useState(0)
 
   const [suggestions, setSuggestions] = React.useState<string[]>(
-    () => suggestionsCache.get(question.id) ?? []
+    () => suggestionsCache.get(adapter.cacheKey) ?? []
   )
   const [loadingSuggestions, setLoadingSuggestions] = React.useState(
-    () => !suggestionsCache.has(question.id)
+    () => !suggestionsCache.has(adapter.cacheKey)
   )
+
+  const adapterRef = React.useRef(adapter)
+  adapterRef.current = adapter
 
   const refreshMessages = React.useCallback(
     async (signal?: AbortSignal) => {
-      const res = await api.getQuestionMessages(question.id, signal)
+      const res = await adapterRef.current.fetchMessages(signal)
       if (res.messages.length > 0) {
         setChatMessages(res.messages)
-        setCached(chatCacheKey, res.messages)
-        try {
-          window.localStorage.removeItem(getLegacyStorageKey(question.id))
-        } catch {
-          // Ignore storage errors
+        setCached(adapter.cacheKey, res.messages)
+        if (adapter.legacyStorageKey) {
+          try {
+            window.localStorage.removeItem(adapter.legacyStorageKey)
+          } catch {
+            // Ignore storage errors
+          }
         }
       } else {
-        const legacy = loadLegacyMessages(question.id)
+        const legacy = loadLegacyMessages(adapter.legacyStorageKey)
         if (legacy.length > 0) {
           setChatMessages(legacy)
         } else {
           setChatMessages([])
-          setCached(chatCacheKey, [])
+          setCached(adapter.cacheKey, [])
         }
       }
       return res.messages
     },
-    [question.id, chatCacheKey]
+    [adapter.cacheKey, adapter.legacyStorageKey]
   )
 
   React.useEffect(() => {
@@ -727,7 +715,7 @@ function QuestionFollowUpThread({
   }, [refreshMessages])
 
   React.useEffect(() => {
-    const cached = suggestionsCache.get(question.id)
+    const cached = suggestionsCache.get(adapter.cacheKey)
     if (cached) {
       setSuggestions(cached)
       setLoadingSuggestions(false)
@@ -735,16 +723,17 @@ function QuestionFollowUpThread({
     }
     const controller = new AbortController()
     setLoadingSuggestions(true)
-    api
-      .getQuestionSuggestions(question.id, controller.signal)
+    adapterRef.current
+      .fetchSuggestions(controller.signal)
       .then((res) => {
-        const next = res.suggestions.length > 0 ? res.suggestions : getFallbackSuggestions(question)
-        suggestionsCache.set(question.id, next)
+        const next =
+          res.suggestions.length > 0 ? res.suggestions : adapterRef.current.getFallbackSuggestions()
+        suggestionsCache.set(adapter.cacheKey, next)
         setSuggestions(next)
       })
       .catch((err) => {
         if ((err as { name?: string })?.name === 'AbortError') return
-        setSuggestions(getFallbackSuggestions(question))
+        setSuggestions(adapterRef.current.getFallbackSuggestions())
       })
       .finally(() => {
         if (!controller.signal.aborted) {
@@ -752,7 +741,7 @@ function QuestionFollowUpThread({
         }
       })
     return () => controller.abort()
-  }, [question])
+  }, [adapter.cacheKey])
 
   const generatingMsg = chatMessages.find((m) => m.status === 'generating')
   const isGenerating = Boolean(generatingMsg)
@@ -822,13 +811,14 @@ function QuestionFollowUpThread({
       setChatMessages((prev) => [...prev, optimisticUser, optimisticAssistant])
 
       try {
-        const res = await api.chatQuestionFollowUp(question.id, [...completedHistory, newTurn])
+        const res = await adapterRef.current.sendChat([...completedHistory, newTurn])
         setChatMessages((prev) => {
           const filtered = prev.filter((m) => m.id !== tempUserId && m.id !== tempAssistantId)
           const next = [...filtered, res.userMessage, res.assistantMessage]
-          setCached(chatCacheKey, next)
+          setCached(adapter.cacheKey, next)
           return next
         })
+        adapterRef.current.onMessageSent?.()
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : '发送失败，请重试'
         setChatMessages((prev) =>
@@ -838,7 +828,7 @@ function QuestionFollowUpThread({
         )
       }
     },
-    [question.id, chatCacheKey]
+    [adapter.cacheKey]
   )
 
   const handleRetryMessage = React.useCallback(
@@ -851,10 +841,10 @@ function QuestionFollowUpThread({
         )
       )
       try {
-        const res = await api.retryQuestionChatMessage(question.id, messageId)
+        const res = await adapterRef.current.retryMessage(messageId)
         setChatMessages((prev) => {
           const next = prev.map((m) => (m.id === messageId ? res.message : m))
-          setCached(chatCacheKey, next)
+          setCached(adapter.cacheKey, next)
           return next
         })
       } catch (err) {
@@ -864,19 +854,22 @@ function QuestionFollowUpThread({
         )
       }
     },
-    [question.id, chatCacheKey]
+    [adapter.cacheKey]
   )
 
   const handleClear = React.useCallback(async () => {
     setChatMessages([])
-    invalidateCached(chatCacheKey)
-    try {
-      window.localStorage.removeItem(getLegacyStorageKey(question.id))
-    } catch {
-      // Ignore storage errors
+    invalidateCached(adapter.cacheKey)
+    if (adapter.legacyStorageKey) {
+      try {
+        window.localStorage.removeItem(adapter.legacyStorageKey)
+      } catch {
+        // Ignore storage errors
+      }
     }
-    await api.clearQuestionMessages(question.id).catch(() => {})
-  }, [question.id, chatCacheKey])
+    await adapterRef.current.clearMessages().catch(() => {})
+    adapterRef.current.onCleared?.()
+  }, [adapter.cacheKey, adapter.legacyStorageKey])
 
   const runtime = useExternalStoreRuntime({
     messages: chatMessages,
@@ -887,10 +880,8 @@ function QuestionFollowUpThread({
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <QuestionFollowUpBody
-        projectId={projectId}
-        question={question}
-        questionIndex={questionIndex}
+      <FollowUpChatBody
+        adapter={adapter}
         supportsVision={supportsVision}
         suggestions={suggestions}
         loadingSuggestions={loadingSuggestions}
@@ -916,13 +907,120 @@ export function QuestionFollowUpChat({
   questionIndex: number
   onClose: () => void
 }) {
-  return (
-    <QuestionFollowUpThread
-      key={question.id}
-      projectId={projectId}
-      question={question}
-      questionIndex={questionIndex}
-      onClose={onClose}
-    />
-  )
+  const adapter: FollowUpChatAdapter = {
+    subjectId: question.id,
+    projectId,
+    cacheKey: `qchat:${question.id}`,
+    legacyStorageKey: `qcard_qchat_${question.id}`,
+    conceptName: question.conceptName,
+    badgeLabel: `第 ${questionIndex} 题`,
+    badgeVariant: question.isCorrect ? 'success' : 'destructive',
+    clearTitle: '清空此题对话',
+    placeholderWithVision: '继续提问，或 Ctrl+V / 拖拽图片...（Enter 发送）',
+    placeholderNoVision: '针对这道题继续提问...（Enter 发送）',
+    renderContextStrip: (openLightbox) => (
+      <div className="px-4 py-2.5 bg-secondary/45 border-b text-xs space-y-1.5 shrink-0">
+        <div className="font-medium text-foreground line-clamp-2">
+          <RichContent text={question.prompt} inline />
+        </div>
+        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+          <span>
+            你的作答：
+            <strong className={question.isCorrect ? 'text-emerald-700' : 'text-red-600'}>
+              {question.userAnswer || (question.userImages?.length ? '（见手写图片）' : '未作答')}
+            </strong>
+          </span>
+          <span>
+            参考答案：
+            <strong className="text-foreground">
+              <RichContent text={question.correctAnswer ?? ''} inline />
+            </strong>
+          </span>
+        </div>
+        {question.userImages && question.userImages.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 pt-0.5">
+            {question.userImages.map((url, idx) => (
+              <button
+                key={url}
+                type="button"
+                onClick={() => openLightbox(url)}
+                className="h-11 w-11 rounded-md border bg-white overflow-hidden cursor-pointer hover:ring-2 hover:ring-primary/40"
+                title={`作答图片 ${idx + 1}`}
+              >
+                <img src={url} alt={`作答图片 ${idx + 1}`} className="w-full h-full object-cover" />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    ),
+    getFallbackSuggestions: () => getFallbackSuggestions(question),
+    fetchSuggestions: (signal) => api.getQuestionSuggestions(question.id, signal),
+    fetchMessages: (signal) => api.getQuestionMessages(question.id, signal),
+    sendChat: (messages) => api.chatQuestionFollowUp(question.id, messages),
+    retryMessage: (messageId) => api.retryQuestionChatMessage(question.id, messageId),
+    clearMessages: () => api.clearQuestionMessages(question.id),
+  }
+
+  return <FollowUpChatThread key={question.id} adapter={adapter} onClose={onClose} />
+}
+
+export function CardFollowUpChat({
+  card,
+  flipped,
+  onClose,
+  onMessageCountChange,
+}: {
+  card: FlashcardItem
+  flipped: boolean
+  onClose: () => void
+  onMessageCountChange?: (cardId: string, delta: 'inc' | 'clear') => void
+}) {
+  const adapter: FollowUpChatAdapter = {
+    subjectId: card.id,
+    projectId: card.projectId,
+    cacheKey: `cchat:${card.id}`,
+    conceptName: card.conceptName,
+    badgeLabel: card.cardType === 'cloze' ? 'Cloze' : 'Anki 问答',
+    badgeVariant: 'secondary',
+    clearTitle: '清空此卡拓展对话',
+    placeholderWithVision: '对这张卡追问原理、对比或粘贴手写图...（Enter 发送）',
+    placeholderNoVision: '对这张卡追问底层原理或举一反三...（Enter 发送）',
+    renderContextStrip: () => (
+      <div className="px-4 py-2.5 bg-secondary/45 border-b text-xs space-y-1.5 shrink-0">
+        <div className="font-medium text-foreground line-clamp-2">
+          <RichContent
+            text={card.front}
+            clozeMode={card.cardType === 'cloze' ? (flipped ? 'revealed' : 'hidden') : 'none'}
+            inline
+          />
+        </div>
+        {flipped ? (
+          <div className="text-[11px] text-muted-foreground line-clamp-2">
+            <span className="font-medium text-foreground">参考背面：</span>
+            <RichContent text={card.back} inline />
+          </div>
+        ) : (
+          <div className="text-[11px] text-muted-foreground flex items-center gap-1">
+            <Sparkles className="h-3 w-3 text-primary/70 shrink-0" />
+            <span>尚未翻面：可先向助教索要记忆提示，翻面后可继续深挖原理</span>
+          </div>
+        )}
+      </div>
+    ),
+    getFallbackSuggestions: () => [
+      `${card.conceptName}为什么是这个结论？`,
+      '有哪些容易混淆的变式或陷阱？',
+      '用一个直白具体的例子帮我记牢',
+    ],
+    fetchSuggestions: (signal) => api.getCardSuggestions(card.id, signal),
+    fetchMessages: (signal) => api.getCardMessages(card.id, signal),
+    sendChat: (messages) => api.chatCardFollowUp(card.id, messages),
+    retryMessage: (messageId) => api.retryCardChatMessage(card.id, messageId),
+    clearMessages: () => api.clearCardMessages(card.id),
+    onMessageSent: () => onMessageCountChange?.(card.id, 'inc'),
+    onCleared: () => onMessageCountChange?.(card.id, 'clear'),
+  }
+
+  return <FollowUpChatThread key={card.id} adapter={adapter} onClose={onClose} />
 }

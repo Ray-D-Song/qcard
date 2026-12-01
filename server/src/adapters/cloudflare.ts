@@ -79,10 +79,10 @@ async function ensureD1Ready(d1: D1Database, envJwtSecret?: string): Promise<str
     cachedSchemaInit = (async () => {
       const { results } = await d1
         .prepare(
-          "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('users', 'project_assets', 'question_chat_messages', 'card_generation_jobs')"
+          "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('users', 'project_assets', 'question_chat_messages', 'card_generation_jobs', 'card_chat_messages')"
         )
         .all<{ name: string }>()
-      if ((results?.length ?? 0) < 4) {
+      if ((results?.length ?? 0) < 5) {
         await d1.batch(SCHEMA_STATEMENTS.map((stmt) => d1.prepare(stmt)))
       }
       const cols = await d1.prepare('PRAGMA table_info(quiz_sessions)').all<{ name: string }>()

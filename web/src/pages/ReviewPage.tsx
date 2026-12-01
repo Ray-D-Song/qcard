@@ -1,7 +1,8 @@
 import type { CardAnswerEvaluationResult, ReviewRating } from '@qcard/shared'
-import { CheckCircle2, Eye, Layers, Loader2, RotateCcw, Sparkles, XCircle } from 'lucide-react'
+import { CheckCircle2, Eye, Layers, Loader2, MessageSquare, RotateCcw, Sparkles, XCircle } from 'lucide-react'
 import * as React from 'react'
 import { QuestionImageUploader } from '@/components/ImageUploadZone'
+import { CardFollowUpChat } from '@/components/QuestionFollowUpChat'
 import { RichContent } from '@/components/RichContent'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -19,12 +20,21 @@ import { cn } from '@/lib/utils'
 type ReviewMode = 'recite' | 'ai_eval'
 
 const REVIEW_MODE_STORAGE_KEY = 'qcard_review_mode'
+const REVIEW_CHAT_OPEN_KEY = 'qcard_review_chat_open'
 
 function loadSavedReviewMode(): ReviewMode {
   try {
     return window.localStorage.getItem(REVIEW_MODE_STORAGE_KEY) === 'ai_eval' ? 'ai_eval' : 'recite'
   } catch {
     return 'recite'
+  }
+}
+
+function loadSavedDesktopChatOpen(): boolean {
+  try {
+    return window.localStorage.getItem(REVIEW_CHAT_OPEN_KEY) !== 'false'
+  } catch {
+    return true
   }
 }
 
@@ -38,6 +48,8 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
   const cachedQueue = getCached<FlashcardItem[]>(cacheKey)
 
   const [mode, setMode] = React.useState<ReviewMode>(loadSavedReviewMode)
+  const [desktopChatOpen, setDesktopChatOpen] = React.useState<boolean>(loadSavedDesktopChatOpen)
+  const [mobileChatOpen, setMobileChatOpen] = React.useState(false)
   const [queue, setQueue] = React.useState<FlashcardItem[]>(() => cachedQueue ?? [])
   const [totalInitial, setTotalInitial] = React.useState(() => cachedQueue?.length ?? 0)
   const [flipped, setFlipped] = React.useState(false)
@@ -211,6 +223,33 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
     )
   }
 
+  const toggleDesktopChat = (nextOpen?: boolean) => {
+    setDesktopChatOpen((prev) => {
+      const next = nextOpen ?? !prev
+      try {
+        window.localStorage.setItem(REVIEW_CHAT_OPEN_KEY, next ? 'true' : 'false')
+      } catch {
+        // Ignore storage errors
+      }
+      return next
+    })
+  }
+
+  const handleCardMessageCountChange = React.useCallback((cardId: string, action: 'inc' | 'clear') => {
+    setQueue((prev) => {
+      const next = prev.map((c) =>
+        c.id === cardId
+          ? {
+              ...c,
+              chatMessageCount: action === 'clear' ? 0 : (c.chatMessageCount ?? 0) + 2,
+            }
+          : c
+      )
+      setCached(cacheKey, next)
+      return next
+    })
+  }, [cacheKey])
+
   const ratings: Array<{ rating: ReviewRating; label: string; color: string }> = [
     { rating: 1, label: '重来', color: 'border-red-300 bg-red-50 text-red-700 hover:bg-red-100' },
     { rating: 2, label: '困难', color: 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100' },
@@ -219,49 +258,79 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
   ]
   const suggestedRatingMeta = evaluation ? ratings.find((r) => r.rating === evaluation.suggestedRating) : undefined
 
-  return (
-    <div className="max-w-xl mx-auto space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-        <div className="flex items-center gap-2">
-          <span className="font-medium flex items-center gap-1.5">
-            <Layers className="h-4 w-4 text-primary" /> Anki 间隔复习
-          </span>
-          <span className="text-xs text-muted-foreground">
-            剩余 {queue.length} / {totalInitial} 张
-          </span>
-        </div>
+  const chatCount = current.chatMessageCount ?? 0
 
-        <div
-          className="inline-flex rounded-lg border bg-secondary/60 p-0.5 text-xs"
-          role="group"
-          aria-label="复习模式切换"
-        >
-          <button
-            type="button"
-            onClick={() => handleModeSwitch('recite')}
-            className={cn(
-              'px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer inline-flex items-center gap-1',
-              mode === 'recite'
-                ? 'bg-card text-foreground shadow-xs'
-                : 'text-muted-foreground hover:text-foreground'
-            )}
-          >
-            <Eye className="h-3.5 w-3.5" /> 直接背诵
-          </button>
-          <button
-            type="button"
-            onClick={() => handleModeSwitch('ai_eval')}
-            className={cn(
-              'px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer inline-flex items-center gap-1',
-              mode === 'ai_eval'
-                ? 'bg-card text-primary shadow-xs'
-                : 'text-muted-foreground hover:text-foreground'
-            )}
-          >
-            <Sparkles className="h-3.5 w-3.5" /> 输入回答 AI 评估
-          </button>
+  return (
+    <div className="mx-auto flex justify-center items-start w-full max-w-[1060px]">
+      <div className="w-full max-w-xl space-y-4 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <div className="flex items-center gap-2">
+            <span className="font-medium flex items-center gap-1.5">
+              <Layers className="h-4 w-4 text-primary" /> Anki 间隔复习
+            </span>
+            <span className="text-xs text-muted-foreground">
+              剩余 {queue.length} / {totalInitial} 张
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="inline-flex rounded-lg border bg-secondary/60 p-0.5 text-xs"
+              role="group"
+              aria-label="复习模式切换"
+            >
+              <button
+                type="button"
+                onClick={() => handleModeSwitch('recite')}
+                className={cn(
+                  'px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer inline-flex items-center gap-1',
+                  mode === 'recite'
+                    ? 'bg-card text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <Eye className="h-3.5 w-3.5" /> 直接背诵
+              </button>
+              <button
+                type="button"
+                onClick={() => handleModeSwitch('ai_eval')}
+                className={cn(
+                  'px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer inline-flex items-center gap-1',
+                  mode === 'ai_eval'
+                    ? 'bg-card text-primary shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <Sparkles className="h-3.5 w-3.5" /> 输入回答 AI 评估
+              </button>
+            </div>
+
+            <Button
+              type="button"
+              size="sm"
+              variant={desktopChatOpen ? 'default' : 'outline'}
+              onClick={() => toggleDesktopChat()}
+              className="hidden lg:inline-flex h-8 text-xs gap-1"
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              {desktopChatOpen
+                ? '收起对话'
+                : chatCount > 0
+                  ? `拓展对话 (${chatCount})`
+                  : '拓展对话'}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={mobileChatOpen ? 'default' : 'outline'}
+              onClick={() => setMobileChatOpen(true)}
+              className="inline-flex lg:hidden h-8 text-xs gap-1"
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              {chatCount > 0 ? `拓展对话 (${chatCount})` : '拓展对话'}
+            </Button>
+          </div>
         </div>
-      </div>
 
       <Progress value={(doneCount / Math.max(1, totalInitial)) * 100} />
 
@@ -472,6 +541,50 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
           })}
         </div>
       )}
+      </div>
+
+      {/* Desktop Right Docked Extension Chat Panel */}
+      <aside
+        className={cn(
+          'hidden lg:block shrink-0 lg:sticky lg:top-6 lg:h-[calc(100dvh-3.5rem)] rounded-xl overflow-hidden transition-[width,margin,opacity,transform] duration-300 ease-out',
+          desktopChatOpen
+            ? 'lg:w-[400px] xl:w-[440px] lg:ml-6 opacity-100 translate-x-0 border bg-card shadow-md'
+            : 'lg:w-0 lg:ml-0 opacity-0 translate-x-4 border-transparent pointer-events-none'
+        )}
+      >
+        <div className="w-[400px] xl:w-[440px] h-full">
+          <CardFollowUpChat
+            card={current}
+            flipped={flipped}
+            onClose={() => toggleDesktopChat(false)}
+            onMessageCountChange={handleCardMessageCountChange}
+          />
+        </div>
+      </aside>
+
+      {/* Mobile / Tablet Slide-over Extension Chat Drawer */}
+      <div
+        className={cn(
+          'fixed inset-0 z-50 lg:hidden flex justify-end bg-black/45 backdrop-blur-xs transition-opacity duration-300',
+          mobileChatOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        )}
+        onClick={() => setMobileChatOpen(false)}
+      >
+        <div
+          className={cn(
+            'w-full max-w-md h-full bg-card shadow-2xl border-l overflow-hidden transition-transform duration-300 ease-out',
+            mobileChatOpen ? 'translate-x-0' : 'translate-x-full'
+          )}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <CardFollowUpChat
+            card={current}
+            flipped={flipped}
+            onClose={() => setMobileChatOpen(false)}
+            onMessageCountChange={handleCardMessageCountChange}
+          />
+        </div>
+      </div>
     </div>
   )
 }

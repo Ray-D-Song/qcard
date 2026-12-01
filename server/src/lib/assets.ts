@@ -32,6 +32,14 @@ export function base64ToBytes(base64: string): Uint8Array {
   return bytes
 }
 
+export function normalizeProjectImageUrls(projectId: string, urls?: string[], maxCount = 6): string[] {
+  if (!Array.isArray(urls)) return []
+  const prefix = `/api/projects/${projectId}/assets/`
+  return Array.from(
+    new Set(urls.filter((u): u is string => typeof u === 'string' && u.startsWith(prefix)))
+  ).slice(0, maxCount)
+}
+
 export function inferImageMimeType(filename: string, rawMimeType?: string): string | null {
   const mime = (rawMimeType || '').toLowerCase().trim()
   if (ALLOWED_IMAGE_MIME_TYPES.has(mime)) {

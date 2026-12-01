@@ -125,6 +125,7 @@ export interface FlashcardItem {
   suspended: boolean
   createdAt: string
   intervals: Record<ReviewRating, string>
+  chatMessageCount?: number
 }
 
 export interface QuestionChatMessageItem {
@@ -434,5 +435,30 @@ export const api = {
     request<{ card: FlashcardItem }>(`/cards/${cardId}/review`, {
       method: 'POST',
       body: JSON.stringify({ rating, durationMs }),
+    }),
+  getCardMessages: (cardId: string, signal?: AbortSignal) =>
+    request<{ messages: QuestionChatMessageItem[] }>(`/cards/${cardId}/messages`, {
+      signal,
+    }),
+  clearCardMessages: (cardId: string) =>
+    request<{ ok: boolean }>(`/cards/${cardId}/messages`, {
+      method: 'DELETE',
+    }),
+  retryCardChatMessage: (cardId: string, messageId: string) =>
+    request<{ message: QuestionChatMessageItem }>(`/cards/${cardId}/messages/${messageId}/retry`, {
+      method: 'POST',
+    }),
+  chatCardFollowUp: (cardId: string, messages: QuestionFollowUpMessage[], signal?: AbortSignal) =>
+    request<{ userMessage: QuestionChatMessageItem; assistantMessage: QuestionChatMessageItem }>(
+      `/cards/${cardId}/chat`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ messages }),
+        signal,
+      }
+    ),
+  getCardSuggestions: (cardId: string, signal?: AbortSignal) =>
+    request<{ suggestions: string[]; model: string }>(`/cards/${cardId}/suggestions`, {
+      signal,
     }),
 }
