@@ -1198,7 +1198,7 @@ export function ProjectDetailPage({
             <DialogTitle>{previewDoc?.filename}</DialogTitle>
           </DialogHeader>
           <div className="bg-secondary/50 p-4 rounded-xl max-h-[65vh] overflow-y-auto text-xs leading-relaxed">
-            <RichContent text={previewDoc?.markdownContent ?? ''} />
+            <RichContent text={previewDoc?.markdownContent ?? ''} preserveNewlines={false} />
           </div>
         </DialogContent>
       </Dialog>

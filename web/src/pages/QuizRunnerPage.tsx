@@ -773,7 +773,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
                             isCompleted && isWrongSelected && 'border-red-400 bg-red-50 text-red-900'
                           )}
                         >
-                          {opt}
+                          <RichContent text={opt} inline />
                         </button>
                       )
                     })}
@@ -813,12 +813,12 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
                   <div className="space-y-1">
                     <div>
                       <span className="font-semibold">参考答案：</span>
-                      {q.correctAnswer}
+                      <RichContent text={q.correctAnswer ?? ''} inline />
                     </div>
                     {q.aiGradingNote && (
                       <div>
                         <span className="font-semibold">AI 批注：</span>
-                        {q.aiGradingNote}
+                        <RichContent text={q.aiGradingNote} inline />
                       </div>
                     )}
                     {q.explanation && (

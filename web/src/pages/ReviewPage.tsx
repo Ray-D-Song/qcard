@@ -416,7 +416,10 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
               </div>
             )}
 
-            <p className="text-slate-700 leading-relaxed text-sm">{evaluation.feedback}</p>
+            <RichContent
+              text={evaluation.feedback}
+              className="text-slate-700 leading-relaxed text-sm"
+            />
 
             {suggestedRatingMeta && (
               <Button
