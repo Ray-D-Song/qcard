@@ -1278,9 +1278,45 @@ ${profileSummaryLine}${avoidLine}
   return { questions: addedQuestions, summary: quizSummary }
 }
 
+const GENERIC_COVERAGE_TOKENS = new Set([
+  '概念',
+  '原理',
+  '基础',
+  '应用',
+  '定义',
+  '方法',
+  '规则',
+  '问题',
+  '分析',
+  '设计',
+  '系统',
+  '结构',
+  '特性',
+  '实现',
+  '计算',
+  '综合',
+])
+
+function extractCoverageTokens(phrase: string): { full: string; tokens: string[] } {
+  const full = phrase.trim().toLowerCase()
+  if (!full) return { full: '', tokens: [] }
+  const rawParts = full
+    .split(/[\s,，、；;。.·:：()（）[\]【】《》/+\-&与和及的之用对中]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2 && !GENERIC_COVERAGE_TOKENS.has(t))
+  return {
+    full,
+    tokens: Array.from(new Set(rawParts)),
+  }
+}
+
 export function summarizeKnowledgeCoverage(
   chunks: KnowledgeChunkItem[],
-  assessedConceptNames: string[]
+  assessedConceptNames: string[],
+  options?: {
+    extraSearchPhrases?: string[]
+    testedQuestionsCount?: number
+  }
 ): {
   totalChunks: number
   matchedChunks: number
@@ -1288,24 +1324,42 @@ export function summarizeKnowledgeCoverage(
   uncoveredHeadings: string[]
   outlineText: string
 } {
+  const combinedPhrases = Array.from(
+    new Set([...assessedConceptNames, ...(options?.extraSearchPhrases ?? [])].map((s) => s.trim()).filter(Boolean))
+  )
+
   if (chunks.length === 0) {
     return {
       totalChunks: 0,
       matchedChunks: 0,
-      fallbackPercentage: assessedConceptNames.length > 0 ? 100 : 0,
+      fallbackPercentage: combinedPhrases.length > 0 || (options?.testedQuestionsCount ?? 0) > 0 ? 100 : 0,
       uncoveredHeadings: [],
       outlineText: '暂无知识库章节',
     }
   }
 
-  const terms = assessedConceptNames.map((n) => n.trim().toLowerCase()).filter((n) => n.length >= 2)
+  const conceptMatchers = combinedPhrases.map(extractCoverageTokens).filter((m) => m.full.length >= 2)
   let matchedChunks = 0
   const uncoveredHeadings: string[] = []
   const outlineLines: string[] = []
 
   chunks.forEach((c, idx) => {
-    const hay = `${c.heading}\n${c.content}`.toLowerCase()
-    const isCovered = terms.some((t) => hay.includes(t))
+    const headingLower = c.heading.toLowerCase()
+    const hay = `${headingLower}\n${c.content.toLowerCase()}`
+    const isCovered = conceptMatchers.some((m) => {
+      if (hay.includes(m.full)) return true
+      if (m.tokens.length === 0) return false
+      if (m.tokens.some((tok) => headingLower.includes(tok))) return true
+      if (m.tokens.some((tok) => tok.length >= 3 && hay.includes(tok))) return true
+      let bodyHits = 0
+      for (const tok of m.tokens) {
+        if (hay.includes(tok)) {
+          bodyHits += 1
+          if (bodyHits >= 2) return true
+        }
+      }
+      return false
+    })
     if (isCovered) {
       matchedChunks += 1
     } else if (c.heading.trim()) {
@@ -1319,8 +1373,18 @@ export function summarizeKnowledgeCoverage(
 
   const uniqueUncovered = Array.from(new Set(uncoveredHeadings))
   const ratioPct = Math.round((matchedChunks / chunks.length) * 100)
+  const effectiveTopics = Math.max(
+    assessedConceptNames.length,
+    Math.round((options?.testedQuestionsCount ?? 0) * 0.8)
+  )
+  const breadthFloor =
+    effectiveTopics > 0
+      ? Math.min(95, Math.round((Math.min(chunks.length, effectiveTopics) / chunks.length) * 85))
+      : 0
   const fallbackPercentage =
-    assessedConceptNames.length > 0 ? Math.min(100, Math.max(ratioPct, Math.min(25, assessedConceptNames.length * 5))) : 0
+    assessedConceptNames.length > 0 || (options?.testedQuestionsCount ?? 0) > 0
+      ? Math.min(100, Math.max(ratioPct, breadthFloor))
+      : 0
 
   return {
     totalChunks: chunks.length,
@@ -1340,6 +1404,8 @@ export async function aiEvaluateAndReviseProfile(options: {
   projectTitle: string
   currentProfile: MemoryProfileData | null
   knowledgeChunks?: KnowledgeChunkItem[]
+  historicalQuestions?: Array<{ conceptName: string; prompt: string; isCorrect?: boolean | null }>
+  hasNewDocsSinceProfile?: boolean
   questionsWithAnswers: Array<{
     id: string
     conceptName: string
@@ -1458,14 +1524,25 @@ export async function aiEvaluateAndReviseProfile(options: {
     },
   ]
 
+  const historicalQuestions = options.historicalQuestions ?? []
   const allKnownConceptNames = Array.from(
     new Set([
       ...(options.currentProfile?.concepts.map((c) => c.name) ?? []),
+      ...historicalQuestions.map((q) => q.conceptName),
       ...options.questionsWithAnswers.map((q) => q.conceptName),
     ])
   ).filter(Boolean)
 
-  const coverageSnapshot = summarizeKnowledgeCoverage(options.knowledgeChunks ?? [], allKnownConceptNames)
+  const extraSearchPhrases = [
+    ...historicalQuestions.map((q) => `${q.conceptName} ${q.prompt.slice(0, 80)}`),
+    ...options.questionsWithAnswers.map((q) => `${q.conceptName} ${q.prompt.slice(0, 80)}`),
+  ]
+  const totalTestedQuestionsCount = historicalQuestions.length + options.questionsWithAnswers.length
+
+  const coverageSnapshot = summarizeKnowledgeCoverage(options.knowledgeChunks ?? [], allKnownConceptNames, {
+    extraSearchPhrases,
+    testedQuestionsCount: totalTestedQuestionsCount,
+  })
 
   const questionImageBlocks: Array<{
     questionNumber: number
@@ -1501,10 +1578,21 @@ export async function aiEvaluateAndReviseProfile(options: {
     }
   })
 
+  const historicalDigest =
+    historicalQuestions.length > 0
+      ? `历史已完成测验记录（共 ${historicalQuestions.length} 题，加上本次 ${options.questionsWithAnswers.length} 题累计已做 ${totalTestedQuestionsCount} 题）：\n${historicalQuestions
+          .slice(0, 45)
+          .map(
+            (q, i) =>
+              `${i + 1}. [${q.conceptName}] ${q.prompt.replace(/\s+/g, ' ').slice(0, 72)}（${q.isCorrect ? '对' : '错'}）`
+          )
+          .join('\n')}${historicalQuestions.length > 45 ? `\n...（其余 ${historicalQuestions.length - 45} 题略）` : ''}`
+      : '无（这是该项目首次做题测验）'
+
   const baseUserPrompt = `项目：${options.projectTitle}
 现有记忆档案：${
     options.currentProfile
-      ? `综合掌握度 ${Math.round(options.currentProfile.overallMastery)}%，此前摸底覆盖度 ${Math.round(options.currentProfile.diagnosticCoverage ?? 0)}%，已有知识点（未在本次测验出现的旧知识点系统会自动保留，无需重复更新）：${JSON.stringify(
+      ? `综合掌握度 ${Math.round(options.currentProfile.overallMastery)}%，此前累计摸底覆盖度 ${Math.round(options.currentProfile.diagnosticCoverage ?? 0)}%${options.currentProfile.coverageNote ? `（此前进度说明：${options.currentProfile.coverageNote}）` : ''}，已有知识点（未在本次测验出现的旧知识点系统会自动保留，无需重复更新）：${JSON.stringify(
           options.currentProfile.concepts.map((c) => ({
             name: c.name,
             mastery: c.mastery,
@@ -1514,10 +1602,12 @@ export async function aiEvaluateAndReviseProfile(options: {
       : '无（首次摸底建档）'
   }
 
-项目知识库章节目录（共 ${coverageSnapshot.totalChunks} 个分块，供评估累计摸底覆盖百分比）：
+${historicalDigest}
+
+项目知识库章节目录（共 ${coverageSnapshot.totalChunks} 个分块，其中按关键词匹配已覆盖约 ${coverageSnapshot.matchedChunks} 块，供评估累计摸底覆盖百分比）：
 ${coverageSnapshot.outlineText}
 
-本次作答详情：
+本次作答详情（共 ${options.questionsWithAnswers.length} 题）：
 ${JSON.stringify(serializedQuestions, null, 2)}`
 
   const userMessageContent: string | AgentContentPart[] =
@@ -1551,9 +1641,9 @@ ${JSON.stringify(serializedQuestions, null, 2)}`
    - 若 hintViewed 为 true 且答对：说明依赖提示辅助才做对（非完全独立掌握），suggestedMastery 应适度扣减（例如控制在 60~78 之间，明显低于独立答对），并在 gradingNote 或 misconceptions 中注明「借助提示作答，建议脱离提示后再练巩固」；
    - 若 hintViewed 为 true 且仍答错：说明即使有提示仍存在较大理解盲区，应给较低掌握度并指出误区。
 3. 对每个涉及的知识点调用 update_concept_mastery 更新掌握度（0~100）和误区。
-4. 最后调用 commit_memory_profile 提交总体评价、变更摘要，并结合「项目知识库章节目录」与累计已测知识点（历史档案 + 本次测验）客观评估：
-   - diagnosticCoverage：累计已做的题目占全项目核心知识点的覆盖百分比（0~100）；
-   - coverageNote：简明指出已覆盖章节和尚未摸底的重要章节。`,
+4. 最后**必须调用 commit_memory_profile** 提交总体评价、变更摘要，并结合「项目知识库章节目录」、历史已测题目记录与本次测验客观评估累计覆盖进度：
+   - diagnosticCoverage：历史所有已测题目 + 本次测验题目累计占全项目核心知识点的覆盖百分比（0~100）；${options.currentProfile && !options.hasNewDocsSinceProfile ? `此前已累计达 ${Math.round(options.currentProfile.diagnosticCoverage ?? 0)}%，在知识库未新增资料的情况下，累计覆盖度应保持不低于 ${Math.round(options.currentProfile.diagnosticCoverage ?? 0)}%（如涉新章节则应提升）！` : ''}
+   - coverageNote：简明指出累计已覆盖章节和尚未摸底的重要章节。`,
     },
     {
       role: 'user',
@@ -1569,11 +1659,24 @@ ${JSON.stringify(serializedQuestions, null, 2)}`
   let agentCoverageNote = ''
   let committed = false
 
+  let nudgedForCommit = false
   for (let turn = 0; turn < 10 && !committed; turn++) {
     const turnResult = await stepExec.do(`grade-agent-turn-${turn}`, async () =>
       runner.runTurn(options.target, messages, tools, options.cfAiBinding)
     )
-    if (turnResult.toolCalls.length === 0) break
+    if (turnResult.toolCalls.length === 0) {
+      if (!committed && !nudgedForCommit && turn < 9) {
+        nudgedForCommit = true
+        messages.push({ role: 'assistant', content: turnResult.assistantText || '' })
+        messages.push({
+          role: 'user',
+          content:
+            '请不要结束对话，继续调用工具完成 grade_question、update_concept_mastery 并最终调用 commit_memory_profile 提交本次累计评估（含 diagnosticCoverage 与 coverageNote）。',
+        })
+        continue
+      }
+      break
+    }
 
     const toolOutputs: Array<{ id: string; name: string; output: string }> = []
     for (const tc of turnResult.toolCalls) {
@@ -1741,10 +1844,18 @@ ${JSON.stringify(serializedQuestions, null, 2)}`
 
   const finalCoverageSnapshot = summarizeKnowledgeCoverage(
     options.knowledgeChunks ?? [],
-    concepts.map((c) => c.name)
+    concepts.map((c) => c.name),
+    {
+      extraSearchPhrases,
+      testedQuestionsCount: totalTestedQuestionsCount,
+    }
   )
-  const resolvedDiagnosticCoverage =
-    agentDiagnosticCoverage ?? finalCoverageSnapshot.fallbackPercentage
+  const rawCoverage = agentDiagnosticCoverage ?? finalCoverageSnapshot.fallbackPercentage
+  const prevCoverage =
+    options.currentProfile && !options.hasNewDocsSinceProfile
+      ? Math.max(0, Math.min(100, Math.round(options.currentProfile.diagnosticCoverage ?? 0)))
+      : 0
+  const resolvedDiagnosticCoverage = Math.max(prevCoverage, rawCoverage)
   const remainingPreview = finalCoverageSnapshot.uncoveredHeadings.slice(0, 3).join('、')
   const fallbackCoverageNote =
     finalCoverageSnapshot.totalChunks > 0
@@ -1795,10 +1906,17 @@ export async function aiEvaluateDiagnosticCoverage(options: {
   chunks: KnowledgeChunkItem[]
   assessedConcepts: Array<{ name: string; attempts: number; mastery: number }>
   testedQuestionsCount: number
+  testedQuestions?: Array<{ conceptName: string; prompt: string }>
 }): Promise<{ diagnosticCoverage: number; coverageNote: string }> {
   const runner = options.runner ?? defaultAiToolRunner
   const conceptNames = options.assessedConcepts.map((c) => c.name)
-  const snapshot = summarizeKnowledgeCoverage(options.chunks, conceptNames)
+  const extraSearchPhrases = (options.testedQuestions ?? []).map(
+    (q) => `${q.conceptName} ${q.prompt.slice(0, 80)}`
+  )
+  const snapshot = summarizeKnowledgeCoverage(options.chunks, conceptNames, {
+    extraSearchPhrases,
+    testedQuestionsCount: options.testedQuestionsCount,
+  })
 
   if (options.chunks.length === 0 || (conceptNames.length === 0 && options.testedQuestionsCount === 0)) {
     return {
@@ -1834,12 +1952,31 @@ export async function aiEvaluateDiagnosticCoverage(options: {
     },
   ]
 
+  const testedQuestions = options.testedQuestions ?? []
   const coveredSet = new Set<number>()
-  const terms = conceptNames.map((n) => n.toLowerCase()).filter((t) => t.length >= 2)
+  const matchers = [...conceptNames, ...extraSearchPhrases].map(extractCoverageTokens).filter((m) => m.full.length >= 2)
   options.chunks.forEach((ch, idx) => {
-    const hay = `${ch.heading}\n${ch.content}`.toLowerCase()
-    if (terms.some((t) => hay.includes(t))) coveredSet.add(idx)
+    const headingLower = ch.heading.toLowerCase()
+    const hay = `${headingLower}\n${ch.content.toLowerCase()}`
+    if (
+      matchers.some(
+        (m) =>
+          hay.includes(m.full) ||
+          m.tokens.some((tok) => headingLower.includes(tok)) ||
+          m.tokens.some((tok) => tok.length >= 3 && hay.includes(tok))
+      )
+    ) {
+      coveredSet.add(idx)
+    }
   })
+
+  const testedQuestionsDigest =
+    testedQuestions.length > 0
+      ? `\n累计已做题干摘录（共 ${testedQuestions.length} 题）：\n${testedQuestions
+          .slice(0, 40)
+          .map((q, i) => `${i + 1}. [${q.conceptName}] ${q.prompt.replace(/\s+/g, ' ').slice(0, 68)}`)
+          .join('\n')}${testedQuestions.length > 40 ? `\n...（其余 ${testedQuestions.length - 40} 题略）` : ''}`
+      : ''
 
   const messages: AgentChatMessage[] = [
     {
@@ -1856,7 +1993,7 @@ ${snapshot.outlineText}
 
 累计已完成题目数：${options.testedQuestionsCount} 题
 已评估知识点列表（${options.assessedConcepts.length} 个）：
-${options.assessedConcepts.map((c) => `- ${c.name}（练习 ${c.attempts} 次，掌握度 ${Math.round(c.mastery)}%）`).join('\n') || '无'}`,
+${options.assessedConcepts.map((c) => `- ${c.name}（练习 ${c.attempts} 次，掌握度 ${Math.round(c.mastery)}%）`).join('\n') || '无'}${testedQuestionsDigest}`,
     },
   ]
 

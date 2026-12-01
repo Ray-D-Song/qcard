@@ -3,7 +3,12 @@ import { unzipSync, zipSync } from 'fflate'
 import { describe, expect, it } from 'vitest'
 import { createNodeDeps, getNodeSqlJs } from '../src/adapters/node.js'
 import { createApp } from '../src/app.js'
-import { type AgentContentPart, type AiToolRunner, consumeSseReasoningStream } from '../src/services/ai.js'
+import {
+  type AgentContentPart,
+  type AiToolRunner,
+  consumeSseReasoningStream,
+  summarizeKnowledgeCoverage,
+} from '../src/services/ai.js'
 import { parseDocxToMarkdown } from '../src/services/document-parser.js'
 
 function contentToString(content: string | null | undefined | AgentContentPart[]): string {
@@ -1524,5 +1529,210 @@ describe('QCard POC End-to-End', () => {
       await app.request(`/api/projects/${project.id}/chat-histories`, { headers: { Cookie: ownerCookie } })
     ).json()) as { histories: unknown[] }
     expect(afterDel.histories).toHaveLength(0)
+  })
+
+  it('passes historical tested questions to grading agent and never resets coverage to 25 across quizzes', async () => {
+    // 1. Unit check: summarizeKnowledgeCoverage matches tokenized phrases & exceeds 25% without hard cap
+    const multiChunks = [
+      { chunkIndex: 0, heading: '1. 反演律（德摩根律）', content: '逻辑代数的德摩根定律变换。' },
+      { chunkIndex: 1, heading: '2. CMOS 门电路与三态输出', content: 'PMOS 上拉与 NMOS 下拉。' },
+      { chunkIndex: 2, heading: '3. 二进制与格雷码转换', content: '相邻两位异或转换。' },
+      { chunkIndex: 3, heading: '4. 卡诺图化简冗余圈', content: '消除冗余项。' },
+      { chunkIndex: 4, heading: '5. 半加器与全加器', content: 'S 与 Co 表达式。' },
+      { chunkIndex: 5, heading: '6. 双 JK 触发器时序', content: '特性方程与次态表。' },
+      { chunkIndex: 6, heading: '7. DAC 分辨率与精度', content: '数模转换位宽。' },
+      { chunkIndex: 7, heading: '8. ROM 与 RAM 容量扩展', content: '字扩展与位扩展。' },
+    ]
+    const snap = summarizeKnowledgeCoverage(
+      multiChunks,
+      ['反函数与德摩根律', 'CMOS 与三态输出', '格雷码转换', '卡诺图化简', '半加器', 'JK 触发器'],
+      { testedQuestionsCount: 8 }
+    )
+    expect(snap.matchedChunks).toBeGreaterThanOrEqual(6)
+    expect(snap.fallbackPercentage).toBeGreaterThan(25)
+
+    // 2. E2E check: Round 1 establishes 45% -> Round 2 passes historical questions & keeps >= 45% even if agent under-reports 25%
+    let gradePromptRound = 0
+    let secondRoundSawHistory = false
+    const conceptsRound1 = ['反函数与德摩根律', 'CMOS 与三态输出', '格雷码转换']
+    const conceptsRound2 = ['卡诺图化简冗余圈', '半加器与全加器', 'JK 触发器时序']
+
+    let quizGenRound = 0
+    const runner: AiToolRunner = {
+      async runTurn(_target, messages) {
+        const sys = contentToString(messages[0]?.content as string | AgentContentPart[] | undefined)
+        const last = messages[messages.length - 1]
+
+        if (sys.includes('出题 Agent')) {
+          if (last?.role === 'user') {
+            quizGenRound += 1
+            const batch = quizGenRound === 1 ? conceptsRound1 : conceptsRound2
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                ...batch.map((c, idx) => ({
+                  id: `q_${quizGenRound}_${idx}`,
+                  name: 'add_quiz_question',
+                  arguments: {
+                    conceptName: c,
+                    conceptDescription: `${c} 核心要点`,
+                    questionType: 'short_answer',
+                    prompt: `第${quizGenRound}轮测试：请简述${c}的核心原理。`,
+                    options: [],
+                    correctAnswer: `${c}核心原理`,
+                    explanation: '详见教材章节。',
+                    hint: '回想关键定义。',
+                  },
+                })),
+                {
+                  id: `fin_${quizGenRound}`,
+                  name: 'finish_quiz_generation',
+                  arguments: { quizSummary: `第${quizGenRound}轮测验` },
+                },
+              ],
+            }
+          }
+          return { assistantText: 'done', reasoningSnippet: '', toolCalls: [] }
+        }
+
+        if (sys.includes('覆盖度评估 Agent')) {
+          return {
+            assistantText: '',
+            reasoningSnippet: '',
+            toolCalls: [
+              {
+                id: 'cov_manual',
+                name: 'report_diagnostic_coverage',
+                arguments: { diagnosticCoverage: 45, coverageNote: '已覆盖前 4 章内容' },
+              },
+            ],
+          }
+        }
+
+        if (sys.includes('学习评估 Agent')) {
+          const userMsg = contentToString(messages[1]?.content as string | AgentContentPart[] | undefined)
+          if (last?.role === 'user') {
+            gradePromptRound += 1
+            if (gradePromptRound === 2) {
+              secondRoundSawHistory =
+                userMsg.includes('历史已完成测验记录') && userMsg.includes('反函数与德摩根律')
+            }
+            const parsedIds = Array.from(userMsg.matchAll(/"id":\s*"([^"]+)"/g)).map((m) => m[1]!)
+            const roundConcepts = gradePromptRound === 1 ? conceptsRound1 : conceptsRound2
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                ...parsedIds.map((id, idx) => ({
+                  id: `gr_${gradePromptRound}_${idx}`,
+                  name: 'grade_question',
+                  arguments: { questionId: id, isCorrect: true, gradingNote: '回答正确' },
+                })),
+                ...roundConcepts.map((c, idx) => ({
+                  id: `uc_${gradePromptRound}_${idx}`,
+                  name: 'update_concept_mastery',
+                  arguments: { name: c, suggestedMastery: 88, misconceptions: [] },
+                })),
+                {
+                  id: `cm_${gradePromptRound}`,
+                  name: 'commit_memory_profile',
+                  arguments: {
+                    overallSummary: '稳步推进',
+                    deltaSummary: '新增知识点建档',
+                    // Deliberately pass 25 on round 2 to simulate conservative LLM output;
+                    // with no new docs uploaded, cumulative coverage must not regress below 45!
+                    diagnosticCoverage: 25,
+                    coverageNote: '已完成部分章节测验',
+                  },
+                },
+              ],
+            }
+          }
+          return { assistantText: 'done', reasoningSnippet: '', toolCalls: [] }
+        }
+
+        return { assistantText: 'OK', reasoningSnippet: '', toolCalls: [] }
+      },
+    }
+
+    const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
+    const app = createApp(deps, { aiRunner: runner })
+
+    const reg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'cov-acc@qcard.dev', name: 'CovUser', password: 'password123' }),
+    })
+    const cookie = extractCookie(reg)
+
+    const pRes = await app.request('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: '数字逻辑摸底' }),
+    })
+    const { project } = (await pRes.json()) as { project: { id: string } }
+
+    const mdContent = multiChunks.map((c) => `## ${c.heading}\n\n${c.content}`).join('\n\n')
+    const mdForm = new FormData()
+    mdForm.append('files', new File([mdContent], 'logic.md', { type: 'text/markdown' }))
+    expect(
+      (
+        await app.request(`/api/projects/${project.id}/documents`, {
+          method: 'POST',
+          headers: { Cookie: cookie },
+          body: mdForm,
+        })
+      ).status
+    ).toBe(201)
+
+    // Quiz 1
+    const q1Res = await app.request(`/api/projects/${project.id}/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ mode: 'diagnostic', questionCount: 3 }),
+    })
+    const { session: s1 } = (await q1Res.json()) as { session: { id: string } }
+    const s1Ready = await waitForQuizReady(app, s1.id, cookie)
+    await app.request(`/api/quizzes/${s1.id}/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        answers: s1Ready.questions.map((q) => ({ questionId: q.id, userAnswer: 'ok' })),
+      }),
+    })
+    await waitForQuizStatus(app, s1.id, cookie, 'grading')
+
+    // Re-evaluate coverage -> sets 45%
+    const evalRes = await app.request(`/api/projects/${project.id}/coverage`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+    })
+    expect(evalRes.status).toBe(200)
+    expect(((await evalRes.json()) as { diagnosticCoverage: number }).diagnosticCoverage).toBe(45)
+
+    // Quiz 2 -> grading agent must see historical tested questions and NOT drop 45% down to 25%!
+    const q2Res = await app.request(`/api/projects/${project.id}/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ mode: 'diagnostic', questionCount: 3 }),
+    })
+    const { session: s2 } = (await q2Res.json()) as { session: { id: string } }
+    const s2Ready = await waitForQuizReady(app, s2.id, cookie)
+    await app.request(`/api/quizzes/${s2.id}/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        answers: s2Ready.questions.map((q) => ({ questionId: q.id, userAnswer: 'ok' })),
+      }),
+    })
+    await waitForQuizStatus(app, s2.id, cookie, 'grading')
+
+    expect(secondRoundSawHistory).toBe(true)
+    const projDetail = (await (
+      await app.request(`/api/projects/${project.id}`, { headers: { Cookie: cookie } })
+    ).json()) as { memoryProfile: { diagnosticCoverage: number; concepts: Array<{ name: string }> } }
+    expect(projDetail.memoryProfile.concepts.length).toBe(6)
+    expect(projDetail.memoryProfile.diagnosticCoverage).toBeGreaterThanOrEqual(45)
   })
 })

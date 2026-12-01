@@ -1,5 +1,5 @@
 import type { AgentStepLog, MemoryProfileData, QuizMode } from '@qcard/shared'
-import { and, asc, eq, lte } from 'drizzle-orm'
+import { and, asc, desc, eq, lte, ne } from 'drizzle-orm'
 import type { ChatJobParams, GradeJobParams, QuizJobParams, RuntimeContextDeps } from '../adapters/types.js'
 import {
   documentChunks,
@@ -222,6 +222,38 @@ export async function executeGradeAgentJob(
 
     const knowledgeChunks = await loadProjectKnowledgeChunks(db, project.id, params.userId)
 
+    const historicalQuestionRows = await db
+      .select({
+        conceptName: quizQuestions.conceptName,
+        prompt: quizQuestions.prompt,
+        isCorrect: quizQuestions.isCorrect,
+      })
+      .from(quizQuestions)
+      .innerJoin(quizSessions, eq(quizQuestions.sessionId, quizSessions.id))
+      .where(
+        and(
+          eq(quizQuestions.projectId, project.id),
+          eq(quizQuestions.userId, params.userId),
+          eq(quizSessions.status, 'completed'),
+          ne(quizQuestions.sessionId, params.sessionId)
+        )
+      )
+      .orderBy(desc(quizSessions.createdAt), asc(quizQuestions.orderIndex))
+      .limit(120)
+
+    let hasNewDocsSinceProfile = false
+    if (profileRow) {
+      const [latestDoc] = await db
+        .select({ createdAt: documents.createdAt })
+        .from(documents)
+        .where(and(eq(documents.projectId, project.id), eq(documents.userId, params.userId)))
+        .orderBy(desc(documents.createdAt))
+        .limit(1)
+      if (latestDoc && latestDoc.createdAt > profileRow.updatedAt) {
+        hasNewDocsSinceProfile = true
+      }
+    }
+
     let target
     try {
       target = await resolveUserAiTarget(db, params.userId, ai)
@@ -277,6 +309,8 @@ export async function executeGradeAgentJob(
       projectTitle: project.title,
       currentProfile,
       knowledgeChunks,
+      historicalQuestions: historicalQuestionRows,
+      hasNewDocsSinceProfile,
       questionsWithAnswers: questionsWithImages,
       onLogUpdate: async (logs) => {
         latestLogs = logs

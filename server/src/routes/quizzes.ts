@@ -952,9 +952,21 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
       .limit(1)
 
     const testedRows = await db
-      .select({ id: quizQuestions.id, conceptName: quizQuestions.conceptName })
+      .select({
+        id: quizQuestions.id,
+        conceptName: quizQuestions.conceptName,
+        prompt: quizQuestions.prompt,
+      })
       .from(quizQuestions)
-      .where(and(eq(quizQuestions.projectId, projectId), eq(quizQuestions.userId, user.id)))
+      .innerJoin(quizSessions, eq(quizQuestions.sessionId, quizSessions.id))
+      .where(
+        and(
+          eq(quizQuestions.projectId, projectId),
+          eq(quizQuestions.userId, user.id),
+          eq(quizSessions.status, 'completed')
+        )
+      )
+      .orderBy(desc(quizSessions.createdAt), asc(quizQuestions.orderIndex))
 
     let assessedConcepts: Array<{ name: string; attempts: number; mastery: number }> = []
     if (profileRow?.conceptsJson) {
@@ -998,6 +1010,7 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
       })),
       assessedConcepts,
       testedQuestionsCount: testedRows.length,
+      testedQuestions: testedRows.map((r) => ({ conceptName: r.conceptName, prompt: r.prompt })),
     })
 
     if (profileRow) {
