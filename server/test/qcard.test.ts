@@ -1,15 +1,25 @@
+import { detectCloudflareAiVision } from '@qcard/shared'
 import { unzipSync, zipSync } from 'fflate'
 import { describe, expect, it } from 'vitest'
 import { createNodeDeps, getNodeSqlJs } from '../src/adapters/node.js'
 import { createApp } from '../src/app.js'
-import type { AiToolRunner } from '../src/services/ai.js'
+import type { AgentContentPart, AiToolRunner } from '../src/services/ai.js'
 import { parseDocxToMarkdown } from '../src/services/document-parser.js'
+
+function contentToString(content: string | null | undefined | AgentContentPart[]): string {
+  if (!content) return ''
+  if (typeof content === 'string') return content
+  return content
+    .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+    .map((p) => p.text)
+    .join('\n')
+}
 
 function createMockToolRunner(): AiToolRunner {
   let quizRound = 0
   return {
     async runTurn(_target, messages) {
-      const sys = messages[0]?.content ?? ''
+      const sys = contentToString(messages[0]?.content as string | AgentContentPart[] | undefined)
       const last = messages[messages.length - 1]
 
       // 1. Quiz Generation Agent Loop
@@ -79,7 +89,7 @@ function createMockToolRunner(): AiToolRunner {
 
       // 2. Grading & Memory Profile Revision Agent
       if (sys.includes('评估 Agent')) {
-        const userMsg = messages[1]?.content ?? ''
+        const userMsg = contentToString(messages[1]?.content as string | AgentContentPart[] | undefined)
         const ids = Array.from(userMsg.matchAll(/"id":\s*"([^"]+)"/g)).map((m) => m[1]!)
         const isFirst = !userMsg.includes('"overallMastery"')
         return {
@@ -541,7 +551,7 @@ describe('QCard POC End-to-End', () => {
 
     const imageAwareToolRunner: AiToolRunner = {
       async runTurn(_target, messages) {
-        const sys = messages[0]?.content ?? ''
+        const sys = contentToString(messages[0]?.content as string | AgentContentPart[] | undefined)
         const last = messages[messages.length - 1]
         for (const msg of messages) {
           const text = typeof msg.content === 'string' ? msg.content : ''
@@ -581,7 +591,7 @@ describe('QCard POC End-to-End', () => {
         }
 
         if (sys.includes('评估 Agent')) {
-          const userMsg = messages[1]?.content ?? ''
+          const userMsg = contentToString(messages[1]?.content as string | AgentContentPart[] | undefined)
           const id = userMsg.match(/"id":\s*"([^"]+)"/)?.[1] ?? ''
           return {
             assistantText: '',
@@ -726,5 +736,277 @@ describe('QCard POC End-to-End', () => {
     expect(Object.keys(mediaMap)).toEqual(['0'])
     expect(mediaMap['0']).toMatch(/^qcard_.*\.png$/)
     expect(apkgZip['0']).toEqual(fakePng)
+  })
+
+  it('auto-detects CF AI vision, enforces global/personal multimodal caps, and passes handwritten images to grading and chat', async () => {
+    expect(detectCloudflareAiVision('@cf/qwen/qwen3.8-27b')).toBe(true)
+    expect(detectCloudflareAiVision('@cf/meta/llama-4-scout-17b-16e-instruct')).toBe(true)
+    expect(detectCloudflareAiVision('@cf/meta/llama-3.3-70b-instruct-fp8-fast')).toBe(false)
+    expect(detectCloudflareAiVision('@cf/meta/llama-3.1-8b-instruct-fast')).toBe(false)
+
+    const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
+    deps.ai = {
+      cfAiBinding: {
+        async run() {
+          return { response: '' }
+        },
+        async models(params) {
+          if (params?.search?.includes('future-vl-model')) {
+            return [
+              {
+                name: '@cf/custom/future-vl-model',
+                task: { name: 'Image-to-Text' },
+                tags: ['vision', 'multimodal'],
+              },
+            ]
+          }
+          return []
+        },
+        async toMarkdown() {
+          return []
+        },
+      },
+    }
+
+    let gradingImageUrlsCount = 0
+    let chatImageUrlsCount = 0
+
+    const visionRunner: AiToolRunner = {
+      async runTurn(_target, messages) {
+        const sys = contentToString(messages[0]?.content as string | AgentContentPart[] | undefined)
+        const last = messages[messages.length - 1]
+
+        if (sys.includes('自主出题 Agent')) {
+          if (last?.role === 'user') {
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                {
+                  id: 'tc-q1',
+                  name: 'add_quiz_question',
+                  arguments: {
+                    conceptName: '微积分求导',
+                    questionType: 'short_answer',
+                    prompt: '请写出 f(x) = x^3 + 2x 的导数推导过程。',
+                    hint: '利用幂函数求导法则。',
+                    options: [],
+                    correctAnswer: "f'(x) = 3x^2 + 2",
+                    explanation: '逐项求导即可。',
+                  },
+                },
+                { id: 'tc-fin', name: 'finish_quiz', arguments: { summary: 'ok' } },
+              ],
+            }
+          }
+        }
+
+        if (sys.includes('评估 Agent')) {
+          const userContent = messages[1]?.content
+          if (Array.isArray(userContent)) {
+            gradingImageUrlsCount = userContent.filter(
+              (p) => p.type === 'image_url' && p.image_url.url.startsWith('data:image/png;base64,')
+            ).length
+          }
+          const userMsg = contentToString(userContent as string | AgentContentPart[] | undefined)
+          const id = userMsg.match(/"id":\s*"([^"]+)"/)?.[1] ?? ''
+          return {
+            assistantText: '',
+            reasoningSnippet: '',
+            toolCalls: [
+              {
+                id: 'tc-g',
+                name: 'grade_question',
+                arguments: { questionId: id, isCorrect: true, gradingNote: '手写推导步骤清晰正确' },
+              },
+              {
+                id: 'tc-u',
+                name: 'update_concept_mastery',
+                arguments: { name: '微积分求导', description: '基础求导', suggestedMastery: 92, misconceptions: [] },
+              },
+              {
+                id: 'tc-c',
+                name: 'commit_memory_profile',
+                arguments: { overallSummary: '掌握求导', deltaSummary: '建立档案 v1' },
+              },
+            ],
+          }
+        }
+
+        if (sys.includes('错题辅导助教')) {
+          chatImageUrlsCount = 0
+          for (const m of messages) {
+            if (m.role === 'user' && Array.isArray(m.content)) {
+              chatImageUrlsCount += m.content.filter(
+                (p) => p.type === 'image_url' && p.image_url.url.startsWith('data:image/png;base64,')
+              ).length
+            }
+          }
+          return { assistantText: '你的手写推导过程完全正确，第二步幂次化简准确。', reasoningSnippet: '', toolCalls: [] }
+        }
+
+        return { assistantText: '', reasoningSnippet: '', toolCalls: [] }
+      },
+    }
+
+    const app = createApp(deps, { aiRunner: visionRunner })
+    const reg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'vision@qcard.dev', name: 'VisionAdmin', password: 'password123' }),
+    })
+    const cookie = extractCookie(reg)
+
+    // Catalog-assisted CF AI vision auto-detection
+    const cfDetectRes = await app.request(
+      `/api/auth/cf-model-vision?model=${encodeURIComponent('@cf/custom/future-vl-model')}`,
+      { headers: { Cookie: cookie } }
+    )
+    expect(cfDetectRes.status).toBe(200)
+    const cfDetect = (await cfDetectRes.json()) as { supportsVision: boolean; source: string }
+    expect(cfDetect.supportsVision).toBe(true)
+    expect(cfDetect.source).toBe('catalog')
+
+    // Default CF AI model (@cf/qwen/qwen3.8-27b) auto-detects vision support = true
+    const meDefaultRes = await app.request('/api/auth/me', { headers: { Cookie: cookie } })
+    const meDefault = (await meDefaultRes.json()) as {
+      capabilities: { supportsVision: boolean; systemSupportsVision: boolean }
+    }
+    expect(meDefault.capabilities.supportsVision).toBe(true)
+    expect(meDefault.capabilities.systemSupportsVision).toBe(true)
+
+    // Admin switches global config to OpenAI-compatible WITHOUT vision, then WITH vision
+    await app.request('/api/admin/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        systemAiMode: 'openai_compatible',
+        systemAiBaseUrl: 'https://api.example.com/v1',
+        systemAiApiKey: 'sk-sys-key',
+        systemAiModel: 'deepseek-chat',
+        systemAiSupportsVision: false,
+      }),
+    })
+    const adminAfterOff = (await (await app.request('/api/admin/settings', { headers: { Cookie: cookie } })).json()) as {
+      systemAi: { mode: string; supportsVision: boolean }
+    }
+    expect(adminAfterOff.systemAi.mode).toBe('openai_compatible')
+    expect(adminAfterOff.systemAi.supportsVision).toBe(false)
+
+    const meOff = (await (await app.request('/api/auth/me', { headers: { Cookie: cookie } })).json()) as {
+      capabilities: { supportsVision: boolean }
+    }
+    expect(meOff.capabilities.supportsVision).toBe(false)
+
+    // Create project, upload markdown, upload handwritten PNG asset
+    const pRes = await app.request('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: '高数导数', description: '' }),
+    })
+    const { project } = (await pRes.json()) as { project: { id: string } }
+
+    const mdForm = new FormData()
+    mdForm.append('files', new File(['# 导数\n\n$(x^n)\' = n x^{n-1}$'], 'calc.md', { type: 'text/markdown' }))
+    expect((await app.request(`/api/projects/${project.id}/documents`, { method: 'POST', headers: { Cookie: cookie }, body: mdForm })).status).toBe(201)
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 5, 6, 7, 8])
+    const imgForm = new FormData()
+    imgForm.append('file', new File([pngBytes], 'handwriting.png', { type: 'image/png' }))
+    const assetUpRes = await app.request(`/api/projects/${project.id}/assets`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: imgForm,
+    })
+    expect(assetUpRes.status).toBe(201)
+    const { asset } = (await assetUpRes.json()) as { asset: { url: string } }
+    expect(asset.url).toContain(`/api/projects/${project.id}/assets/`)
+
+    // Generate quiz while global supportsVision=false -> switch personal BYOK to vision=true
+    const qRes = await app.request(`/api/projects/${project.id}/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ questionCount: 3 }),
+    })
+    expect(qRes.status).toBe(202)
+    const { session } = (await qRes.json()) as { session: { id: string } }
+    const qData = await waitForQuizReady(app, session.id, cookie)
+    const qId = qData.questions[0]!.id
+
+    // Save draft with handwritten image only (no typed text), then verify reload
+    const draftRes = await app.request(`/api/quizzes/${session.id}/draft`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        answers: [{ questionId: qId, userAnswer: '', userImages: [asset.url] }],
+      }),
+    })
+    expect(draftRes.status).toBe(200)
+
+    const reloaded = (await (await app.request(`/api/quizzes/${session.id}`, { headers: { Cookie: cookie } })).json()) as {
+      questions: Array<{ userImages: string[] }>
+    }
+    expect(reloaded.questions[0]!.userImages).toEqual([asset.url])
+
+    // Enable vision in personal OpenAI-compatible config before grading
+    await app.request('/api/auth/me/ai-config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        mode: 'openai_compatible',
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: 'sk-user-vision',
+        model: 'gpt-4o',
+        supportsVision: true,
+      }),
+    })
+    const meOn = (await (await app.request('/api/auth/me', { headers: { Cookie: cookie } })).json()) as {
+      capabilities: { supportsVision: boolean }
+    }
+    expect(meOn.capabilities.supportsVision).toBe(true)
+
+    // Submit and grade: grading agent should receive the handwritten image as data:image/png;base64,...
+    const subRes = await app.request(`/api/quizzes/${session.id}/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        answers: [{ questionId: qId, userAnswer: '', userImages: [asset.url] }],
+      }),
+    })
+    expect(subRes.status).toBe(202)
+    const graded = await waitForQuizStatus(app, session.id, cookie, 'grading')
+    expect(graded.session.status).toBe('completed')
+    expect(gradingImageUrlsCount).toBe(1)
+
+    // Follow-up chat with uploaded chat image receives both question handwritten image + chat image
+    const chatRes = await app.request(`/api/quizzes/questions/${qId}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        messages: [{ role: 'user', content: '请检查我这两张图里的推导过程', images: [asset.url] }],
+      }),
+    })
+    expect(chatRes.status).toBe(200)
+    const chatData = (await chatRes.json()) as { reply: string }
+    expect(chatData.reply).toContain('手写推导')
+    expect(chatImageUrlsCount).toBe(2)
+
+    // Switching personal config to CF text-only model auto-disables vision & rejects chat images
+    await app.request('/api/auth/me/ai-config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        mode: 'cloudflare_ai',
+        model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      }),
+    })
+    const blockedChatRes = await app.request(`/api/quizzes/questions/${qId}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        messages: [{ role: 'user', content: '再看图', images: [asset.url] }],
+      }),
+    })
+    expect(blockedChatRes.status).toBe(400)
   })
 })

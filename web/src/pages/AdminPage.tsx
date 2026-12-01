@@ -12,6 +12,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
+import { VisionCapabilityRow, useCfModelVision } from '@/components/VisionCapabilityRow'
+import { useAuth } from '@/contexts/AuthContext'
 import { api } from '@/lib/api'
 import { getCached, setCached } from '@/lib/cache'
 
@@ -23,6 +25,7 @@ interface AdminDashboardCache {
     apiKey: string
     model: string
     auxModel: string
+    supportsVision: boolean
     hasCfBinding: boolean
   }
   stats: { usersCount: number; projectsCount: number }
@@ -30,6 +33,7 @@ interface AdminDashboardCache {
 }
 
 export function AdminPage() {
+  const { refresh: refreshAuth } = useAuth()
   const cached = getCached<AdminDashboardCache>('admin:dashboard')
   const [registrationEnabled, setRegistrationEnabled] = React.useState(cached?.registrationEnabled ?? true)
   const [systemAiMode, setSystemAiMode] = React.useState<'system' | 'cloudflare_ai' | 'openai_compatible'>(
@@ -39,7 +43,9 @@ export function AdminPage() {
   const [systemAiApiKey, setSystemAiApiKey] = React.useState(cached?.systemAi.apiKey ?? '')
   const [systemAiModel, setSystemAiModel] = React.useState(cached?.systemAi.model || DEFAULT_CF_AI_MODEL)
   const [systemAiAuxModel, setSystemAiAuxModel] = React.useState(cached?.systemAi.auxModel || DEFAULT_CF_AUX_MODEL)
+  const [systemAiSupportsVision, setSystemAiSupportsVision] = React.useState(cached?.systemAi.supportsVision ?? false)
   const [hasCfBinding, setHasCfBinding] = React.useState(cached?.systemAi.hasCfBinding ?? false)
+  const cfVisionState = useCfModelVision(systemAiModel, systemAiMode === 'cloudflare_ai')
   const [stats, setStats] = React.useState(cached?.stats ?? { usersCount: 0, projectsCount: 0 })
   const [users, setUsers] = React.useState<AdminDashboardCache['users']>(cached?.users ?? [])
   const [loading, setLoading] = React.useState(!cached)
@@ -57,6 +63,7 @@ export function AdminPage() {
           apiKey: settingsRes.systemAi.apiKey,
           model: settingsRes.systemAi.model || DEFAULT_CF_AI_MODEL,
           auxModel: settingsRes.systemAi.auxModel || DEFAULT_CF_AUX_MODEL,
+          supportsVision: Boolean(settingsRes.systemAi.supportsVision),
           hasCfBinding: settingsRes.systemAi.hasCfBinding,
         },
         stats: settingsRes.stats,
@@ -68,6 +75,7 @@ export function AdminPage() {
       setSystemAiApiKey(next.systemAi.apiKey)
       setSystemAiModel(next.systemAi.model)
       setSystemAiAuxModel(next.systemAi.auxModel)
+      setSystemAiSupportsVision(next.systemAi.supportsVision)
       setHasCfBinding(next.systemAi.hasCfBinding)
       setStats(next.stats)
       setUsers(next.users)
@@ -99,8 +107,11 @@ export function AdminPage() {
         systemAiApiKey,
         systemAiModel,
         systemAiAuxModel,
+        systemAiSupportsVision:
+          systemAiMode === 'cloudflare_ai' ? cfVisionState.supportsVision : systemAiSupportsVision,
       })
       void load()
+      void refreshAuth()
       setMsg('系统默认 AI 配置已更新')
     } finally {
       setSaving(false)
@@ -203,18 +214,31 @@ export function AdminPage() {
                         key={p.id}
                         type="button"
                         onClick={() => setSystemAiModel(p.id)}
-                        className={`text-xs px-3 py-1.5 rounded-lg border cursor-pointer transition-colors ${
+                        className={`text-xs px-3 py-1.5 rounded-lg border cursor-pointer transition-colors inline-flex items-center gap-1.5 ${
                           systemAiModel === p.id
                             ? 'bg-primary text-primary-foreground border-primary'
                             : 'bg-card hover:bg-secondary'
                         }`}
                       >
-                        {p.label}
+                        <span>{p.label}</span>
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded ${
+                            systemAiModel === p.id
+                              ? 'bg-white/20 text-white'
+                              : p.supportsVision
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {p.supportsVision ? '识图' : '纯文本'}
+                        </span>
                       </button>
                     ))}
                   </div>
                   <Input value={systemAiModel} onChange={(e) => setSystemAiModel(e.target.value)} />
                 </div>
+
+                <VisionCapabilityRow mode="cloudflare_ai" cfModel={systemAiModel} />
 
                 <div className="space-y-2 pt-2 border-t">
                   <div>
@@ -275,6 +299,11 @@ export function AdminPage() {
                     onChange={(e) => setSystemAiAuxModel(e.target.value)}
                   />
                 </div>
+                <VisionCapabilityRow
+                  mode="openai_compatible"
+                  checked={systemAiSupportsVision}
+                  onCheckedChange={setSystemAiSupportsVision}
+                />
               </div>
             )}
 

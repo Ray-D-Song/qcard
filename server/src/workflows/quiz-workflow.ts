@@ -10,6 +10,7 @@ import {
   quizQuestions,
   quizSessions,
 } from '../db/schema.js'
+import { resolveProjectImagesToDataUris } from '../lib/assets.js'
 import { newId, nowIso } from '../lib/crypto.js'
 import {
   type AgentStepExecutor,
@@ -81,7 +82,13 @@ export async function executeQuizAgentJob(
       target = await resolveUserAiTarget(db, params.userId, ai)
     } catch (err) {
       if (!aiToolRunner) throw err
-      target = { kind: 'openai_compatible' as const, model: 'mock', baseUrl: 'http://mock', apiKey: 'mock' }
+      target = {
+        kind: 'openai_compatible' as const,
+        model: 'mock',
+        supportsVision: true,
+        baseUrl: 'http://mock',
+        apiKey: 'mock',
+      }
     }
 
     const result = await runQuizAgent({
@@ -165,12 +172,12 @@ export async function executeQuizAgentJob(
 }
 
 export async function executeGradeAgentJob(
-  deps: Pick<RuntimeContextDeps, 'db' | 'ai'>,
+  deps: Pick<RuntimeContextDeps, 'db' | 'ai' | 'storage'>,
   params: GradeJobParams,
   stepExecutor?: AgentStepExecutor,
   aiToolRunner?: AiToolRunner
 ): Promise<void> {
-  const { db, ai } = deps
+  const { db, ai, storage } = deps
   let latestLogs: AgentStepLog[] = []
 
   try {
@@ -207,8 +214,47 @@ export async function executeGradeAgentJob(
       target = await resolveUserAiTarget(db, params.userId, ai)
     } catch (err) {
       if (!aiToolRunner) throw err
-      target = { kind: 'openai_compatible' as const, model: 'mock', baseUrl: 'http://mock', apiKey: 'mock' }
+      target = {
+        kind: 'openai_compatible' as const,
+        model: 'mock',
+        supportsVision: true,
+        baseUrl: 'http://mock',
+        apiKey: 'mock',
+      }
     }
+
+    const questionsWithImages = await Promise.all(
+      questions.map(async (q) => {
+        let rawImages: string[] = []
+        try {
+          const parsed = JSON.parse(q.userImagesJson || '[]')
+          if (Array.isArray(parsed)) rawImages = parsed.filter((u): u is string => typeof u === 'string')
+        } catch {
+          rawImages = []
+        }
+        const resolved =
+          target.supportsVision && rawImages.length > 0
+            ? await resolveProjectImagesToDataUris({
+                db,
+                storage,
+                userId: params.userId,
+                projectId: project.id,
+                imageUrls: rawImages,
+              })
+            : []
+        return {
+          id: q.id,
+          conceptName: q.conceptName,
+          questionType: q.questionType,
+          prompt: q.prompt,
+          correctAnswer: q.correctAnswer,
+          userAnswer: q.userAnswer ?? '',
+          userImageDataUris: resolved.map((r) => r.dataUri),
+          explanation: q.explanation,
+          hintViewed: Boolean(q.hintViewed),
+        }
+      })
+    )
 
     const evaluation = await aiEvaluateAndReviseProfile({
       target,
@@ -217,16 +263,7 @@ export async function executeGradeAgentJob(
       stepExecutor,
       projectTitle: project.title,
       currentProfile,
-      questionsWithAnswers: questions.map((q) => ({
-        id: q.id,
-        conceptName: q.conceptName,
-        questionType: q.questionType,
-        prompt: q.prompt,
-        correctAnswer: q.correctAnswer,
-        userAnswer: q.userAnswer ?? '',
-        explanation: q.explanation,
-        hintViewed: Boolean(q.hintViewed),
-      })),
+      questionsWithAnswers: questionsWithImages,
       onLogUpdate: async (logs) => {
         latestLogs = logs
         await db

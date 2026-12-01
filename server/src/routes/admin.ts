@@ -1,12 +1,13 @@
 import { zValidator } from '@hono/zod-validator'
-import { AiProviderModeSchema, DEFAULT_CF_AI_MODEL, DEFAULT_CF_AUX_MODEL } from '@qcard/shared'
-import { desc, eq, sql } from 'drizzle-orm'
+import { AiProviderModeSchema } from '@qcard/shared'
+import { desc, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import type { AppVariables } from '../adapters/types.js'
 import { projects, systemSettings, users } from '../db/schema.js'
 import { nowIso } from '../lib/crypto.js'
 import { requireAdmin, requireAuth } from '../middleware/auth.js'
+import { readSystemDefaultAiConfig } from '../services/ai.js'
 
 const UpdateAdminSettingsSchema = z.object({
   registrationEnabled: z.boolean().optional(),
@@ -15,6 +16,7 @@ const UpdateAdminSettingsSchema = z.object({
   systemAiApiKey: z.string().optional(),
   systemAiModel: z.string().optional(),
   systemAiAuxModel: z.string().optional(),
+  systemAiSupportsVision: z.boolean().optional(),
 })
 
 async function upsertSetting(db: AppVariables['deps']['db'], key: string, value: string): Promise<void> {
@@ -34,6 +36,7 @@ adminRoutes.get('/settings', async (c) => {
   const { db, ai } = c.get('deps')
   const rows = await db.select().from(systemSettings)
   const map = new Map(rows.map((r) => [r.key, r.value]))
+  const resolvedSystemAi = await readSystemDefaultAiConfig(db, ai)
 
   const [userCountRow] = await db.select({ count: sql<number>`count(*)` }).from(users)
   const [projectCountRow] = await db.select({ count: sql<number>`count(*)` }).from(projects)
@@ -43,13 +46,14 @@ adminRoutes.get('/settings', async (c) => {
   return c.json({
     registrationEnabled: map.get('registration_enabled') !== 'false',
     systemAi: {
-      mode: map.get('system_ai_mode') ?? (ai.cfAiBinding ? 'cloudflare_ai' : 'openai_compatible'),
-      baseUrl: map.get('system_ai_base_url') ?? ai.aiBaseUrl ?? '',
-      model: map.get('system_ai_model') || ai.aiModel || DEFAULT_CF_AI_MODEL,
-      auxModel: map.get('system_ai_aux_model') || ai.aiAuxModel || DEFAULT_CF_AUX_MODEL,
-      hasApiKey: Boolean(storedApiKey || ai.aiApiKey),
+      mode: resolvedSystemAi.mode,
+      baseUrl: resolvedSystemAi.baseUrl,
+      model: resolvedSystemAi.model,
+      auxModel: resolvedSystemAi.auxModel,
+      supportsVision: resolvedSystemAi.supportsVision,
+      hasApiKey: resolvedSystemAi.hasApiKey,
       apiKey: storedApiKey ? '••••••••' : '',
-      hasCfBinding: Boolean(ai.cfAiBinding),
+      hasCfBinding: resolvedSystemAi.hasCfBinding,
     },
     stats: {
       usersCount: Number(userCountRow?.count ?? 0),
@@ -76,6 +80,9 @@ adminRoutes.patch('/settings', zValidator('json', UpdateAdminSettingsSchema), as
   }
   if (typeof body.systemAiAuxModel === 'string') {
     await upsertSetting(db, 'system_ai_aux_model', body.systemAiAuxModel.trim())
+  }
+  if (typeof body.systemAiSupportsVision === 'boolean') {
+    await upsertSetting(db, 'system_ai_supports_vision', body.systemAiSupportsVision ? 'true' : 'false')
   }
   if (typeof body.systemAiApiKey === 'string' && body.systemAiApiKey !== '••••••••') {
     await upsertSetting(db, 'system_ai_api_key', body.systemAiApiKey.trim())

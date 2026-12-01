@@ -13,6 +13,16 @@ export interface StorageAdapter {
 
 export interface CloudflareAiBinding {
   run(model: string, input: Record<string, unknown>): Promise<unknown>
+  models?(params?: { search?: string; per_page?: number }): Promise<
+    Array<{
+      id?: string
+      name?: string
+      description?: string
+      task?: { id?: string; name?: string; description?: string }
+      tags?: string[]
+      properties?: Array<{ property_id?: string; value?: string }>
+    }>
+  >
   toMarkdown(
     files: Array<{ name: string; blob: Blob }>
   ): Promise<Array<{ name: string; mimeType: string; format: string; tokens: number; data: string }>>
@@ -23,6 +33,7 @@ export interface SystemAiConfig {
   aiApiKey?: string
   aiModel?: string
   aiAuxModel?: string
+  aiSupportsVision?: boolean
   cfAiBinding?: CloudflareAiBinding
   cfAccountId?: string
   cfApiToken?: string

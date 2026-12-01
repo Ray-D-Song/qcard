@@ -1,5 +1,7 @@
 import {
   type AgentStepLog,
+  CF_KNOWN_TEXT_ONLY_MODELS,
+  CF_KNOWN_VISION_MODELS,
   type ConceptMastery,
   DEFAULT_CF_AI_MODEL,
   DEFAULT_CF_AUX_MODEL,
@@ -8,6 +10,7 @@ import {
   type QuizMode,
   UserAiConfigSchema,
   computeConceptStatus,
+  detectCloudflareAiVision,
 } from '@qcard/shared'
 import { eq } from 'drizzle-orm'
 import { z } from 'zod'
@@ -17,6 +20,7 @@ import { systemSettings, users } from '../db/schema.js'
 export interface ResolvedAiTarget {
   kind: 'cloudflare_binding' | 'cloudflare_rest' | 'openai_compatible'
   model: string
+  supportsVision: boolean
   baseUrl?: string
   apiKey?: string
   cfAccountId?: string
@@ -35,8 +39,12 @@ export interface AgentToolCall {
   arguments: Record<string, unknown>
 }
 
+export type AgentContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
 export type AgentChatMessage =
-  | { role: 'system' | 'user'; content: string }
+  | { role: 'system' | 'user'; content: string | AgentContentPart[] }
   | {
       role: 'assistant'
       content: string | null
@@ -102,6 +110,181 @@ const CreateFlashcardArgsSchema = z.object({
 
 export type AiModelRole = 'primary' | 'auxiliary'
 
+interface CfVisionCacheEntry {
+  supportsVision: boolean
+  source: 'catalog' | 'heuristic'
+  expiresAt: number
+}
+
+const cfVisionCache = new Map<string, CfVisionCacheEntry>()
+const CF_VISION_CACHE_TTL_MS = 10 * 60 * 1000
+
+function inferVisionFromCatalogEntry(entry: {
+  task?: { id?: string; name?: string; description?: string }
+  tags?: string[]
+  description?: string
+  properties?: Array<{ property_id?: string; value?: string }>
+}): boolean | null {
+  const haystack = [
+    entry.task?.id,
+    entry.task?.name,
+    entry.task?.description,
+    ...(entry.tags ?? []),
+    entry.description,
+    ...(entry.properties ?? []).flatMap((p) => [p.property_id, p.value]),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+
+  if (!haystack) return null
+  if (/(image-to-text|image to text|multimodal|vision|visual|text and image|image input|accepts images)/.test(haystack)) {
+    return true
+  }
+  if (entry.task?.name && /text generation/i.test(entry.task.name)) {
+    return false
+  }
+  return null
+}
+
+/** Auto-detects whether a Cloudflare Workers AI model accepts image input via catalog + built-in rules. */
+export async function detectCloudflareAiVisionWithCatalog(
+  modelId: string,
+  systemConfig?: SystemAiConfig
+): Promise<{ supportsVision: boolean; source: 'catalog' | 'heuristic' }> {
+  const normalized = (modelId || DEFAULT_CF_AI_MODEL).trim().toLowerCase()
+  if (CF_KNOWN_VISION_MODELS.has(normalized)) {
+    return { supportsVision: true, source: 'catalog' }
+  }
+  if (CF_KNOWN_TEXT_ONLY_MODELS.has(normalized)) {
+    return { supportsVision: false, source: 'catalog' }
+  }
+
+  const cached = cfVisionCache.get(normalized)
+  if (cached && cached.expiresAt > Date.now()) {
+    return { supportsVision: cached.supportsVision, source: cached.source }
+  }
+
+  const searchTerm = normalized.split('/').pop() || normalized
+  try {
+    let entries: Array<{
+      id?: string
+      name?: string
+      description?: string
+      task?: { id?: string; name?: string; description?: string }
+      tags?: string[]
+      properties?: Array<{ property_id?: string; value?: string }>
+    }> = []
+
+    if (systemConfig?.cfAiBinding?.models) {
+      entries = await systemConfig.cfAiBinding.models({ search: searchTerm, per_page: 20 })
+    } else if (systemConfig?.cfAccountId && systemConfig?.cfApiToken) {
+      const res = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${systemConfig.cfAccountId}/ai/models/search?search=${encodeURIComponent(searchTerm)}&per_page=20`,
+        {
+          headers: {
+            Authorization: `Bearer ${systemConfig.cfApiToken}`,
+          },
+        }
+      )
+      if (res.ok) {
+        const json = (await res.json()) as { result?: typeof entries }
+        if (Array.isArray(json.result)) entries = json.result
+      }
+    }
+
+    const match = entries.find(
+      (e) => e.name?.toLowerCase() === normalized || e.id?.toLowerCase() === normalized
+    )
+    if (match) {
+      const catalogFlag = inferVisionFromCatalogEntry(match)
+      if (catalogFlag !== null) {
+        const resolved: CfVisionCacheEntry = {
+          supportsVision: catalogFlag,
+          source: 'catalog',
+          expiresAt: Date.now() + CF_VISION_CACHE_TTL_MS,
+        }
+        cfVisionCache.set(normalized, resolved)
+        return { supportsVision: resolved.supportsVision, source: resolved.source }
+      }
+    }
+  } catch {
+    // Fall back to deterministic name pattern matching when catalog lookup is unavailable
+  }
+
+  const heuristic: CfVisionCacheEntry = {
+    supportsVision: detectCloudflareAiVision(normalized),
+    source: 'heuristic',
+    expiresAt: Date.now() + 60_000,
+  }
+  cfVisionCache.set(normalized, heuristic)
+  return { supportsVision: heuristic.supportsVision, source: heuristic.source }
+}
+
+export interface SystemDefaultAiResolution {
+  mode: 'cloudflare_ai' | 'openai_compatible'
+  baseUrl: string
+  apiKey: string
+  hasApiKey: boolean
+  model: string
+  auxModel: string
+  supportsVision: boolean
+  hasCfBinding: boolean
+}
+
+export async function readSystemDefaultAiConfig(
+  db: QCardDb,
+  systemConfig: SystemAiConfig
+): Promise<SystemDefaultAiResolution> {
+  const settingsRows = await db.select().from(systemSettings)
+  const settingsMap = new Map(settingsRows.map((r) => [r.key, r.value]))
+  return resolveSystemDefaultAiFromMap(settingsMap, systemConfig)
+}
+
+async function resolveSystemDefaultAiFromMap(
+  settingsMap: Map<string, string>,
+  systemConfig: SystemAiConfig
+): Promise<SystemDefaultAiResolution> {
+  const dbMode = settingsMap.get('system_ai_mode')
+  const dbBaseUrl = settingsMap.get('system_ai_base_url') || systemConfig.aiBaseUrl || ''
+  const storedApiKey = settingsMap.get('system_ai_api_key') ?? ''
+  const dbApiKey = storedApiKey || systemConfig.aiApiKey || ''
+  const dbPrimaryModel = settingsMap.get('system_ai_model') || systemConfig.aiModel || ''
+  const dbAuxModel = settingsMap.get('system_ai_aux_model') || systemConfig.aiAuxModel || ''
+  const hasCfCreds = Boolean(systemConfig.cfAiBinding || (systemConfig.cfAccountId && systemConfig.cfApiToken))
+
+  const explicitOpenAi = dbMode === 'openai_compatible'
+  const fallbackOpenAi = !systemConfig.cfAiBinding && Boolean(dbBaseUrl && dbApiKey) && dbMode !== 'cloudflare_ai'
+  const mode: 'cloudflare_ai' | 'openai_compatible' =
+    explicitOpenAi || fallbackOpenAi || !hasCfCreds ? 'openai_compatible' : 'cloudflare_ai'
+
+  const effectiveModel =
+    mode === 'cloudflare_ai' ? dbPrimaryModel || DEFAULT_CF_AI_MODEL : dbPrimaryModel || 'gpt-4o-mini'
+  const effectiveAuxModel =
+    mode === 'cloudflare_ai' ? dbAuxModel || DEFAULT_CF_AUX_MODEL : dbAuxModel
+
+  let supportsVision = false
+  if (mode === 'cloudflare_ai') {
+    const cfCheck = await detectCloudflareAiVisionWithCatalog(effectiveModel, systemConfig)
+    supportsVision = cfCheck.supportsVision
+  } else {
+    supportsVision = settingsMap.has('system_ai_supports_vision')
+      ? settingsMap.get('system_ai_supports_vision') === 'true'
+      : Boolean(systemConfig.aiSupportsVision)
+  }
+
+  return {
+    mode,
+    baseUrl: dbBaseUrl,
+    apiKey: dbApiKey,
+    hasApiKey: Boolean(dbApiKey),
+    model: effectiveModel,
+    auxModel: effectiveAuxModel,
+    supportsVision,
+    hasCfBinding: Boolean(systemConfig.cfAiBinding),
+  }
+}
+
 export async function resolveUserAiTarget(
   db: QCardDb,
   userId: string,
@@ -123,11 +306,13 @@ export async function resolveUserAiTarget(
     try {
       const parsed = UserAiConfigSchema.parse(JSON.parse(userRow.aiConfigJson))
       if (parsed.mode === 'openai_compatible' && parsed.baseUrl && parsed.apiKey) {
+        const model = pickModel(parsed.model, parsed.auxModel, 'gpt-4o-mini')
         return {
           kind: 'openai_compatible',
           baseUrl: parsed.baseUrl.replace(/\/+$/, ''),
           apiKey: parsed.apiKey,
-          model: pickModel(parsed.model, parsed.auxModel, 'gpt-4o-mini'),
+          model,
+          supportsVision: role === 'primary' ? Boolean(parsed.supportsVision) : false,
         }
       }
       if (parsed.mode === 'cloudflare_ai') {
@@ -135,13 +320,18 @@ export async function resolveUserAiTarget(
           role === 'auxiliary'
             ? parsed.auxModel || systemConfig.aiAuxModel || DEFAULT_CF_AUX_MODEL
             : parsed.model || systemConfig.aiModel || DEFAULT_CF_AI_MODEL
+        const cfVision =
+          role === 'primary'
+            ? (await detectCloudflareAiVisionWithCatalog(cfModel, systemConfig)).supportsVision
+            : false
         if (systemConfig.cfAiBinding) {
-          return { kind: 'cloudflare_binding', model: cfModel }
+          return { kind: 'cloudflare_binding', model: cfModel, supportsVision: cfVision }
         }
         if (systemConfig.cfAccountId && systemConfig.cfApiToken) {
           return {
             kind: 'cloudflare_rest',
             model: cfModel,
+            supportsVision: cfVision,
             cfAccountId: systemConfig.cfAccountId,
             cfApiToken: systemConfig.cfApiToken,
           }
@@ -152,47 +342,44 @@ export async function resolveUserAiTarget(
     }
   }
 
-  const dbMode = settingsMap.get('system_ai_mode')
-  const dbBaseUrl = settingsMap.get('system_ai_base_url') || systemConfig.aiBaseUrl
-  const dbApiKey = settingsMap.get('system_ai_api_key') || systemConfig.aiApiKey
-  const dbPrimaryModel = settingsMap.get('system_ai_model') || systemConfig.aiModel
-  const dbAuxModel = settingsMap.get('system_ai_aux_model') || systemConfig.aiAuxModel
+  const sys = await resolveSystemDefaultAiFromMap(settingsMap, systemConfig)
+  const sysVision = role === 'primary' ? sys.supportsVision : false
 
-  if (dbMode === 'openai_compatible' && dbBaseUrl && dbApiKey) {
+  if (sys.mode === 'openai_compatible' && sys.baseUrl && sys.apiKey) {
     return {
       kind: 'openai_compatible',
-      baseUrl: dbBaseUrl.replace(/\/+$/, ''),
-      apiKey: dbApiKey,
-      model: pickModel(dbPrimaryModel, dbAuxModel, 'gpt-4o-mini'),
+      baseUrl: sys.baseUrl.replace(/\/+$/, ''),
+      apiKey: sys.apiKey,
+      model: pickModel(sys.model, sys.auxModel, 'gpt-4o-mini'),
+      supportsVision: sysVision,
     }
   }
 
   if (systemConfig.cfAiBinding) {
+    const cfModel = role === 'auxiliary' ? sys.auxModel || DEFAULT_CF_AUX_MODEL : sys.model || DEFAULT_CF_AI_MODEL
     return {
       kind: 'cloudflare_binding',
-      model:
-        role === 'auxiliary'
-          ? dbAuxModel || DEFAULT_CF_AUX_MODEL
-          : dbPrimaryModel || DEFAULT_CF_AI_MODEL,
+      model: cfModel,
+      supportsVision: role === 'primary' ? sys.supportsVision : false,
     }
   }
 
-  if (dbBaseUrl && dbApiKey) {
+  if (sys.baseUrl && sys.apiKey) {
     return {
       kind: 'openai_compatible',
-      baseUrl: dbBaseUrl.replace(/\/+$/, ''),
-      apiKey: dbApiKey,
-      model: pickModel(dbPrimaryModel, dbAuxModel, 'gpt-4o-mini'),
+      baseUrl: sys.baseUrl.replace(/\/+$/, ''),
+      apiKey: sys.apiKey,
+      model: pickModel(sys.model, sys.auxModel, 'gpt-4o-mini'),
+      supportsVision: sysVision,
     }
   }
 
   if (systemConfig.cfAccountId && systemConfig.cfApiToken) {
+    const cfModel = role === 'auxiliary' ? sys.auxModel || DEFAULT_CF_AUX_MODEL : sys.model || DEFAULT_CF_AI_MODEL
     return {
       kind: 'cloudflare_rest',
-      model:
-        role === 'auxiliary'
-          ? dbAuxModel || DEFAULT_CF_AUX_MODEL
-          : dbPrimaryModel || DEFAULT_CF_AI_MODEL,
+      model: cfModel,
+      supportsVision: role === 'primary' ? sys.supportsVision : false,
       cfAccountId: systemConfig.cfAccountId,
       cfApiToken: systemConfig.cfApiToken,
     }
@@ -201,6 +388,41 @@ export async function resolveUserAiTarget(
   throw new Error(
     '尚未配置 AI 模型服务。请在环境变量中设置 AI_BASE_URL / AI_API_KEY，或在「个人设置 / 管理员设置」中配置模型，或使用 Cloudflare Workers AI 部署。'
   )
+}
+
+export async function resolveEffectiveUserCapabilities(
+  db: QCardDb,
+  userId: string,
+  systemConfig: SystemAiConfig
+): Promise<{
+  hasCloudflareAiBinding: boolean
+  hasSystemOpenAi: boolean
+  supportsVision: boolean
+  systemSupportsVision: boolean
+  effectiveMode: 'cloudflare_ai' | 'openai_compatible' | 'unconfigured'
+  effectiveModel: string
+}> {
+  const sys = await readSystemDefaultAiConfig(db, systemConfig)
+  try {
+    const target = await resolveUserAiTarget(db, userId, systemConfig, 'primary')
+    return {
+      hasCloudflareAiBinding: Boolean(systemConfig.cfAiBinding),
+      hasSystemOpenAi: Boolean(systemConfig.aiBaseUrl && systemConfig.aiApiKey),
+      supportsVision: target.supportsVision,
+      systemSupportsVision: sys.supportsVision,
+      effectiveMode: target.kind === 'openai_compatible' ? 'openai_compatible' : 'cloudflare_ai',
+      effectiveModel: target.model,
+    }
+  } catch {
+    return {
+      hasCloudflareAiBinding: Boolean(systemConfig.cfAiBinding),
+      hasSystemOpenAi: Boolean(systemConfig.aiBaseUrl && systemConfig.aiApiKey),
+      supportsVision: false,
+      systemSupportsVision: sys.supportsVision,
+      effectiveMode: 'unconfigured',
+      effectiveModel: '',
+    }
+  }
 }
 
 function parseToolArgs(raw: unknown): Record<string, unknown> {
@@ -833,6 +1055,7 @@ export async function aiEvaluateAndReviseProfile(options: {
     prompt: string
     correctAnswer: string
     userAnswer: string
+    userImageDataUris?: string[]
     explanation: string
     hintViewed?: boolean
   }>
@@ -933,12 +1156,82 @@ export async function aiEvaluateAndReviseProfile(options: {
     },
   ]
 
+  const questionImageBlocks: Array<{
+    questionNumber: number
+    questionId: string
+    conceptName: string
+    imageNumber: number
+    dataUri: string
+  }> = []
+
+  const serializedQuestions = options.questionsWithAnswers.map((q, idx) => {
+    const imgCount = q.userImageDataUris?.length ?? 0
+    if (options.target.supportsVision && imgCount > 0) {
+      q.userImageDataUris!.forEach((dataUri, imgIdx) => {
+        questionImageBlocks.push({
+          questionNumber: idx + 1,
+          questionId: q.id,
+          conceptName: q.conceptName,
+          imageNumber: imgIdx + 1,
+          dataUri,
+        })
+      })
+    }
+    return {
+      id: q.id,
+      conceptName: q.conceptName,
+      questionType: q.questionType,
+      prompt: q.prompt,
+      correctAnswer: q.correctAnswer,
+      userAnswer: q.userAnswer,
+      userImageCount: imgCount,
+      explanation: q.explanation,
+      hintViewed: Boolean(q.hintViewed),
+    }
+  })
+
+  const baseUserPrompt = `项目：${options.projectTitle}
+现有记忆档案：${
+    options.currentProfile
+      ? `综合掌握度 ${Math.round(options.currentProfile.overallMastery)}%，已有知识点（未在本次测验出现的旧知识点系统会自动保留，无需重复更新）：${JSON.stringify(
+          options.currentProfile.concepts.map((c) => ({
+            name: c.name,
+            mastery: c.mastery,
+            attempts: c.attempts,
+          }))
+        )}`
+      : '无（首次摸底建档）'
+  }
+
+本次作答详情：
+${JSON.stringify(serializedQuestions, null, 2)}`
+
+  const userMessageContent: string | AgentContentPart[] =
+    questionImageBlocks.length > 0
+      ? [
+          {
+            type: 'text',
+            text: `${baseUserPrompt}\n\n以下附带学生上传的手写或拍照作答图片，请按题号与 questionId 仔细辨认推导过程与最终答案后调用 grade_question：`,
+          },
+          ...questionImageBlocks.flatMap((block): AgentContentPart[] => [
+            {
+              type: 'text',
+              text: `【第 ${block.questionNumber} 题 · ${block.conceptName}（questionId: ${block.questionId}）手写/图片作答 #${block.imageNumber}】`,
+            },
+            {
+              type: 'image_url',
+              image_url: { url: block.dataUri },
+            },
+          ]),
+        ]
+      : baseUserPrompt
+
   const messages: AgentChatMessage[] = [
     {
       role: 'system',
       content: `你是 QCard 的 AI 学习评估 Agent，负责批改作答并构建或修正用户的「记忆档案（Memory Profile）」。
 请通过调用工具完成评估（不要输出纯文本 JSON）：
-1. 对每道题调用 grade_question（简答题请按语义要点评判）。
+1. 对每道题调用 grade_question（简答题及手写图片作答请仔细识别公式、推导过程与最终结论，按要点评判并指出具体步骤对错）。
 2. **必须将 hintViewed（做题时是否点击查看了 AI 提示）纳入熟练度评价体系**：
    - 若 hintViewed 为 false 且答对：属于独立回忆掌握，可给予高熟练度评估；
    - 若 hintViewed 为 true 且答对：说明依赖提示辅助才做对（非完全独立掌握），suggestedMastery 应适度扣减（例如控制在 60~78 之间，明显低于独立答对），并在 gradingNote 或 misconceptions 中注明「借助提示作答，建议脱离提示后再练巩固」；
@@ -948,21 +1241,7 @@ export async function aiEvaluateAndReviseProfile(options: {
     },
     {
       role: 'user',
-      content: `项目：${options.projectTitle}
-现有记忆档案：${
-        options.currentProfile
-          ? `综合掌握度 ${Math.round(options.currentProfile.overallMastery)}%，已有知识点（未在本次测验出现的旧知识点系统会自动保留，无需重复更新）：${JSON.stringify(
-              options.currentProfile.concepts.map((c) => ({
-                name: c.name,
-                mastery: c.mastery,
-                attempts: c.attempts,
-              }))
-            )}`
-          : '无（首次摸底建档）'
-      }
-
-本次作答详情：
-${JSON.stringify(options.questionsWithAnswers, null, 2)}`,
+      content: userMessageContent,
     },
   ]
 
@@ -1037,6 +1316,13 @@ ${JSON.stringify(options.questionsWithAnswers, null, 2)}`,
   const grades = options.questionsWithAnswers.map((q) => {
     const graded = aiGradeMap.get(q.id)
     if (q.questionType === 'mcq' || q.questionType === 'boolean') {
+      if (q.userAnswer.trim().length === 0 && (q.userImageDataUris?.length ?? 0) > 0 && graded) {
+        return {
+          questionId: q.id,
+          isCorrect: graded.isCorrect,
+          gradingNote: graded.gradingNote || (graded.isCorrect ? '手写图片回答正确' : `正确答案：${q.correctAnswer}`),
+        }
+      }
       const exact = q.userAnswer.trim().toLowerCase() === q.correctAnswer.trim().toLowerCase()
       return {
         questionId: q.id,
@@ -1300,12 +1586,13 @@ export async function aiFollowUpQuestionChat(options: {
     options: string[]
     correctAnswer: string
     userAnswer: string
+    userImageDataUris?: string[]
     isCorrect: boolean
     aiGradingNote: string
     explanation: string
   }
   contextChunks: KnowledgeChunkItem[]
-  history: Array<{ role: 'user' | 'assistant'; content: string }>
+  history: Array<{ role: 'user' | 'assistant'; content: string; imageDataUris?: string[] }>
 }): Promise<{ reply: string }> {
   const runner = options.runner ?? defaultAiToolRunner
   const excerpt = options.contextChunks
@@ -1318,6 +1605,8 @@ export async function aiFollowUpQuestionChat(options: {
       ? `选项：\n${options.question.options.map((o, i) => `${i + 1}. ${o}`).join('\n')}`
       : '题型：简答题（无选项）'
 
+  const submittedImgCount = options.question.userImageDataUris?.length ?? 0
+
   const systemPrompt = `你是 QCard 的 AI 错题辅导助教。请围绕以下题目，结合学习资料，耐心、清晰、直击痛点地解答学生的追问。
 
 项目：${options.projectTitle}
@@ -1325,19 +1614,52 @@ export async function aiFollowUpQuestionChat(options: {
 题干：${options.question.prompt}
 ${optionsText}
 参考答案：${options.question.correctAnswer}
-学生作答：${options.question.userAnswer || '未作答'}
-判定结果：${options.question.isCorrect ? '正确' : '错误 / 需加强'}
+学生文字作答：${options.question.userAnswer || (submittedImgCount > 0 ? '（以手写图片作答为主）' : '未作答')}
+${submittedImgCount > 0 ? `学生提交的作答图片数：${submittedImgCount} 张\n` : ''}判定结果：${options.question.isCorrect ? '正确' : '错误 / 需加强'}
 AI 批注：${options.question.aiGradingNote || '无'}
 原题解析：${options.question.explanation || '无'}
 
 ${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
 1. 用简体中文回答，使用清晰的 Markdown 排版（重点加粗、分点说明或公式示例）。
-2. 先直面学生提出的具体疑问，必要时指出他当时选项/作答的思维误区，再给出可迁移的判断规律。`
+2. 先直面学生提出的具体疑问（包含学生上传的手写过程图或截图中的步骤），必要时指出思维误区，再给出可迁移的判断规律。`
 
-  const messages: AgentChatMessage[] = [
-    { role: 'system', content: systemPrompt },
-    ...options.history.map((m) => ({ role: m.role, content: m.content })),
-  ]
+  const questionAnswerImgs = options.target.supportsVision ? (options.question.userImageDataUris ?? []) : []
+  let attachedQuestionImgs = false
+
+  const chatMessages: AgentChatMessage[] = options.history.map((m) => {
+    if (m.role === 'assistant') {
+      return { role: 'assistant', content: m.content }
+    }
+    const msgImgs = options.target.supportsVision ? (m.imageDataUris ?? []) : []
+    const extraQuestionImgs = !attachedQuestionImgs ? questionAnswerImgs : []
+    attachedQuestionImgs = true
+
+    if (msgImgs.length === 0 && extraQuestionImgs.length === 0) {
+      const skippedNotice =
+        !options.target.supportsVision && (m.imageDataUris?.length ?? 0) > 0
+          ? `${m.content ? `${m.content}\n` : ''}[附带 ${m.imageDataUris!.length} 张图片（当前模型未开启图片多模态）]`
+          : m.content
+      return { role: 'user', content: skippedNotice }
+    }
+
+    const parts: AgentContentPart[] = []
+    if (extraQuestionImgs.length > 0) {
+      parts.push({ type: 'text', text: '[学生在本题原答卷上传的手写/作答图片]：' })
+      for (const uri of extraQuestionImgs) {
+        parts.push({ type: 'image_url', image_url: { url: uri } })
+      }
+    }
+    parts.push({
+      type: 'text',
+      text: m.content.trim() || '请帮我查看并分析我上传的图片内容。',
+    })
+    for (const uri of msgImgs) {
+      parts.push({ type: 'image_url', image_url: { url: uri } })
+    }
+    return { role: 'user', content: parts }
+  })
+
+  const messages: AgentChatMessage[] = [{ role: 'system', content: systemPrompt }, ...chatMessages]
 
   const result = await runner.runTurn(options.target, messages, [], options.cfAiBinding)
   const reply = result.assistantText.trim()

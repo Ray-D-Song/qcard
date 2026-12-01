@@ -17,10 +17,20 @@ export interface UserInfo {
     baseUrl: string
     model: string
     auxModel?: string
+    supportsVision?: boolean
     hasApiKey: boolean
     apiKey: string
   } | null
   createdAt: string
+}
+
+export interface AuthCapabilities {
+  hasCloudflareAiBinding: boolean
+  hasSystemOpenAi: boolean
+  supportsVision: boolean
+  systemSupportsVision: boolean
+  effectiveMode?: 'cloudflare_ai' | 'openai_compatible' | 'unconfigured'
+  effectiveModel?: string
 }
 
 export interface ProjectSummary {
@@ -71,6 +81,7 @@ export interface QuizQuestionItem {
   hintViewed?: boolean
   options: string[]
   userAnswer?: string | null
+  userImages?: string[]
   correctAnswer?: string
   explanation?: string
   isCorrect?: boolean | null
@@ -130,8 +141,13 @@ export const api = {
   me: () =>
     request<{
       user: UserInfo
-      capabilities: { hasCloudflareAiBinding: boolean; hasSystemOpenAi: boolean }
+      capabilities: AuthCapabilities
     }>('/auth/me'),
+  cfModelVision: (model: string, signal?: AbortSignal) =>
+    request<{ model: string; supportsVision: boolean; source: 'catalog' | 'heuristic' }>(
+      `/auth/cf-model-vision?model=${encodeURIComponent(model)}`,
+      { signal }
+    ),
   updateMyAiConfig: (data: UserAiConfig) =>
     request<{ aiConfig: UserInfo['aiConfig'] }>('/auth/me/ai-config', {
       method: 'PUT',
@@ -146,6 +162,7 @@ export const api = {
         baseUrl: string
         model: string
         auxModel: string
+        supportsVision: boolean
         hasApiKey: boolean
         apiKey: string
         hasCfBinding: boolean
@@ -159,6 +176,7 @@ export const api = {
     systemAiApiKey?: string
     systemAiModel?: string
     systemAiAuxModel?: string
+    systemAiSupportsVision?: boolean
   }) => request<{ ok: boolean }>('/admin/settings', { method: 'PATCH', body: JSON.stringify(data) }),
   adminUsers: () =>
     request<{
@@ -234,6 +252,14 @@ export const api = {
     ),
   deleteDocument: (projectId: string, docId: string) =>
     request<{ ok: boolean }>(`/projects/${projectId}/documents/${docId}`, { method: 'DELETE' }),
+  uploadImageAsset: (projectId: string, file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request<{ asset: { id: string; url: string; mimeType: string; byteSize: number } }>(
+      `/projects/${projectId}/assets`,
+      { method: 'POST', body: form }
+    )
+  },
 
   listQuizzes: (projectId: string) =>
     request<{
@@ -282,7 +308,7 @@ export const api = {
   deleteQuiz: (sessionId: string) => request<{ ok: boolean }>(`/quizzes/${sessionId}`, { method: 'DELETE' }),
   saveQuizDraft: (
     sessionId: string,
-    answers: Array<{ questionId: string; userAnswer: string; hintViewed?: boolean }>,
+    answers: Array<{ questionId: string; userAnswer: string; userImages?: string[]; hintViewed?: boolean }>,
     keepalive?: boolean
   ) =>
     request<{ ok: boolean; savedCount: number }>(`/quizzes/${sessionId}/draft`, {
@@ -292,7 +318,7 @@ export const api = {
     }),
   submitQuiz: (
     sessionId: string,
-    answers: Array<{ questionId: string; userAnswer: string; hintViewed?: boolean }>
+    answers: Array<{ questionId: string; userAnswer: string; userImages?: string[]; hintViewed?: boolean }>
   ) =>
     request<{
       session: {

@@ -178,7 +178,13 @@ export function createCardRoutes(aiRunner?: AiToolRunner) {
         if (!aiRunner) {
           return c.json({ error: err instanceof Error ? err.message : 'AI 未配置' }, 400)
         }
-        target = { kind: 'openai_compatible' as const, model: 'mock', baseUrl: 'http://mock', apiKey: 'mock' }
+        target = {
+          kind: 'openai_compatible' as const,
+          model: 'mock',
+          supportsVision: false,
+          baseUrl: 'http://mock',
+          apiKey: 'mock',
+        }
       }
 
       const generated = await aiGenerateFlashcards({

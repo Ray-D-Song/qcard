@@ -12,6 +12,7 @@ export const UserAiConfigSchema = z.object({
   apiKey: z.string().optional().or(z.literal('')),
   model: z.string().optional().or(z.literal('')),
   auxModel: z.string().optional().or(z.literal('')),
+  supportsVision: z.boolean().optional().default(false),
 })
 export type UserAiConfig = z.infer<typeof UserAiConfigSchema>
 
@@ -19,17 +20,20 @@ export const CLOUDFLARE_AI_PRESETS = [
   {
     id: '@cf/qwen/qwen3.8-27b',
     label: 'Qwen 3.8 27B (主模型默认推荐)',
-    description: '262K 上下文，中文知识库理解、推理与工具调用能力强',
+    description: '262K 上下文，支持多模态识图、中文知识库理解、推理与工具调用',
+    supportsVision: true,
   },
   {
     id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     label: 'Llama 3.3 70B Instruct FP8 Fast',
-    description: '速度快、JSON 结构化输出稳定、标准 Workers AI 额度可用',
+    description: '纯文本高速推理，JSON 结构化输出稳定、标准 Workers AI 额度可用',
+    supportsVision: false,
   },
   {
     id: '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
     label: 'DeepSeek V4.1 Flash',
-    description: '1M 上下文，适合复杂知识梳理与深度出题（需 Paid/AI Credits）',
+    description: '1M 上下文，支持图文多模态与深度出题（需 Paid/AI Credits）',
+    supportsVision: true,
   },
 ] as const
 
@@ -38,21 +42,69 @@ export const CLOUDFLARE_AUX_AI_PRESETS = [
     id: '@cf/meta/llama-3.1-8b-instruct-fast',
     label: 'Llama 3.1 8B Instruct Fast (辅助模型推荐)',
     description: '极速低延迟小模型（60K 上下文），适合生成快速提问选项等轻量任务',
+    supportsVision: false,
   },
   {
     id: '@cf/ibm-granite/granite-4.0-h-micro',
     label: 'Granite 4.0 H Micro (超轻量极速)',
     description: '超小参数微模型，轻量文本提取与短选项生成延迟极低',
+    supportsVision: false,
   },
   {
     id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     label: 'Llama 3.3 70B Instruct FP8 Fast',
     description: '需要更高质量辅助改写或复杂短问题推荐时可选用',
+    supportsVision: false,
   },
 ] as const
 
 export const DEFAULT_CF_AI_MODEL = '@cf/qwen/qwen3.8-27b'
 export const DEFAULT_CF_AUX_MODEL = '@cf/meta/llama-3.1-8b-instruct-fast'
+
+export const CF_KNOWN_VISION_MODELS = new Set<string>([
+  '@cf/qwen/qwen3.8-27b',
+  '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+  '@cf/meta/llama-3.2-11b-vision-instruct',
+  '@cf/meta/llama-4-scout-17b-16e-instruct',
+  '@cf/meta/llama-4-maverick-17b-128e-instruct',
+  '@cf/mistralai/mistral-small-3.1-24b-instruct',
+  '@cf/mistral/mistral-small-3.1-24b-instruct',
+  '@cf/google/gemma-3-12b-it',
+  '@cf/google/gemma-4-26b-a4b-it',
+  '@cf/moonshotai/kimi-k2.5',
+  '@cf/moonshotai/kimi-k2.6',
+  '@cf/llava-hf/llava-1.5-7b-hf',
+  '@cf/unum/uform-gen2-qwen-500m',
+  '@cf/moondream/moondream3.1-9b-a2b',
+  '@cf/cloudflare/clef',
+])
+
+export const CF_KNOWN_TEXT_ONLY_MODELS = new Set<string>([
+  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  '@cf/meta/llama-3.1-8b-instruct-fast',
+  '@cf/meta/llama-3.1-8b-instruct-fp8',
+  '@cf/meta/llama-3.1-8b-instruct-awq',
+  '@cf/meta/llama-3.2-1b-instruct',
+  '@cf/meta/llama-3.2-3b-instruct',
+  '@cf/meta/llama-3-8b-instruct',
+  '@cf/ibm-granite/granite-4.0-h-micro',
+  '@cf/qwen/qwq-32b',
+  '@cf/qwen/qwen2.5-coder-32b-instruct',
+  '@cf/qwen/qwen3-30b-a3b-fp8',
+  '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b',
+  '@cf/openai/gpt-oss-120b',
+  '@cf/openai/gpt-oss-20b',
+])
+
+export function detectCloudflareAiVision(modelId?: string | null): boolean {
+  const normalized = (modelId || DEFAULT_CF_AI_MODEL).trim().toLowerCase()
+  if (!normalized) return false
+  if (CF_KNOWN_VISION_MODELS.has(normalized)) return true
+  if (CF_KNOWN_TEXT_ONLY_MODELS.has(normalized)) return false
+  return /(?:vision|[-_]vl\b|vl[-_]|llava|moondream|uform|llama-4|gemma-3|gemma-4|mistral-small-3\.1|qwen3\.8|deepseek-v4|kimi-k2)/.test(
+    normalized
+  )
+}
 
 export const ConceptStatusSchema = z.enum(['unassessed', 'weak', 'learning', 'mastered'])
 export type ConceptStatus = z.infer<typeof ConceptStatusSchema>
@@ -137,6 +189,7 @@ export const SubmitQuizInputSchema = z.object({
     z.object({
       questionId: z.string(),
       userAnswer: z.string(),
+      userImages: z.array(z.string().min(1).max(300)).max(6).optional(),
       hintViewed: z.boolean().optional(),
     })
   ),
@@ -153,10 +206,15 @@ export const ReviewCardInputSchema = z.object({
   durationMs: z.number().int().min(0).max(600_000).default(0),
 })
 
-export const QuestionFollowUpMessageSchema = z.object({
-  role: z.enum(['user', 'assistant']),
-  content: z.string().min(1).max(8000),
-})
+export const QuestionFollowUpMessageSchema = z
+  .object({
+    role: z.enum(['user', 'assistant']),
+    content: z.string().max(8000).default(''),
+    images: z.array(z.string().min(1).max(300)).max(6).optional(),
+  })
+  .refine((m) => m.content.trim().length > 0 || (m.images && m.images.length > 0), {
+    message: '消息内容和图片不能同时为空',
+  })
 export type QuestionFollowUpMessage = z.infer<typeof QuestionFollowUpMessageSchema>
 
 export const QuestionFollowUpInputSchema = z.object({

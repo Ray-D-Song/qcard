@@ -26,6 +26,7 @@ export interface WorkerBindings {
   AI_API_KEY?: string
   AI_MODEL?: string
   AI_AUX_MODEL?: string
+  AI_SUPPORTS_VISION?: string
   CF_ACCOUNT_ID?: string
   CF_API_TOKEN?: string
 }
@@ -85,6 +86,9 @@ async function ensureD1Ready(d1: D1Database, envJwtSecret?: string): Promise<str
       }
       if (!qCols.results?.some((c) => c.name === 'hint_viewed')) {
         await d1.prepare('ALTER TABLE quiz_questions ADD COLUMN hint_viewed INTEGER NOT NULL DEFAULT 0').run()
+      }
+      if (!qCols.results?.some((c) => c.name === 'user_images_json')) {
+        await d1.prepare("ALTER TABLE quiz_questions ADD COLUMN user_images_json TEXT NOT NULL DEFAULT '[]'").run()
       }
     })().catch((err) => {
       cachedSchemaInit = null
@@ -154,6 +158,7 @@ export async function createCloudflareDeps(
     aiApiKey: env.AI_API_KEY,
     aiModel: env.AI_MODEL,
     aiAuxModel: env.AI_AUX_MODEL,
+    aiSupportsVision: env.AI_SUPPORTS_VISION === 'true',
     cfAiBinding: env.AI,
     cfAccountId: env.CF_ACCOUNT_ID,
     cfApiToken: env.CF_API_TOKEN,
@@ -185,7 +190,7 @@ export async function createCloudflareDeps(
         })
         return
       }
-      const p = executeGradeAgentJob({ db, ai: aiConfig }, params)
+      const p = executeGradeAgentJob({ db, ai: aiConfig, storage }, params)
       if (waitUntil) waitUntil(p)
       else void p
     },

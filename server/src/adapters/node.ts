@@ -130,6 +130,7 @@ export function createNodeDeps(options?: {
     aiApiKey: process.env.AI_API_KEY,
     aiModel: process.env.AI_MODEL,
     aiAuxModel: process.env.AI_AUX_MODEL,
+    aiSupportsVision: process.env.AI_SUPPORTS_VISION === 'true',
     cfAccountId: process.env.CF_ACCOUNT_ID,
     cfApiToken: process.env.CF_API_TOKEN,
   }
@@ -153,7 +154,7 @@ export function createNodeDeps(options?: {
       })
     },
     dispatchGradeJob: async (params) => {
-      executeGradeAgentJob({ db, ai: aiConfig }, params).catch((err) => {
+      executeGradeAgentJob({ db, ai: aiConfig, storage }, params).catch((err) => {
         console.error('[QCard Node Grade Job Error]', err)
       })
     },

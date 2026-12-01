@@ -16,7 +16,16 @@ import {
   quizQuestions,
   quizSessions,
 } from '../db/schema.js'
+import { resolveProjectImagesToDataUris } from '../lib/assets.js'
 import { newId, nowIso } from '../lib/crypto.js'
+
+function normalizeProjectImageUrls(projectId: string, urls?: string[]): string[] {
+  if (!Array.isArray(urls)) return []
+  const prefix = `/api/projects/${projectId}/assets/`
+  return Array.from(
+    new Set(urls.filter((u): u is string => typeof u === 'string' && u.startsWith(prefix)))
+  ).slice(0, 6)
+}
 import { requireAuth } from '../middleware/auth.js'
 import {
   type AiToolRunner,
@@ -301,6 +310,7 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
         hintViewed: Boolean(q.hintViewed),
         options: JSON.parse(q.optionsJson),
         userAnswer: q.userAnswer,
+        userImages: JSON.parse(q.userImagesJson || '[]') as string[],
         ...(isDone
           ? {
               correctAnswer: q.correctAnswer,
@@ -337,7 +347,7 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
     const body = c.req.valid('json')
 
     const [session] = await db
-      .select({ id: quizSessions.id, status: quizSessions.status })
+      .select({ id: quizSessions.id, projectId: quizSessions.projectId, status: quizSessions.status })
       .from(quizSessions)
       .where(and(eq(quizSessions.id, sessionId), eq(quizSessions.userId, user.id)))
       .limit(1)
@@ -348,7 +358,11 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
     }
 
     const questions = await db
-      .select({ id: quizQuestions.id, hintViewed: quizQuestions.hintViewed })
+      .select({
+        id: quizQuestions.id,
+        hintViewed: quizQuestions.hintViewed,
+        userImagesJson: quizQuestions.userImagesJson,
+      })
       .from(quizQuestions)
       .where(and(eq(quizQuestions.sessionId, sessionId), eq(quizQuestions.userId, user.id)))
 
@@ -358,10 +372,14 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
     for (const item of body.answers) {
       const existing = questionMap.get(item.questionId)
       if (!existing) continue
+      const nextImagesJson = item.userImages
+        ? JSON.stringify(normalizeProjectImageUrls(session.projectId, item.userImages))
+        : existing.userImagesJson
       await db
         .update(quizQuestions)
         .set({
           userAnswer: item.userAnswer,
+          userImagesJson: nextImagesJson,
           hintViewed: Boolean(existing.hintViewed || item.hintViewed),
         })
         .where(eq(quizQuestions.id, existing.id))
@@ -373,7 +391,7 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
 
   routes.post('/quizzes/:sessionId/submit', zValidator('json', SubmitQuizInputSchema), async (c) => {
     const deps = c.get('deps')
-    const { db, ai } = deps
+    const { db, ai, storage } = deps
     const user = c.get('user')
     const sessionId = c.req.param('sessionId')
     const body = c.req.valid('json')
@@ -407,18 +425,26 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
     }
 
     const questions = await db
-      .select({ id: quizQuestions.id, hintViewed: quizQuestions.hintViewed })
+      .select({
+        id: quizQuestions.id,
+        hintViewed: quizQuestions.hintViewed,
+        userImagesJson: quizQuestions.userImagesJson,
+      })
       .from(quizQuestions)
       .where(and(eq(quizQuestions.sessionId, sessionId), eq(quizQuestions.userId, user.id)))
 
-    // Persist user answers and hintViewed flag immediately so refreshes never lose submitted answers
+    // Persist user answers, images, and hintViewed flag immediately so refreshes never lose submitted answers
     const answerMap = new Map(body.answers.map((a) => [a.questionId, a]))
     for (const q of questions) {
       const submitted = answerMap.get(q.id)
+      const nextImagesJson = submitted?.userImages
+        ? JSON.stringify(normalizeProjectImageUrls(session.projectId, submitted.userImages))
+        : q.userImagesJson
       await db
         .update(quizQuestions)
         .set({
           userAnswer: submitted?.userAnswer ?? '',
+          userImagesJson: nextImagesJson,
           hintViewed: Boolean(q.hintViewed || submitted?.hintViewed),
         })
         .where(eq(quizQuestions.id, q.id))
@@ -474,7 +500,7 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
     if (deps.dispatchGradeJob && !aiRunner) {
       await deps.dispatchGradeJob(gradeParams)
     } else {
-      const p = executeGradeAgentJob({ db, ai }, gradeParams, undefined, aiRunner)
+      const p = executeGradeAgentJob({ db, ai, storage }, gradeParams, undefined, aiRunner)
       if (deps.waitUntil) deps.waitUntil(p)
       else void p
     }
@@ -518,7 +544,7 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
     '/quizzes/questions/:questionId/chat',
     zValidator('json', QuestionFollowUpInputSchema),
     async (c) => {
-      const { db, ai } = c.get('deps')
+      const { db, ai, storage } = c.get('deps')
       const user = c.get('user')
       const questionId = c.req.param('questionId')
       const body = c.req.valid('json')
@@ -577,10 +603,59 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
         target = {
           kind: 'openai_compatible' as const,
           model: 'mock',
+          supportsVision: true,
           baseUrl: 'http://mock',
           apiKey: 'mock',
         }
       }
+
+      const hasChatImages = body.messages.some((m) => (m.images?.length ?? 0) > 0)
+      if (hasChatImages && !target.supportsVision) {
+        return c.json(
+          { error: '当前激活模型未开启图片多模态支持，请在 AI 模型设置中切换或开启后再发送图片' },
+          400
+        )
+      }
+
+      let rawQuestionImages: string[] = []
+      try {
+        const parsed = JSON.parse(question.userImagesJson || '[]')
+        if (Array.isArray(parsed)) rawQuestionImages = parsed.filter((u): u is string => typeof u === 'string')
+      } catch {
+        rawQuestionImages = []
+      }
+
+      const questionAnswerImages =
+        target.supportsVision && rawQuestionImages.length > 0
+          ? await resolveProjectImagesToDataUris({
+              db,
+              storage,
+              userId: user.id,
+              projectId: question.projectId,
+              imageUrls: rawQuestionImages,
+            })
+          : []
+
+      const resolvedHistory = await Promise.all(
+        body.messages.map(async (m) => {
+          const urls = m.role === 'user' && m.images?.length ? m.images : []
+          const resolved =
+            target.supportsVision && urls.length > 0
+              ? await resolveProjectImagesToDataUris({
+                  db,
+                  storage,
+                  userId: user.id,
+                  projectId: question.projectId,
+                  imageUrls: urls,
+                })
+              : []
+          return {
+            role: m.role,
+            content: m.content,
+            imageDataUris: resolved.map((r) => r.dataUri),
+          }
+        })
+      )
 
       const { reply } = await aiFollowUpQuestionChat({
         target,
@@ -594,12 +669,13 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
           options: JSON.parse(question.optionsJson || '[]') as string[],
           correctAnswer: question.correctAnswer,
           userAnswer: question.userAnswer ?? '',
+          userImageDataUris: questionAnswerImages.map((r) => r.dataUri),
           isCorrect: Boolean(question.isCorrect),
           aiGradingNote: question.aiGradingNote ?? '',
           explanation: question.explanation ?? '',
         },
         contextChunks,
-        history: body.messages,
+        history: resolvedHistory,
       })
 
       return c.json({ reply })
@@ -640,6 +716,7 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
       target = {
         kind: 'openai_compatible' as const,
         model: 'mock-aux',
+        supportsVision: false,
         baseUrl: 'http://mock',
         apiKey: 'mock',
       }

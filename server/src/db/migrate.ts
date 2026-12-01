@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS quiz_questions (
   hint TEXT NOT NULL DEFAULT '',
   hint_viewed INTEGER NOT NULL DEFAULT 0,
   user_answer TEXT,
+  user_images_json TEXT NOT NULL DEFAULT '[]',
   is_correct INTEGER,
   ai_grading_note TEXT
 );
@@ -187,5 +188,8 @@ export function ensureSqliteSchema(sqlite: DatabaseSync): void {
   }
   if (!qCols.some((c) => c.name === 'hint_viewed')) {
     sqlite.exec('ALTER TABLE quiz_questions ADD COLUMN hint_viewed INTEGER NOT NULL DEFAULT 0;')
+  }
+  if (!qCols.some((c) => c.name === 'user_images_json')) {
+    sqlite.exec("ALTER TABLE quiz_questions ADD COLUMN user_images_json TEXT NOT NULL DEFAULT '[]';")
   }
 }

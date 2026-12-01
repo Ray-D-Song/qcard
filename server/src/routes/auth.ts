@@ -8,8 +8,27 @@ import type { AppVariables } from '../adapters/types.js'
 import { systemSettings, users } from '../db/schema.js'
 import { hashPassword, newId, nowIso, verifyPassword } from '../lib/crypto.js'
 import { AUTH_COOKIE_NAME, requireAuth } from '../middleware/auth.js'
+import { detectCloudflareAiVisionWithCatalog, resolveEffectiveUserCapabilities } from '../services/ai.js'
 
 const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 14 // 14 days
+
+function formatPublicAiConfig(rawJson: string | null | undefined) {
+  if (!rawJson) return null
+  try {
+    const parsed = JSON.parse(rawJson) as Record<string, unknown>
+    return {
+      mode: (parsed.mode as 'system' | 'cloudflare_ai' | 'openai_compatible') ?? 'system',
+      baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl : '',
+      model: typeof parsed.model === 'string' ? parsed.model : '',
+      auxModel: typeof parsed.auxModel === 'string' ? parsed.auxModel : '',
+      supportsVision: Boolean(parsed.supportsVision),
+      hasApiKey: Boolean(parsed.apiKey),
+      apiKey: parsed.apiKey ? '••••••••' : '',
+    }
+  } catch {
+    return null
+  }
+}
 
 async function isRegistrationEnabled(c: Context<{ Variables: AppVariables }>): Promise<boolean> {
   const { db } = c.get('deps')
@@ -135,27 +154,13 @@ authRoutes.post('/login', zValidator('json', LoginInputSchema), async (c) => {
 
   await issueAuthCookie(c, user.id)
 
-  let aiConfig = null
-  if (user.aiConfigJson) {
-    try {
-      const parsed = JSON.parse(user.aiConfigJson)
-      aiConfig = {
-        ...parsed,
-        apiKey: parsed.apiKey ? '••••••••' : '',
-        hasApiKey: Boolean(parsed.apiKey),
-      }
-    } catch {
-      aiConfig = null
-    }
-  }
-
   return c.json({
     user: {
       id: user.id,
       email: user.email,
       name: user.name,
       role: user.role,
-      aiConfig,
+      aiConfig: formatPublicAiConfig(user.aiConfigJson),
       createdAt: user.createdAt,
     },
   })
@@ -188,22 +193,7 @@ authRoutes.get('/me', requireAuth, async (c) => {
 
   if (!full) return c.json({ error: '用户不存在' }, 404)
 
-  let aiConfig = null
-  if (full.aiConfigJson) {
-    try {
-      const parsed = JSON.parse(full.aiConfigJson)
-      aiConfig = {
-        mode: parsed.mode ?? 'system',
-        baseUrl: parsed.baseUrl ?? '',
-        model: parsed.model ?? '',
-        auxModel: parsed.auxModel ?? '',
-        hasApiKey: Boolean(parsed.apiKey),
-        apiKey: parsed.apiKey ? '••••••••' : '',
-      }
-    } catch {
-      aiConfig = null
-    }
-  }
+  const capabilities = await resolveEffectiveUserCapabilities(db, authUser.id, ai)
 
   return c.json({
     user: {
@@ -211,14 +201,21 @@ authRoutes.get('/me', requireAuth, async (c) => {
       email: full.email,
       name: full.name,
       role: full.role,
-      aiConfig,
+      aiConfig: formatPublicAiConfig(full.aiConfigJson),
       createdAt: full.createdAt,
     },
-    capabilities: {
-      hasCloudflareAiBinding: Boolean(ai.cfAiBinding),
-      hasSystemOpenAi: Boolean(ai.aiBaseUrl && ai.aiApiKey),
-    },
+    capabilities,
   })
+})
+
+authRoutes.get('/cf-model-vision', requireAuth, async (c) => {
+  const { ai } = c.get('deps')
+  const model = (c.req.query('model') ?? '').trim()
+  if (!model) {
+    return c.json({ model: '', supportsVision: false, source: 'heuristic' as const })
+  }
+  const result = await detectCloudflareAiVisionWithCatalog(model, ai)
+  return c.json({ model, ...result })
 })
 
 authRoutes.put('/me/ai-config', requireAuth, zValidator('json', UserAiConfigSchema), async (c) => {
@@ -251,6 +248,7 @@ authRoutes.put('/me/ai-config', requireAuth, zValidator('json', UserAiConfigSche
     apiKey: nextApiKey,
     model: input.model?.trim() ?? '',
     auxModel: input.auxModel?.trim() ?? '',
+    supportsVision: Boolean(input.supportsVision),
   }
 
   await db
@@ -262,13 +260,6 @@ authRoutes.put('/me/ai-config', requireAuth, zValidator('json', UserAiConfigSche
     .where(eq(users.id, authUser.id))
 
   return c.json({
-    aiConfig: {
-      mode: stored.mode,
-      baseUrl: stored.baseUrl,
-      model: stored.model,
-      auxModel: stored.auxModel,
-      hasApiKey: Boolean(stored.apiKey),
-      apiKey: stored.apiKey ? '••••••••' : '',
-    },
+    aiConfig: formatPublicAiConfig(JSON.stringify(stored)),
   })
 })

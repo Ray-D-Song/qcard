@@ -157,6 +157,7 @@ export const quizQuestions = sqliteTable('quiz_questions', {
   hint: text('hint').notNull().default(''),
   hintViewed: integer('hint_viewed', { mode: 'boolean' }).notNull().default(false),
   userAnswer: text('user_answer'),
+  userImagesJson: text('user_images_json').notNull().default('[]'),
   isCorrect: integer('is_correct', { mode: 'boolean' }),
   aiGradingNote: text('ai_grading_note'),
 })

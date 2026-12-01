@@ -4,8 +4,9 @@ import {
   DEFAULT_CF_AI_MODEL,
   DEFAULT_CF_AUX_MODEL,
 } from '@qcard/shared'
-import { CheckCircle2, Cpu, KeyRound } from 'lucide-react'
+import { CheckCircle2, Cpu, Eye, KeyRound } from 'lucide-react'
 import * as React from 'react'
+import { VisionCapabilityRow, useCfModelVision } from '@/components/VisionCapabilityRow'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -23,9 +24,11 @@ export function SettingsPage() {
   const [apiKey, setApiKey] = React.useState(user?.aiConfig?.apiKey ?? '')
   const [model, setModel] = React.useState(user?.aiConfig?.model ?? DEFAULT_CF_AI_MODEL)
   const [auxModel, setAuxModel] = React.useState(user?.aiConfig?.auxModel ?? DEFAULT_CF_AUX_MODEL)
+  const [supportsVision, setSupportsVision] = React.useState(Boolean(user?.aiConfig?.supportsVision))
   const [saving, setSaving] = React.useState(false)
   const [savedMsg, setSavedMsg] = React.useState('')
   const [error, setError] = React.useState('')
+  const cfVisionState = useCfModelVision(model, mode === 'cloudflare_ai')
 
   React.useEffect(() => {
     if (user?.aiConfig) {
@@ -34,6 +37,7 @@ export function SettingsPage() {
       setApiKey(user.aiConfig.apiKey)
       setModel(user.aiConfig.model || DEFAULT_CF_AI_MODEL)
       setAuxModel(user.aiConfig.auxModel || DEFAULT_CF_AUX_MODEL)
+      setSupportsVision(Boolean(user.aiConfig.supportsVision))
     }
   }, [user])
 
@@ -49,6 +53,12 @@ export function SettingsPage() {
         apiKey: mode === 'openai_compatible' ? apiKey : '',
         model,
         auxModel,
+        supportsVision:
+          mode === 'cloudflare_ai'
+            ? cfVisionState.supportsVision
+            : mode === 'openai_compatible'
+              ? supportsVision
+              : false,
       })
       await refresh()
       setSavedMsg('个人 AI 模型设置已保存')
@@ -116,6 +126,25 @@ export function SettingsPage() {
               ))}
             </div>
 
+            {mode === 'system' && (
+              <div className="rounded-xl border bg-secondary/35 p-3.5 flex items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-sm font-medium flex items-center gap-2">
+                    <Eye className="h-4 w-4 text-primary" />
+                    <span>图片多模态能力（继承自系统全局配置）</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {capabilities.systemSupportsVision
+                      ? '当前全局模型支持图片输入，答题与追问对话可使用 Ctrl+V / 拖拽上传手写图片。'
+                      : '当前全局模型未开启图片多模态；如你手头有视觉模型，可切换到上方「Workers AI」或「OpenAI 兼容接口」使用。'}
+                  </p>
+                </div>
+                <Badge variant={capabilities.systemSupportsVision ? 'success' : 'outline'} className="shrink-0">
+                  {capabilities.systemSupportsVision ? '已支持图片' : '仅文本'}
+                </Badge>
+              </div>
+            )}
+
             {mode === 'cloudflare_ai' && (
               <div className="space-y-4 rounded-xl bg-secondary/50 p-4">
                 <div className="space-y-2.5">
@@ -134,7 +163,12 @@ export function SettingsPage() {
                           model === preset.id ? 'border-primary ring-1 ring-primary' : 'hover:bg-secondary'
                         )}
                       >
-                        <div className="font-medium text-sm">{preset.label}</div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-sm">{preset.label}</span>
+                          <Badge variant={preset.supportsVision ? 'success' : 'outline'} className="text-[10px] shrink-0">
+                            {preset.supportsVision ? '支持图片多模态' : '仅文本'}
+                          </Badge>
+                        </div>
                         <div className="text-xs text-muted-foreground mt-0.5">{preset.description}</div>
                         <div className="text-[11px] font-mono text-slate-500 mt-1">{preset.id}</div>
                       </button>
@@ -145,6 +179,8 @@ export function SettingsPage() {
                     <Input value={model} onChange={(e) => setModel(e.target.value)} />
                   </div>
                 </div>
+
+                <VisionCapabilityRow mode="cloudflare_ai" cfModel={model} />
 
                 <div className="space-y-2.5 pt-3 border-t border-border/70">
                   <div>
@@ -215,6 +251,11 @@ export function SettingsPage() {
                     onChange={(e) => setAuxModel(e.target.value)}
                   />
                 </div>
+                <VisionCapabilityRow
+                  mode="openai_compatible"
+                  checked={supportsVision}
+                  onCheckedChange={setSupportsVision}
+                />
               </div>
             )}
 

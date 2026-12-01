@@ -12,6 +12,14 @@ import {
   projectAssets,
   projects,
 } from '../db/schema.js'
+import {
+  MAX_IMAGE_ASSET_BYTES,
+  MAX_INLINE_ASSET_BYTES,
+  base64ToBytes,
+  bytesToBase64,
+  inferImageMimeType,
+  saveProjectImageAsset,
+} from '../lib/assets.js'
 import { newId, nowIso } from '../lib/crypto.js'
 import { requireAuth } from '../middleware/auth.js'
 import {
@@ -22,29 +30,10 @@ import {
 
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024 // 15 MB per regular file
 const MAX_ZIP_UPLOAD_BYTES = 30 * 1024 * 1024 // 30 MB per zip archive
-const MAX_INLINE_ASSET_BYTES = 1_200_000 // ~1.2 MB D1 fallback cap when R2 is unbound
 
 function hasSupportedExtension(filename: string): boolean {
   const lower = filename.toLowerCase()
   return SUPPORTED_UPLOAD_EXTENSIONS.some((ext) => lower.endsWith(ext))
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = ''
-  const chunkSize = 0x8000
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
-  }
-  return btoa(binary)
-}
-
-function base64ToBytes(base64: string): Uint8Array {
-  const binary = atob(base64)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i)
-  }
-  return bytes
 }
 
 async function ingestSingleDocument(options: {
@@ -462,6 +451,53 @@ projectRoutes.post('/:projectId/documents', async (c) => {
   await db.update(projects).set({ updatedAt: nowIso() }).where(eq(projects.id, projectId))
 
   return c.json({ documents: createdDocs, assetsCount: importedAssetsCount }, 201)
+})
+
+projectRoutes.post('/:projectId/assets', async (c) => {
+  const { db, storage } = c.get('deps')
+  const user = c.get('user')
+  const projectId = c.req.param('projectId')
+
+  const [project] = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), eq(projects.userId, user.id)))
+    .limit(1)
+
+  if (!project) return c.json({ error: '项目不存在' }, 404)
+
+  const formData = await c.req.formData()
+  const rawEntries = [...formData.getAll('file'), ...formData.getAll('files')]
+  const files = rawEntries.filter((entry): entry is File => entry instanceof File)
+  if (files.length === 0) {
+    return c.json({ error: '请选择要上传的图片文件' }, 400)
+  }
+
+  const file = files[0]!
+  const mimeType = inferImageMimeType(file.name, file.type)
+  if (!mimeType) {
+    return c.json({ error: '仅支持 PNG、JPEG、WebP 或 GIF 图片' }, 400)
+  }
+
+  if (file.size > MAX_IMAGE_ASSET_BYTES) {
+    return c.json({ error: '单张图片大小不能超过 8 MB' }, 400)
+  }
+
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  try {
+    const asset = await saveProjectImageAsset({
+      db,
+      storage,
+      userId: user.id,
+      projectId,
+      filename: file.name,
+      mimeType,
+      bytes,
+    })
+    return c.json({ asset }, 201)
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : '图片保存失败' }, 400)
+  }
 })
 
 projectRoutes.get('/:projectId/assets/:assetId', async (c) => {

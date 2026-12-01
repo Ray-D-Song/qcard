@@ -14,6 +14,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import * as React from 'react'
+import { ImageLightbox, QuestionImageUploader } from '@/components/ImageUploadZone'
 import { QuestionFollowUpChat } from '@/components/QuestionFollowUpChat'
 import { RichContent } from '@/components/RichContent'
 import { Badge } from '@/components/ui/badge'
@@ -23,8 +24,10 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { Textarea } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useAuth } from '@/contexts/AuthContext'
 import { type MemoryProfileDetail, type QuizQuestionItem, api } from '@/lib/api'
 import { getCached, invalidateCached, setCached } from '@/lib/cache'
+import { extractImageFilesFromDataTransfer, uploadPreparedImage } from '@/lib/image-upload'
 import { useRouter } from '@/lib/router'
 import { cn } from '@/lib/utils'
 
@@ -104,6 +107,8 @@ interface QuizRunnerCache {
 
 export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; sessionId: string }) {
   const { navigate } = useRouter()
+  const { capabilities } = useAuth()
+  const supportsVision = capabilities.supportsVision
   const cacheKey = `quiz:${sessionId}`
   const cached = getCached<QuizRunnerCache>(cacheKey)
 
@@ -113,6 +118,13 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
     const init: Record<string, string> = {}
     for (const q of cached?.questions ?? []) {
       if (q.userAnswer) init[q.id] = q.userAnswer
+    }
+    return init
+  })
+  const [answerImages, setAnswerImages] = React.useState<Record<string, string[]>>(() => {
+    const init: Record<string, string[]> = {}
+    for (const q of cached?.questions ?? []) {
+      if (q.userImages && q.userImages.length > 0) init[q.id] = q.userImages
     }
     return init
   })
@@ -128,10 +140,16 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
   const [renderedChatId, setRenderedChatId] = React.useState<string | null>(null)
   const [chatVisible, setChatVisible] = React.useState(false)
   const [hintModalQuestionId, setHintModalQuestionId] = React.useState<string | null>(null)
+  const [previewImageSrc, setPreviewImageSrc] = React.useState<string | null>(null)
   const [draftStatus, setDraftStatus] = React.useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [error, setError] = React.useState('')
-  const pendingDraftRef = React.useRef<Map<string, string>>(new Map())
+  const pendingDraftRef = React.useRef<Map<string, { userAnswer: string; userImages: string[] }>>(new Map())
   const draftTimerRef = React.useRef<number | null>(null)
+  const answersRef = React.useRef(answers)
+  answersRef.current = answers
+  const answerImagesRef = React.useRef(answerImages)
+  answerImagesRef.current = answerImages
+  const activePasteQuestionIdRef = React.useRef<string | null>(null)
 
   const flushDraft = React.useCallback(
     async (keepalive = false) => {
@@ -146,7 +164,11 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
       try {
         await api.saveQuizDraft(
           sessionId,
-          entries.map(([questionId, userAnswer]) => ({ questionId, userAnswer })),
+          entries.map(([questionId, payload]) => ({
+            questionId,
+            userAnswer: payload.userAnswer,
+            userImages: payload.userImages,
+          })),
           keepalive
         )
         if (!keepalive) setDraftStatus('saved')
@@ -199,9 +221,10 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
 
   const fetchQuiz = React.useCallback(async () => {
     const res = await api.getQuiz(sessionId)
-    const mergedQuestions = res.questions.map((q) =>
-      pendingDraftRef.current.has(q.id) ? { ...q, userAnswer: pendingDraftRef.current.get(q.id)! } : q
-    )
+    const mergedQuestions = res.questions.map((q) => {
+      const pending = pendingDraftRef.current.get(q.id)
+      return pending ? { ...q, userAnswer: pending.userAnswer, userImages: pending.userImages } : q
+    })
     setSession(res.session)
     setQuestions(mergedQuestions)
     if (res.memoryProfile) {
@@ -225,6 +248,15 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
       }
       return next
     })
+    setAnswerImages((prev) => {
+      const next = { ...prev }
+      for (const q of mergedQuestions) {
+        if (!pendingDraftRef.current.has(q.id) && next[q.id] === undefined && q.userImages?.length) {
+          next[q.id] = q.userImages
+        }
+      }
+      return next
+    })
     return res
   }, [sessionId, cacheKey, projectId])
 
@@ -235,14 +267,18 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
       setSession(existing.session)
       setQuestions(existing.questions)
       const init: Record<string, string> = {}
+      const initImages: Record<string, string[]> = {}
       for (const q of existing.questions) {
         if (q.userAnswer) init[q.id] = q.userAnswer
+        if (q.userImages?.length) initImages[q.id] = q.userImages
       }
       setAnswers(init)
+      setAnswerImages(initImages)
       if (existing.memoryProfile) setUpdatedProfile(existing.memoryProfile)
       setLoading(false)
     } else {
       setAnswers({})
+      setAnswerImages({})
       setLoading(true)
     }
     fetchQuiz()
@@ -277,10 +313,33 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
     return () => window.clearInterval(timer)
   }, [isBackgroundActive, phaseStartedAt])
 
-  const answeredCount = questions.filter((q) => (answers[q.id] ?? '').trim().length > 0).length
+  const answeredCount = questions.filter(
+    (q) => (answers[q.id] ?? '').trim().length > 0 || (answerImages[q.id]?.length ?? 0) > 0
+  ).length
+
+  const queueDraftSync = React.useCallback(
+    (questionId: string, userAnswer: string, userImages: string[], immediate = false) => {
+      pendingDraftRef.current.set(questionId, { userAnswer, userImages })
+      setDraftStatus('saving')
+      if (draftTimerRef.current !== null) {
+        window.clearTimeout(draftTimerRef.current)
+        draftTimerRef.current = null
+      }
+      if (immediate) {
+        void flushDraft(false)
+      } else {
+        draftTimerRef.current = window.setTimeout(() => {
+          void flushDraft(false)
+        }, 300)
+      }
+    },
+    [flushDraft]
+  )
 
   const handleAnswerChange = React.useCallback(
     (questionId: string, value: string) => {
+      const currentImages = answerImagesRef.current[questionId] ?? []
+      answersRef.current = { ...answersRef.current, [questionId]: value }
       setAnswers((prev) => ({ ...prev, [questionId]: value }))
       setQuestions((prev) => {
         const nextQuestions = prev.map((q) => (q.id === questionId ? { ...q, userAnswer: value } : q))
@@ -293,17 +352,74 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
         }
         return nextQuestions
       })
-      pendingDraftRef.current.set(questionId, value)
-      setDraftStatus('saving')
-      if (draftTimerRef.current !== null) {
-        window.clearTimeout(draftTimerRef.current)
-      }
-      draftTimerRef.current = window.setTimeout(() => {
-        void flushDraft(false)
-      }, 300)
+      queueDraftSync(questionId, value, currentImages)
     },
-    [session, cacheKey, updatedProfile, flushDraft]
+    [session, cacheKey, updatedProfile, queueDraftSync]
   )
+
+  const handleImagesChange = React.useCallback(
+    (questionId: string, nextImages: string[]) => {
+      const currentAnswer = answersRef.current[questionId] ?? ''
+      answerImagesRef.current = { ...answerImagesRef.current, [questionId]: nextImages }
+      setAnswerImages((prev) => ({ ...prev, [questionId]: nextImages }))
+      setQuestions((prev) => {
+        const nextQuestions = prev.map((q) => (q.id === questionId ? { ...q, userImages: nextImages } : q))
+        if (session) {
+          setCached<QuizRunnerCache>(cacheKey, {
+            session,
+            questions: nextQuestions,
+            memoryProfile: updatedProfile,
+          })
+        }
+        return nextQuestions
+      })
+      queueDraftSync(questionId, currentAnswer, nextImages, true)
+    },
+    [session, cacheKey, updatedProfile, queueDraftSync]
+  )
+
+  const handleUploadFilesForQuestion = React.useCallback(
+    async (questionId: string, files: File[]) => {
+      if (files.length === 0) return
+      const existing = answerImagesRef.current[questionId] ?? []
+      const remaining = 4 - existing.length
+      if (remaining <= 0) {
+        setError('单题最多上传 4 张手写图片')
+        return
+      }
+      setError('')
+      let current = existing
+      try {
+        for (const file of files.slice(0, remaining)) {
+          const url = await uploadPreparedImage(projectId, file)
+          current = Array.from(new Set([...current, url])).slice(0, 4)
+          handleImagesChange(questionId, current)
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '图片上传失败')
+      }
+    },
+    [projectId, handleImagesChange]
+  )
+
+  // Support global Ctrl+V paste onto the active question card during an in-progress quiz
+  React.useEffect(() => {
+    if (!supportsVision || session?.status !== 'in_progress') return
+    const onWindowPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented || hintModalQuestionId) return
+      const files = extractImageFilesFromDataTransfer(e.clipboardData)
+      if (files.length === 0) return
+      const targetId =
+        activePasteQuestionIdRef.current ||
+        questions.find((q) => q.questionType === 'short_answer')?.id ||
+        questions[0]?.id
+      if (!targetId) return
+      e.preventDefault()
+      void handleUploadFilesForQuestion(targetId, files)
+    }
+    document.addEventListener('paste', onWindowPaste)
+    return () => document.removeEventListener('paste', onWindowPaste)
+  }, [supportsVision, session?.status, hintModalQuestionId, questions, handleUploadFilesForQuestion])
 
   const handleSubmit = async () => {
     if (draftTimerRef.current !== null) {
@@ -317,6 +433,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
       const payload = questions.map((q) => ({
         questionId: q.id,
         userAnswer: answers[q.id] ?? '',
+        userImages: answerImages[q.id] ?? [],
         hintViewed: Boolean(q.hintViewed),
       }))
       const res = await api.submitQuiz(sessionId, payload)
@@ -588,9 +705,24 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
       <div className="space-y-4">
         {questions.map((q, idx) => {
           const isChatSelected = activeChatQuestion?.id === q.id
+          const currentQImages = answerImages[q.id] ?? q.userImages ?? []
           return (
           <Card
             key={q.id}
+            onMouseDownCapture={() => {
+              activePasteQuestionIdRef.current = q.id
+            }}
+            onFocusCapture={() => {
+              activePasteQuestionIdRef.current = q.id
+            }}
+            onPaste={(e) => {
+              if (!supportsVision || isCompleted) return
+              const files = extractImageFilesFromDataTransfer(e.clipboardData)
+              if (files.length === 0) return
+              e.preventDefault()
+              e.stopPropagation()
+              void handleUploadFilesForQuestion(q.id, files)
+            }}
             className={cn(isChatSelected && 'border-primary ring-2 ring-primary/20')}
           >
             <CardHeader className="pb-3">
@@ -635,36 +767,78 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
 
             <CardContent className="space-y-3">
               {q.questionType === 'short_answer' ? (
-                <Textarea
-                  disabled={isCompleted}
-                  placeholder="输入你的理解或关键要点..."
-                  value={answers[q.id] ?? ''}
-                  onChange={(e) => handleAnswerChange(q.id, e.target.value)}
-                />
+                <div className="space-y-2.5">
+                  <Textarea
+                    disabled={isCompleted}
+                    placeholder={
+                      supportsVision
+                        ? '输入你的理解或关键要点（也可直接 Ctrl+V 粘贴或拖拽上传手写解答图片）...'
+                        : '输入你的理解或关键要点...'
+                    }
+                    value={answers[q.id] ?? ''}
+                    onChange={(e) => handleAnswerChange(q.id, e.target.value)}
+                  />
+                  {!isCompleted && (supportsVision || currentQImages.length > 0) && (
+                    <QuestionImageUploader
+                      projectId={projectId}
+                      images={currentQImages}
+                      onChange={(next) => handleImagesChange(q.id, next)}
+                    />
+                  )}
+                </div>
               ) : (
-                <div className="grid gap-2">
-                  {q.options.map((opt) => {
-                    const selected = answers[q.id] === opt
-                    const isAnswer = isCompleted && q.correctAnswer === opt
-                    const isWrongSelected = isCompleted && selected && !q.isCorrect
-                    return (
+                <div className="space-y-2.5">
+                  <div className="grid gap-2">
+                    {q.options.map((opt) => {
+                      const selected = answers[q.id] === opt
+                      const isAnswer = isCompleted && q.correctAnswer === opt
+                      const isWrongSelected = isCompleted && selected && !q.isCorrect
+                      return (
+                        <button
+                          key={opt}
+                          type="button"
+                          disabled={isCompleted}
+                          onClick={() => handleAnswerChange(q.id, opt)}
+                          className={cn(
+                            'w-full text-left rounded-xl border px-4 py-3 text-sm transition-all cursor-pointer min-h-[44px]',
+                            !isCompleted && selected && 'border-primary bg-primary/8 text-primary font-medium ring-1 ring-primary',
+                            !isCompleted && !selected && 'hover:bg-secondary/70',
+                            isCompleted && isAnswer && 'border-emerald-500 bg-emerald-50 text-emerald-900 font-medium',
+                            isCompleted && isWrongSelected && 'border-red-400 bg-red-50 text-red-900'
+                          )}
+                        >
+                          {opt}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  {!isCompleted && (supportsVision || currentQImages.length > 0) && (
+                    <QuestionImageUploader
+                      projectId={projectId}
+                      images={currentQImages}
+                      onChange={(next) => handleImagesChange(q.id, next)}
+                      variant="compact"
+                    />
+                  )}
+                </div>
+              )}
+
+              {isCompleted && currentQImages.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-muted-foreground">提交的手写 / 图片作答</div>
+                  <div className="flex flex-wrap gap-2">
+                    {currentQImages.map((url, imgIdx) => (
                       <button
-                        key={opt}
+                        key={url}
                         type="button"
-                        disabled={isCompleted}
-                        onClick={() => handleAnswerChange(q.id, opt)}
-                        className={cn(
-                          'w-full text-left rounded-xl border px-4 py-3 text-sm transition-all cursor-pointer min-h-[44px]',
-                          !isCompleted && selected && 'border-primary bg-primary/8 text-primary font-medium ring-1 ring-primary',
-                          !isCompleted && !selected && 'hover:bg-secondary/70',
-                          isCompleted && isAnswer && 'border-emerald-500 bg-emerald-50 text-emerald-900 font-medium',
-                          isCompleted && isWrongSelected && 'border-red-400 bg-red-50 text-red-900'
-                        )}
+                        onClick={() => setPreviewImageSrc(url)}
+                        className="h-20 w-20 rounded-xl border bg-white overflow-hidden cursor-pointer hover:ring-2 hover:ring-primary/40 transition-all"
+                        title="点击放大查看"
                       >
-                        {opt}
+                        <img src={url} alt={`手写回答 ${imgIdx + 1}`} className="w-full h-full object-cover" />
                       </button>
-                    )
-                  })}
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -733,6 +907,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
           >
             <div className="w-[400px] xl:w-[440px] h-full">
               <QuestionFollowUpChat
+                projectId={projectId}
                 question={renderedChatQuestion}
                 questionIndex={renderedChatIdx + 1}
                 onClose={() => setActiveChatQuestionId(null)}
@@ -756,6 +931,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
               onClick={(e) => e.stopPropagation()}
             >
               <QuestionFollowUpChat
+                projectId={projectId}
                 question={renderedChatQuestion}
                 questionIndex={renderedChatIdx + 1}
                 onClose={() => setActiveChatQuestionId(null)}
@@ -789,6 +965,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
           )}
         </DialogContent>
       </Dialog>
+      <ImageLightbox src={previewImageSrc} onClose={() => setPreviewImageSrc(null)} title="手写作答图片" />
     </div>
   )
 }

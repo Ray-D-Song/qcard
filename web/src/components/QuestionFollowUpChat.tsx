@@ -3,23 +3,38 @@ import {
   AuiIf,
   type ChatModelAdapter,
   ComposerPrimitive,
+  type ImageMessagePart,
   MessagePrimitive,
   ThreadPrimitive,
   type ThreadMessageLike,
+  useAui,
+  useAuiState,
   useLocalRuntime,
 } from '@assistant-ui/react'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
-import { Loader2, RotateCcw, Send, Square, X } from 'lucide-react'
+import { ImagePlus, Loader2, RotateCcw, Send, Square, X } from 'lucide-react'
 import * as React from 'react'
 import remarkGfm from 'remark-gfm'
+import { ImageLightbox } from '@/components/ImageUploadZone'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { useAuth } from '@/contexts/AuthContext'
 import { type QuizQuestionItem, api } from '@/lib/api'
+import { extractImageFilesFromDataTransfer, uploadPreparedImage } from '@/lib/image-upload'
 import { cn } from '@/lib/utils'
 
 interface StoredChatMessage {
   role: 'user' | 'assistant'
   content: string
+  images?: string[]
+}
+
+interface PendingChatImage {
+  id: string
+  previewUrl: string
+  uploadedUrl?: string
+  uploading: boolean
+  error?: string
 }
 
 function getStorageKey(questionId: string) {
@@ -62,12 +77,19 @@ function MarkdownText() {
   )
 }
 
-function extractTextContent(parts: readonly { type: string; text?: string }[]): string {
-  return parts
+function extractMessageParts(parts: readonly { type: string; text?: string; image?: string }[]): {
+  content: string
+  images: string[]
+} {
+  const content = parts
     .filter((p) => p.type === 'text' && typeof p.text === 'string')
     .map((p) => p.text!)
     .join('\n')
     .trim()
+  const images = parts
+    .filter((p) => p.type === 'image' && typeof p.image === 'string')
+    .map((p) => p.image!)
+  return { content, images }
 }
 
 const suggestionsCache = new Map<string, string[]>()
@@ -85,17 +107,442 @@ function getFallbackSuggestions(question: QuizQuestionItem): string[] {
       ]
 }
 
+function QuestionFollowUpBody({
+  projectId,
+  question,
+  questionIndex,
+  supportsVision,
+  suggestions,
+  loadingSuggestions,
+  onClear,
+  onClose,
+}: {
+  projectId: string
+  question: QuizQuestionItem
+  questionIndex: number
+  supportsVision: boolean
+  suggestions: string[]
+  loadingSuggestions: boolean
+  onClear: () => void
+  onClose: () => void
+}) {
+  const aui = useAui()
+  const composerText = useAuiState((s) => s.composer.text)
+  const isRunning = useAuiState((s) => s.thread.isRunning)
+
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null)
+  const dragDepthRef = React.useRef(0)
+  const pendingImagesRef = React.useRef<PendingChatImage[]>([])
+  const [pendingImages, setPendingImages] = React.useState<PendingChatImage[]>([])
+  pendingImagesRef.current = pendingImages
+
+  const [isDragging, setIsDragging] = React.useState(false)
+  const [uploadError, setUploadError] = React.useState('')
+  const [lightboxSrc, setLightboxSrc] = React.useState<string | null>(null)
+
+  React.useEffect(() => {
+    return () => {
+      for (const item of pendingImagesRef.current) {
+        if (item.previewUrl.startsWith('blob:')) URL.revokeObjectURL(item.previewUrl)
+      }
+    }
+  }, [])
+
+  const handleImageFiles = React.useCallback(
+    async (files: File[]) => {
+      if (!supportsVision || files.length === 0) return
+      const remaining = 4 - pendingImagesRef.current.length
+      if (remaining <= 0) {
+        setUploadError('单条消息最多附加 4 张图片')
+        return
+      }
+      setUploadError('')
+      const batch = files.slice(0, remaining)
+      const created: PendingChatImage[] = batch.map((file) => ({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        previewUrl: URL.createObjectURL(file),
+        uploading: true,
+      }))
+      setPendingImages((prev) => [...prev, ...created])
+
+      await Promise.all(
+        batch.map(async (file, i) => {
+          const itemId = created[i]!.id
+          try {
+            const url = await uploadPreparedImage(projectId, file)
+            setPendingImages((prev) =>
+              prev.map((img) => (img.id === itemId ? { ...img, uploadedUrl: url, uploading: false } : img))
+            )
+          } catch (err) {
+            const message = err instanceof Error ? err.message : '图片上传失败'
+            setUploadError(message)
+            setPendingImages((prev) =>
+              prev.map((img) => (img.id === itemId ? { ...img, uploading: false, error: message } : img))
+            )
+          }
+        })
+      )
+    },
+    [projectId, supportsVision]
+  )
+
+  const removePendingImage = React.useCallback((id: string) => {
+    setPendingImages((prev) => {
+      const target = prev.find((i) => i.id === id)
+      if (target?.previewUrl.startsWith('blob:')) URL.revokeObjectURL(target.previewUrl)
+      return prev.filter((i) => i.id !== id)
+    })
+  }, [])
+
+  const readyImageUrls = pendingImages.filter((i) => i.uploadedUrl && !i.uploading).map((i) => i.uploadedUrl!)
+  const hasUploading = pendingImages.some((i) => i.uploading)
+  const canSend = !isRunning && !hasUploading && (composerText.trim().length > 0 || readyImageUrls.length > 0)
+
+  const handleSend = React.useCallback(() => {
+    if (!canSend) return
+    const text = aui.composer().getState().text.trim()
+    const imgs = pendingImagesRef.current.filter((i) => i.uploadedUrl && !i.uploading).map((i) => i.uploadedUrl!)
+    if (!text && imgs.length === 0) return
+
+    const contentParts: Array<{ type: 'text'; text: string } | { type: 'image'; image: string }> = []
+    if (text) contentParts.push({ type: 'text', text })
+    for (const url of imgs) {
+      contentParts.push({ type: 'image', image: url })
+    }
+
+    aui.composer().setText('')
+    for (const item of pendingImagesRef.current) {
+      if (item.previewUrl.startsWith('blob:')) URL.revokeObjectURL(item.previewUrl)
+    }
+    setPendingImages([])
+    setUploadError('')
+    aui.thread().append({ role: 'user', content: contentParts })
+  }, [aui, canSend])
+
+  const handlePasteImages = React.useCallback(
+    (e: React.ClipboardEvent) => {
+      if (!supportsVision) return
+      const files = extractImageFilesFromDataTransfer(e.clipboardData)
+      if (files.length === 0) return
+      e.preventDefault()
+      e.stopPropagation()
+      void handleImageFiles(files)
+    },
+    [supportsVision, handleImageFiles]
+  )
+
+  const UserImagePart = React.useCallback(
+    (part: ImageMessagePart) => (
+      <button
+        type="button"
+        onClick={() => setLightboxSrc(part.image)}
+        className="block my-1.5 rounded-lg overflow-hidden border border-white/25 bg-white/95 cursor-pointer hover:opacity-95 transition-opacity"
+        title="点击放大查看"
+      >
+        <img src={part.image} alt="追问图片" className="max-h-48 max-w-full object-contain" />
+      </button>
+    ),
+    []
+  )
+
+  return (
+    <ThreadPrimitive.Root
+      onPaste={handlePasteImages}
+      onDragEnter={(e) => {
+        if (!supportsVision) return
+        e.preventDefault()
+        dragDepthRef.current += 1
+        setIsDragging(true)
+      }}
+      onDragOver={(e) => {
+        if (!supportsVision) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'copy'
+      }}
+      onDragLeave={(e) => {
+        if (!supportsVision) return
+        e.preventDefault()
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+        if (dragDepthRef.current === 0) setIsDragging(false)
+      }}
+      onDrop={(e) => {
+        if (!supportsVision) return
+        e.preventDefault()
+        e.stopPropagation()
+        dragDepthRef.current = 0
+        setIsDragging(false)
+        const files = extractImageFilesFromDataTransfer(e.dataTransfer)
+        if (files.length > 0) void handleImageFiles(files)
+      }}
+      className="relative flex h-full flex-col bg-card text-card-foreground"
+    >
+      {supportsVision && isDragging && (
+        <div className="absolute inset-0 z-30 bg-primary/10 backdrop-blur-[2px] border-2 border-dashed border-primary rounded-xl flex flex-col items-center justify-center gap-2 pointer-events-none">
+          <ImagePlus className="h-8 w-8 text-primary" />
+          <span className="text-sm font-medium text-primary">松开即可上传图片到追问对话</span>
+        </div>
+      )}
+
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2 px-4 py-3 border-b shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <Badge variant={question.isCorrect ? 'success' : 'destructive'} className="text-[11px]">
+            第 {questionIndex} 题
+          </Badge>
+          <span className="font-medium text-sm text-foreground truncate">{question.conceptName}</span>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-8 w-8 p-0 text-muted-foreground"
+            title="清空此题对话"
+            onClick={onClear}
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-8 w-8 p-0 text-muted-foreground"
+            title="关闭对话框"
+            onClick={onClose}
+          >
+            <X className="h-4 w-4" />
+          </Button>
+        </div>
+      </div>
+
+      {/* Question Context Strip */}
+      <div className="px-4 py-2.5 bg-secondary/45 border-b text-xs space-y-1.5 shrink-0">
+        <div className="font-medium text-foreground line-clamp-2">{question.prompt}</div>
+        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+          <span>
+            你的作答：
+            <strong className={question.isCorrect ? 'text-emerald-700' : 'text-red-600'}>
+              {question.userAnswer || (question.userImages?.length ? '（见手写图片）' : '未作答')}
+            </strong>
+          </span>
+          <span>
+            参考答案：<strong className="text-foreground">{question.correctAnswer}</strong>
+          </span>
+        </div>
+        {question.userImages && question.userImages.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 pt-0.5">
+            {question.userImages.map((url, idx) => (
+              <button
+                key={url}
+                type="button"
+                onClick={() => setLightboxSrc(url)}
+                className="h-11 w-11 rounded-md border bg-white overflow-hidden cursor-pointer hover:ring-2 hover:ring-primary/40"
+                title={`作答图片 ${idx + 1}`}
+              >
+                <img src={url} alt={`作答图片 ${idx + 1}`} className="w-full h-full object-cover" />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Thread Messages */}
+      <ThreadPrimitive.Viewport className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
+        <AuiIf condition={(s) => s.thread.isEmpty}>
+          <div className="py-2 space-y-2.5">
+            {loadingSuggestions ? (
+              <div className="space-y-2.5" aria-hidden="true">
+                <div className="h-3.5 w-14 rounded bg-muted animate-pulse" />
+                <div className="flex flex-col gap-1.5">
+                  {['w-4/5', 'w-3/4', 'w-2/3'].map((barWidth, i) => (
+                    <div
+                      key={i}
+                      className="h-9 rounded-lg border border-border/60 bg-muted/40 px-3 flex items-center animate-pulse"
+                    >
+                      <div className={cn('h-3 rounded bg-muted-foreground/15', barWidth)} />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="text-[11px] font-medium text-muted-foreground">快速提问</div>
+                <div className="flex flex-col gap-1.5">
+                  {suggestions.map((prompt) => (
+                    <ThreadPrimitive.Suggestion
+                      key={prompt}
+                      prompt={prompt}
+                      send
+                      className="text-left text-xs px-3 py-2 rounded-lg border bg-background hover:bg-primary/5 hover:border-primary/40 transition-colors cursor-pointer"
+                    >
+                      {prompt}
+                    </ThreadPrimitive.Suggestion>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        </AuiIf>
+
+        <ThreadPrimitive.Messages>
+          {({ message }) => (
+            <MessagePrimitive.Root
+              className={cn('flex w-full', message.role === 'user' ? 'justify-end' : 'justify-start')}
+            >
+              {message.role === 'user' ? (
+                <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-primary text-primary-foreground px-3.5 py-2 text-sm leading-relaxed shadow-xs space-y-1">
+                  <MessagePrimitive.Parts components={{ Image: UserImagePart }} />
+                </div>
+              ) : (
+                <div className="max-w-[92%] rounded-2xl rounded-bl-sm border bg-secondary/50 text-foreground px-3.5 py-2.5 shadow-xs space-y-1.5">
+                  <AuiIf condition={(s) => s.message.status?.type === 'running' && s.message.content.length === 0}>
+                    <div className="flex items-center gap-2 text-xs text-muted-foreground py-0.5">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                      <span>AI 助教思考中...</span>
+                    </div>
+                  </AuiIf>
+                  <MessagePrimitive.Parts components={{ Text: MarkdownText, Image: UserImagePart }} />
+                  <MessagePrimitive.Error>
+                    <div className="text-xs text-destructive pt-1">
+                      请求失败，请检查 AI 配置后重试。
+                    </div>
+                  </MessagePrimitive.Error>
+                </div>
+              )}
+            </MessagePrimitive.Root>
+          )}
+        </ThreadPrimitive.Messages>
+      </ThreadPrimitive.Viewport>
+
+      {/* Composer */}
+      <div className="p-3 border-t bg-card shrink-0 space-y-2">
+        {uploadError && <div className="text-xs text-destructive px-1">{uploadError}</div>}
+
+        <ComposerPrimitive.Root className="rounded-xl border border-input bg-background px-3 py-2 focus-within:ring-2 focus-within:ring-ring space-y-2">
+          {pendingImages.length > 0 && (
+            <div className="flex flex-wrap gap-2 pb-1 border-b border-border/60">
+              {pendingImages.map((img) => (
+                <div
+                  key={img.id}
+                  className={cn(
+                    'relative h-14 w-14 rounded-lg border overflow-hidden bg-white shrink-0',
+                    img.error && 'border-destructive'
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setLightboxSrc(img.uploadedUrl || img.previewUrl)}
+                    className="w-full h-full block cursor-pointer"
+                  >
+                    <img src={img.previewUrl} alt="待发送图片" className="w-full h-full object-cover" />
+                  </button>
+                  {img.uploading && (
+                    <div className="absolute inset-0 bg-black/45 flex items-center justify-center">
+                      <Loader2 className="h-4 w-4 text-white animate-spin" />
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="移除图片"
+                    onClick={() => removePendingImage(img.id)}
+                    className="absolute top-0.5 right-0.5 h-4 w-4 rounded-full bg-black/70 text-white flex items-center justify-center hover:bg-destructive cursor-pointer"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex items-end gap-2">
+            {supportsVision && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    const picked = Array.from(e.target.files ?? [])
+                    if (picked.length > 0) void handleImageFiles(picked)
+                    e.target.value = ''
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  title="上传图片（也支持 Ctrl+V 粘贴或拖拽）"
+                  aria-label="上传图片"
+                  className="h-8 w-8 rounded-lg text-muted-foreground hover:text-primary hover:bg-secondary flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                >
+                  <ImagePlus className="h-4 w-4" />
+                </button>
+              </>
+            )}
+
+            <ComposerPrimitive.Input
+              submitMode="none"
+              onPaste={handlePasteImages}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  handleSend()
+                }
+              }}
+              placeholder={
+                supportsVision
+                  ? '继续提问，或 Ctrl+V / 拖拽图片...（Enter 发送）'
+                  : '针对这道题继续提问...（Enter 发送）'
+              }
+              rows={1}
+              className="flex-1 max-h-28 resize-none bg-transparent text-sm outline-none placeholder:text-muted-foreground py-1"
+            />
+
+            {!isRunning ? (
+              <button
+                type="button"
+                aria-label="发送"
+                disabled={!canSend}
+                onClick={handleSend}
+                className="h-8 w-8 rounded-lg bg-primary text-primary-foreground flex items-center justify-center shrink-0 hover:bg-primary/90 disabled:opacity-40 cursor-pointer transition-colors"
+              >
+                <Send className="h-3.5 w-3.5" />
+              </button>
+            ) : (
+              <ComposerPrimitive.Cancel
+                aria-label="停止"
+                className="h-8 w-8 rounded-lg bg-destructive text-white flex items-center justify-center shrink-0 hover:bg-destructive/90 cursor-pointer transition-colors"
+              >
+                <Square className="h-3 w-3 fill-current" />
+              </ComposerPrimitive.Cancel>
+            )}
+          </div>
+        </ComposerPrimitive.Root>
+      </div>
+
+      <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} title="对话图片预览" />
+    </ThreadPrimitive.Root>
+  )
+}
+
 function QuestionFollowUpThread({
+  projectId,
   question,
   questionIndex,
   onClear,
   onClose,
 }: {
+  projectId: string
   question: QuizQuestionItem
   questionIndex: number
   onClear: () => void
   onClose: () => void
 }) {
+  const { capabilities } = useAuth()
+  const supportsVision = capabilities.supportsVision
+
   const [suggestions, setSuggestions] = React.useState<string[]>(
     () => suggestionsCache.get(question.id) ?? []
   )
@@ -132,10 +579,17 @@ function QuestionFollowUpThread({
   }, [question])
 
   const initialMessages = React.useMemo<ThreadMessageLike[]>(() => {
-    return loadStoredMessages(question.id).map((m) => ({
-      role: m.role,
-      content: [{ type: 'text' as const, text: m.content }],
-    }))
+    return loadStoredMessages(question.id).map((m) => {
+      const parts: Array<{ type: 'text'; text: string } | { type: 'image'; image: string }> = []
+      if (m.content) parts.push({ type: 'text', text: m.content })
+      for (const url of m.images ?? []) {
+        parts.push({ type: 'image', image: url })
+      }
+      return {
+        role: m.role,
+        content: parts.length > 0 ? parts : [{ type: 'text', text: '' }],
+      }
+    })
   }, [question.id])
 
   const adapter = React.useMemo<ChatModelAdapter>(
@@ -143,11 +597,17 @@ function QuestionFollowUpThread({
       async run({ messages, abortSignal }) {
         const history: StoredChatMessage[] = messages
           .filter((m): m is typeof m & { role: 'user' | 'assistant' } => m.role === 'user' || m.role === 'assistant')
-          .map((m) => ({
-            role: m.role,
-            content: extractTextContent(m.content as readonly { type: string; text?: string }[]),
-          }))
-          .filter((m) => m.content.length > 0)
+          .map((m) => {
+            const { content, images } = extractMessageParts(
+              m.content as readonly { type: string; text?: string; image?: string }[]
+            )
+            return {
+              role: m.role,
+              content,
+              ...(images.length > 0 ? { images } : {}),
+            }
+          })
+          .filter((m) => m.content.length > 0 || (m.images && m.images.length > 0))
 
         const { reply } = await api.chatQuestionFollowUp(question.id, history, abortSignal)
         saveStoredMessages(question.id, [...history, { role: 'assistant', content: reply }])
@@ -164,157 +624,27 @@ function QuestionFollowUpThread({
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <ThreadPrimitive.Root className="flex h-full flex-col bg-card text-card-foreground">
-        {/* Header */}
-        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <Badge variant={question.isCorrect ? 'success' : 'destructive'} className="text-[11px]">
-              第 {questionIndex} 题
-            </Badge>
-            <span className="font-medium text-sm text-foreground truncate">{question.conceptName}</span>
-          </div>
-
-          <div className="flex items-center gap-1 shrink-0">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-8 w-8 p-0 text-muted-foreground"
-              title="清空此题对话"
-              onClick={onClear}
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-8 w-8 p-0 text-muted-foreground"
-              title="关闭对话框"
-              onClick={onClose}
-            >
-              <X className="h-4 w-4" />
-            </Button>
-          </div>
-        </div>
-
-        {/* Question Context Strip */}
-        <div className="px-4 py-2.5 bg-secondary/45 border-b text-xs space-y-1 shrink-0">
-          <div className="font-medium text-foreground line-clamp-2">{question.prompt}</div>
-          <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
-            <span>
-              你的作答：<strong className={question.isCorrect ? 'text-emerald-700' : 'text-red-600'}>{question.userAnswer || '未作答'}</strong>
-            </span>
-            <span>
-              参考答案：<strong className="text-foreground">{question.correctAnswer}</strong>
-            </span>
-          </div>
-        </div>
-
-        {/* Thread Messages */}
-        <ThreadPrimitive.Viewport className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
-          <AuiIf condition={(s) => s.thread.isEmpty}>
-            <div className="py-2 space-y-2.5">
-              {loadingSuggestions ? (
-                <div className="space-y-2.5" aria-hidden="true">
-                  <div className="h-3.5 w-14 rounded bg-muted animate-pulse" />
-                  <div className="flex flex-col gap-1.5">
-                    {['w-4/5', 'w-3/4', 'w-2/3'].map((barWidth, i) => (
-                      <div
-                        key={i}
-                        className="h-9 rounded-lg border border-border/60 bg-muted/40 px-3 flex items-center animate-pulse"
-                      >
-                        <div className={cn('h-3 rounded bg-muted-foreground/15', barWidth)} />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="text-[11px] font-medium text-muted-foreground">快速提问</div>
-                  <div className="flex flex-col gap-1.5">
-                    {suggestions.map((prompt) => (
-                      <ThreadPrimitive.Suggestion
-                        key={prompt}
-                        prompt={prompt}
-                        send
-                        className="text-left text-xs px-3 py-2 rounded-lg border bg-background hover:bg-primary/5 hover:border-primary/40 transition-colors cursor-pointer"
-                      >
-                        {prompt}
-                      </ThreadPrimitive.Suggestion>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-          </AuiIf>
-
-          <ThreadPrimitive.Messages>
-            {({ message }) => (
-              <MessagePrimitive.Root
-                className={cn('flex w-full', message.role === 'user' ? 'justify-end' : 'justify-start')}
-              >
-                {message.role === 'user' ? (
-                  <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-primary text-primary-foreground px-3.5 py-2 text-sm leading-relaxed shadow-xs">
-                    <MessagePrimitive.Parts />
-                  </div>
-                ) : (
-                  <div className="max-w-[92%] rounded-2xl rounded-bl-sm border bg-secondary/50 text-foreground px-3.5 py-2.5 shadow-xs space-y-1.5">
-                    <AuiIf condition={(s) => s.message.status?.type === 'running' && s.message.content.length === 0}>
-                      <div className="flex items-center gap-2 text-xs text-muted-foreground py-0.5">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                        <span>AI 助教思考中...</span>
-                      </div>
-                    </AuiIf>
-                    <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
-                    <MessagePrimitive.Error>
-                      <div className="text-xs text-destructive pt-1">
-                        请求失败，请检查 AI 配置后重试。
-                      </div>
-                    </MessagePrimitive.Error>
-                  </div>
-                )}
-              </MessagePrimitive.Root>
-            )}
-          </ThreadPrimitive.Messages>
-        </ThreadPrimitive.Viewport>
-
-        {/* Composer */}
-        <div className="p-3 border-t bg-card shrink-0">
-          <ComposerPrimitive.Root className="flex items-end gap-2 rounded-xl border border-input bg-background px-3 py-2 focus-within:ring-2 focus-within:ring-ring">
-            <ComposerPrimitive.Input
-              placeholder="针对这道题继续提问...（Enter 发送）"
-              rows={1}
-              className="flex-1 max-h-28 resize-none bg-transparent text-sm outline-none placeholder:text-muted-foreground py-1"
-            />
-            <AuiIf condition={(s) => !s.thread.isRunning}>
-              <ComposerPrimitive.Send
-                aria-label="发送"
-                className="h-8 w-8 rounded-lg bg-primary text-primary-foreground flex items-center justify-center shrink-0 hover:bg-primary/90 disabled:opacity-40 cursor-pointer transition-colors"
-              >
-                <Send className="h-3.5 w-3.5" />
-              </ComposerPrimitive.Send>
-            </AuiIf>
-            <AuiIf condition={(s) => s.thread.isRunning}>
-              <ComposerPrimitive.Cancel
-                aria-label="停止"
-                className="h-8 w-8 rounded-lg bg-destructive text-white flex items-center justify-center shrink-0 hover:bg-destructive/90 cursor-pointer transition-colors"
-              >
-                <Square className="h-3 w-3 fill-current" />
-              </ComposerPrimitive.Cancel>
-            </AuiIf>
-          </ComposerPrimitive.Root>
-        </div>
-      </ThreadPrimitive.Root>
+      <QuestionFollowUpBody
+        projectId={projectId}
+        question={question}
+        questionIndex={questionIndex}
+        supportsVision={supportsVision}
+        suggestions={suggestions}
+        loadingSuggestions={loadingSuggestions}
+        onClear={onClear}
+        onClose={onClose}
+      />
     </AssistantRuntimeProvider>
   )
 }
 
 export function QuestionFollowUpChat({
+  projectId,
   question,
   questionIndex,
   onClose,
 }: {
+  projectId: string
   question: QuizQuestionItem
   questionIndex: number
   onClose: () => void
@@ -333,6 +663,7 @@ export function QuestionFollowUpChat({
   return (
     <QuestionFollowUpThread
       key={`${question.id}-${resetNonce}`}
+      projectId={projectId}
       question={question}
       questionIndex={questionIndex}
       onClear={handleClear}

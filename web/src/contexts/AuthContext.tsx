@@ -1,11 +1,6 @@
 import * as React from 'react'
-import { type UserInfo, api } from '@/lib/api'
+import { type AuthCapabilities, type UserInfo, api } from '@/lib/api'
 import { clearAuthHint, getAuthHint, invalidateCached, setAuthHint } from '@/lib/cache'
-
-interface AuthCapabilities {
-  hasCloudflareAiBinding: boolean
-  hasSystemOpenAi: boolean
-}
 
 interface AuthHintPayload {
   user: UserInfo
@@ -21,9 +16,16 @@ interface AuthContextValue {
   setUser: React.Dispatch<React.SetStateAction<UserInfo | null>>
 }
 
+const DEFAULT_CAPABILITIES: AuthCapabilities = {
+  hasCloudflareAiBinding: false,
+  hasSystemOpenAi: false,
+  supportsVision: false,
+  systemSupportsVision: false,
+}
+
 const AuthContext = React.createContext<AuthContextValue>({
   user: null,
-  capabilities: { hasCloudflareAiBinding: false, hasSystemOpenAi: false },
+  capabilities: DEFAULT_CAPABILITIES,
   loading: true,
   refresh: async () => {},
   logout: async () => {},
@@ -34,11 +36,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const initialHint = getAuthHint<AuthHintPayload>()
   const [user, setUser] = React.useState<UserInfo | null>(() => initialHint?.user ?? null)
   const [capabilities, setCapabilities] = React.useState<AuthCapabilities>(
-    () =>
-      initialHint?.capabilities ?? {
-        hasCloudflareAiBinding: false,
-        hasSystemOpenAi: false,
-      }
+    () => ({ ...DEFAULT_CAPABILITIES, ...(initialHint?.capabilities ?? {}) })
   )
   const [loading, setLoading] = React.useState(() => !initialHint)
 
