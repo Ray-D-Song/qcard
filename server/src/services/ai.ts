@@ -59,6 +59,7 @@ export type AgentChatMessage =
 export interface AgentTurnResult {
   assistantText: string
   reasoningSnippet: string
+  reasoningText?: string
   toolCalls: AgentToolCall[]
 }
 
@@ -447,20 +448,22 @@ function parseToolArgs(raw: unknown): Record<string, unknown> {
 function extractThinkSnippet(rawText: string): { cleanText: string; reasoning: string } {
   const thinks: string[] = []
   const cleanText = rawText
-    .replace(/<think>([\s\S]*?)<\/think>/gi, (_full, inner: string) => {
+    .replace(/<(?:think|thinking)>([\s\S]*?)<\/(?:think|thinking)>/gi, (_full, inner: string) => {
       if (inner.trim()) thinks.push(inner.trim())
       return ''
     })
     .trim()
   return {
     cleanText,
-    reasoning: thinks.join('\n').slice(0, 240),
+    reasoning: thinks.join('\n\n'),
   }
 }
 
 function normalizeProviderResponse(resp: unknown): AgentTurnResult {
   const data = (resp ?? {}) as {
     response?: string | null
+    reasoning_content?: string | null
+    reasoning?: string | null
     tool_calls?: Array<{
       id?: string
       name?: string
@@ -471,6 +474,8 @@ function normalizeProviderResponse(resp: unknown): AgentTurnResult {
       message?: {
         content?: string | null
         reasoning_content?: string | null
+        reasoning?: string | null
+        thinking?: string | null
         tool_calls?: Array<{
           id?: string
           name?: string
@@ -484,7 +489,13 @@ function normalizeProviderResponse(resp: unknown): AgentTurnResult {
   const msg = data.choices?.[0]?.message
   const rawContent = msg?.content ?? (typeof data.response === 'string' ? data.response : '') ?? ''
   const { cleanText, reasoning } = extractThinkSnippet(rawContent)
-  const rawReasoning = msg?.reasoning_content?.trim() || reasoning
+  const rawReasoning =
+    msg?.reasoning_content?.trim() ||
+    msg?.reasoning?.trim() ||
+    msg?.thinking?.trim() ||
+    data.reasoning_content?.trim() ||
+    data.reasoning?.trim() ||
+    reasoning
   const rawCalls = msg?.tool_calls ?? data.tool_calls ?? []
 
   const toolCalls: AgentToolCall[] = []
@@ -507,6 +518,7 @@ function normalizeProviderResponse(resp: unknown): AgentTurnResult {
   return {
     assistantText: cleanText,
     reasoningSnippet: rawReasoning.slice(0, 240),
+    reasoningText: rawReasoning,
     toolCalls,
   }
 }
@@ -1821,7 +1833,7 @@ export async function aiFollowUpQuestionChat(options: {
   }
   contextChunks: KnowledgeChunkItem[]
   history: Array<{ role: 'user' | 'assistant'; content: string; imageDataUris?: string[] }>
-}): Promise<{ reply: string }> {
+}): Promise<{ reply: string; reasoning?: string }> {
   const runner = options.runner ?? defaultAiToolRunner
   const excerpt = options.contextChunks
     .slice(0, 4)
@@ -1891,10 +1903,11 @@ ${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
 
   const result = await runner.runTurn(options.target, messages, [], options.cfAiBinding)
   const reply = result.assistantText.trim()
+  const reasoning = (result.reasoningText ?? result.reasoningSnippet ?? '').trim()
   if (!reply) {
     throw new Error('AI 未返回有效回复，请重试')
   }
-  return { reply }
+  return { reply, ...(reasoning ? { reasoning } : {}) }
 }
 
 /**

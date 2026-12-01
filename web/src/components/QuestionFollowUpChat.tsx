@@ -5,6 +5,7 @@ import {
   ComposerPrimitive,
   type ImageMessagePart,
   MessagePrimitive,
+  type ReasoningMessagePartProps,
   ThreadPrimitive,
   type ThreadMessageLike,
   useAui,
@@ -12,7 +13,7 @@ import {
   useLocalRuntime,
 } from '@assistant-ui/react'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
-import { ImagePlus, Loader2, RotateCcw, Send, Square, X } from 'lucide-react'
+import { Brain, ChevronDown, ImagePlus, Loader2, RotateCcw, Send, Square, X } from 'lucide-react'
 import * as React from 'react'
 import remarkGfm from 'remark-gfm'
 import { ImageLightbox } from '@/components/ImageUploadZone'
@@ -26,6 +27,7 @@ import { cn } from '@/lib/utils'
 interface StoredChatMessage {
   role: 'user' | 'assistant'
   content: string
+  reasoning?: string
   images?: string[]
 }
 
@@ -77,8 +79,41 @@ function MarkdownText() {
   )
 }
 
+function ReasoningBlock({ text }: ReasoningMessagePartProps) {
+  const [expanded, setExpanded] = React.useState(false)
+  if (!text?.trim()) return null
+
+  return (
+    <div className="mb-1.5 rounded-lg border border-border/70 bg-background/70">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
+      >
+        <span className="flex items-center gap-1.5">
+          <Brain className="h-3 w-3 text-primary/80 shrink-0" />
+          <span>思考过程</span>
+          <span className="text-[10px] font-normal text-muted-foreground/80">
+            ({text.trim().length} 字)
+          </span>
+        </span>
+        <ChevronDown
+          className={cn('h-3.5 w-3.5 shrink-0 transition-transform duration-200', expanded && 'rotate-180')}
+        />
+      </button>
+      {expanded && (
+        <div className="px-2.5 pb-2 pt-0.5 text-xs text-muted-foreground leading-relaxed whitespace-pre-wrap border-t border-border/50 max-h-60 overflow-y-auto">
+          {text.trim()}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function extractMessageParts(parts: readonly { type: string; text?: string; image?: string }[]): {
   content: string
+  reasoning: string
   images: string[]
 } {
   const content = parts
@@ -86,10 +121,15 @@ function extractMessageParts(parts: readonly { type: string; text?: string; imag
     .map((p) => p.text!)
     .join('\n')
     .trim()
+  const reasoning = parts
+    .filter((p) => p.type === 'reasoning' && typeof p.text === 'string')
+    .map((p) => p.text!)
+    .join('\n\n')
+    .trim()
   const images = parts
     .filter((p) => p.type === 'image' && typeof p.image === 'string')
     .map((p) => p.image!)
-  return { content, images }
+  return { content, reasoning, images }
 }
 
 const suggestionsCache = new Map<string, string[]>()
@@ -402,7 +442,9 @@ function QuestionFollowUpBody({
                       <span>AI 助教思考中...</span>
                     </div>
                   </AuiIf>
-                  <MessagePrimitive.Parts components={{ Text: MarkdownText, Image: UserImagePart }} />
+                  <MessagePrimitive.Parts
+                    components={{ Text: MarkdownText, Image: UserImagePart, Reasoning: ReasoningBlock }}
+                  />
                   <MessagePrimitive.Error>
                     <div className="text-xs text-destructive pt-1">
                       请求失败，请检查 AI 配置后重试。
@@ -580,7 +622,10 @@ function QuestionFollowUpThread({
 
   const initialMessages = React.useMemo<ThreadMessageLike[]>(() => {
     return loadStoredMessages(question.id).map((m) => {
-      const parts: Array<{ type: 'text'; text: string } | { type: 'image'; image: string }> = []
+      const parts: Array<
+        { type: 'reasoning'; text: string } | { type: 'text'; text: string } | { type: 'image'; image: string }
+      > = []
+      if (m.reasoning) parts.push({ type: 'reasoning', text: m.reasoning })
       if (m.content) parts.push({ type: 'text', text: m.content })
       for (const url of m.images ?? []) {
         parts.push({ type: 'image', image: url })
@@ -595,25 +640,38 @@ function QuestionFollowUpThread({
   const adapter = React.useMemo<ChatModelAdapter>(
     () => ({
       async run({ messages, abortSignal }) {
-        const history: StoredChatMessage[] = messages
+        const storedHistory: StoredChatMessage[] = messages
           .filter((m): m is typeof m & { role: 'user' | 'assistant' } => m.role === 'user' || m.role === 'assistant')
           .map((m) => {
-            const { content, images } = extractMessageParts(
+            const { content, reasoning, images } = extractMessageParts(
               m.content as readonly { type: string; text?: string; image?: string }[]
             )
             return {
               role: m.role,
               content,
+              ...(reasoning ? { reasoning } : {}),
               ...(images.length > 0 ? { images } : {}),
             }
           })
           .filter((m) => m.content.length > 0 || (m.images && m.images.length > 0))
 
-        const { reply } = await api.chatQuestionFollowUp(question.id, history, abortSignal)
-        saveStoredMessages(question.id, [...history, { role: 'assistant', content: reply }])
+        const apiHistory = storedHistory.map((m) => ({
+          role: m.role,
+          content: m.content,
+          ...(m.images ? { images: m.images } : {}),
+        }))
+
+        const { reply, reasoning } = await api.chatQuestionFollowUp(question.id, apiHistory, abortSignal)
+        saveStoredMessages(question.id, [
+          ...storedHistory,
+          { role: 'assistant', content: reply, ...(reasoning ? { reasoning } : {}) },
+        ])
 
         return {
-          content: [{ type: 'text', text: reply }],
+          content: [
+            ...(reasoning ? [{ type: 'reasoning' as const, text: reasoning }] : []),
+            { type: 'text' as const, text: reply },
+          ],
         }
       },
     }),

@@ -661,7 +661,7 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
         })
       )
 
-      const { reply } = await aiFollowUpQuestionChat({
+      const { reply, reasoning } = await aiFollowUpQuestionChat({
         target,
         cfAiBinding: ai.cfAiBinding,
         runner: aiRunner,
@@ -682,7 +682,7 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
         history: resolvedHistory,
       })
 
-      return c.json({ reply })
+      return c.json({ reply, ...(reasoning ? { reasoning } : {}) })
     }
   )
 

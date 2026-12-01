@@ -171,9 +171,11 @@ function createMockToolRunner(): AiToolRunner {
       // 4. Question Follow-Up Tutor Chat
       if (sys.includes('AI 错题辅导助教')) {
         const qText = typeof last?.content === 'string' ? last.content : ''
+        const longReasoning = `先核对题目与知识库原文关于 Raft 的核心约束：${'Leader 负责串行化全部客户端写请求并复制到多数派节点；'.repeat(8)}`
         return {
           assistantText: `针对你的追问「${qText}」：Raft 协议只有 Leader 可以接收写请求并向 Follower 复制日志。`,
-          reasoningSnippet: '',
+          reasoningSnippet: longReasoning.slice(0, 240),
+          reasoningText: longReasoning,
           toolCalls: [],
         }
       }
@@ -436,8 +438,10 @@ describe('QCard POC End-to-End', () => {
       }),
     })
     expect(chatRes.status).toBe(200)
-    const chatData = (await chatRes.json()) as { reply: string }
+    const chatData = (await chatRes.json()) as { reply: string; reasoning?: string }
     expect(chatData.reply).toContain('Raft')
+    expect(chatData.reasoning).toContain('核心约束')
+    expect((chatData.reasoning ?? '').length).toBeGreaterThan(240)
 
     const saveMyAi = await app.request('/api/auth/me/ai-config', {
       method: 'PUT',

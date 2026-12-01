@@ -334,7 +334,7 @@ export const api = {
       method: 'POST',
     }),
   chatQuestionFollowUp: (questionId: string, messages: QuestionFollowUpMessage[], signal?: AbortSignal) =>
-    request<{ reply: string }>(`/quizzes/questions/${questionId}/chat`, {
+    request<{ reply: string; reasoning?: string }>(`/quizzes/questions/${questionId}/chat`, {
       method: 'POST',
       body: JSON.stringify({ messages }),
       signal,
