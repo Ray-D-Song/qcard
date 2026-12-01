@@ -14,7 +14,9 @@ import {
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
 import { Brain, ChevronDown, ImagePlus, Loader2, RefreshCw, RotateCcw, Send, X } from 'lucide-react'
 import * as React from 'react'
+import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
 import { ImageLightbox } from '@/components/ImageUploadZone'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -22,6 +24,7 @@ import { useAuth } from '@/contexts/AuthContext'
 import { type QuestionChatMessageItem, type QuizQuestionItem, api } from '@/lib/api'
 import { getCached, invalidateCached, setCached } from '@/lib/cache'
 import { extractImageFilesFromDataTransfer, uploadPreparedImage } from '@/lib/image-upload'
+import { preprocessMathDelimiters } from '@/lib/markdown-math'
 import { cn } from '@/lib/utils'
 
 interface LegacyStoredMessage {
@@ -73,12 +76,19 @@ function loadLegacyMessages(questionId: string): QuestionChatMessageItem[] {
   }
 }
 
+const REMARK_PLUGINS = [remarkGfm, remarkMath]
+const REHYPE_PLUGINS: NonNullable<React.ComponentProps<typeof MarkdownTextPrimitive>['rehypePlugins']> = [
+  [rehypeKatex, { throwOnError: false, strict: false }],
+]
+
 function MarkdownText() {
   return (
     <MarkdownTextPrimitive
-      remarkPlugins={[remarkGfm]}
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS}
+      preprocess={preprocessMathDelimiters}
       smooth={false}
-      className="text-sm leading-relaxed space-y-2 [&>p]:my-1 [&>ul]:list-disc [&>ul]:pl-5 [&>ol]:list-decimal [&>ol]:pl-5 [&>pre]:rounded-lg [&>pre]:bg-background [&>pre]:p-2.5 [&>pre]:text-xs [&>pre]:overflow-x-auto [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-[12px]"
+      className="min-w-0 text-sm leading-relaxed space-y-2 [&>p]:my-1 [&>ul]:list-disc [&>ul]:pl-5 [&>ol]:list-decimal [&>ol]:pl-5 [&>pre]:rounded-lg [&>pre]:bg-background [&>pre]:p-2.5 [&>pre]:text-xs [&>pre]:overflow-x-auto [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-[12px]"
     />
   )
 }
@@ -496,7 +506,7 @@ function QuestionFollowUpBody({
                     <MessagePrimitive.Parts components={{ Image: UserImagePart }} />
                   </div>
                 ) : (
-                  <div className="max-w-[92%] rounded-2xl rounded-bl-sm border bg-secondary/50 text-foreground px-3.5 py-2.5 shadow-xs space-y-1.5">
+                  <div className="min-w-0 max-w-[92%] rounded-2xl rounded-bl-sm border bg-secondary/50 text-foreground px-3.5 py-2.5 shadow-xs space-y-1.5">
                     {rawMsg?.status === 'generating' && (
                       <div className="space-y-1 py-0.5">
                         <div className="flex items-center gap-2 text-xs font-medium text-foreground">
