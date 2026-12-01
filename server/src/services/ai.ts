@@ -6,6 +6,8 @@ import {
   DEFAULT_CF_AI_MODEL,
   DEFAULT_CF_AUX_MODEL,
   type MemoryProfileData,
+  type OpenAiConfigTestResult,
+  type OpenAiTestProbeResult,
   type QuestionType,
   type QuizMode,
   UserAiConfigSchema,
@@ -2233,5 +2235,120 @@ export async function aiGenerateQuestionSuggestions(options: {
           `${options.question.conceptName}最核心的判断依据是什么？`,
           '用一个直白例子帮我彻底搞懂这题',
         ],
+  }
+}
+
+// Valid 32x32 solid red RGB PNG (~99 bytes) so VLMs with >=14px or >=28px patch checks accept it cleanly
+const TEST_RED_PNG_DATA_URI =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nGN4KOtBU8QwasGoBaMWjFowasGoBaMWjFowasGoBaMWDBULAL+LGEz7cHNhAAAAAElFTkSuQmCC'
+
+const VISION_REFUSAL_RE =
+  /无法(?:查看|识别|读取|看到|处理|解析).{0,6}(?:图片|图像|视觉|截图)|不支持.{0,6}(?:图片|图像|视觉|多模态)|没有(?:收到|提供|看到).{0,6}(?:图片|图像)|请(?:上传|提供|发送).{0,6}(?:图片|图像)|cannot\s+(?:view|see|read|process)\s+(?:images?|this\s+image)|do\s+not\s+support\s+images?|unable\s+to\s+(?:view|see|read)\s+images?/i
+
+/**
+ * Tests connectivity (and optional auxiliary model + multimodal image input)
+ * for a custom OpenAI-compatible configuration before saving.
+ */
+export async function testOpenAiCompatibleConfig(options: {
+  baseUrl: string
+  apiKey: string
+  model: string
+  auxModel?: string
+  testVision?: boolean
+  runner?: AiToolRunner
+}): Promise<OpenAiConfigTestResult> {
+  const runner = options.runner ?? defaultAiToolRunner
+  const normalizedBaseUrl = options.baseUrl.trim().replace(/\/+$/, '')
+  const primaryModel = options.model.trim()
+  const auxModel = (options.auxModel ?? '').trim()
+
+  const runProbe = async (
+    probeModel: string,
+    messages: AgentChatMessage[],
+    optionsCheckVision = false
+  ): Promise<OpenAiTestProbeResult> => {
+    const start = Date.now()
+    const target: ResolvedAiTarget = {
+      kind: 'openai_compatible',
+      baseUrl: normalizedBaseUrl,
+      apiKey: options.apiKey,
+      model: probeModel,
+      supportsVision: optionsCheckVision,
+    }
+    try {
+      const res = await runner.runTurn(target, messages, [], undefined, { maxTokens: 512 })
+      const latencyMs = Math.max(1, Date.now() - start)
+      const text = (res.assistantText || res.reasoningSnippet || '').trim()
+      if (!text) {
+        return {
+          ok: false,
+          latencyMs,
+          model: probeModel,
+          error: '接口已响应但未返回文本内容，请检查模型名称或配额限制',
+        }
+      }
+      if (optionsCheckVision && VISION_REFUSAL_RE.test(res.assistantText || text)) {
+        return {
+          ok: false,
+          latencyMs,
+          model: probeModel,
+          replyPreview: text.slice(0, 120),
+          error: '模型返回表示无法读取图片（当前模型或中转网关可能不支持图片多模态）',
+        }
+      }
+      return {
+        ok: true,
+        latencyMs,
+        model: probeModel,
+        replyPreview: text.slice(0, 120),
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: Math.max(1, Date.now() - start),
+        model: probeModel,
+        error: err instanceof Error ? err.message : '连接测试失败',
+      }
+    }
+  }
+
+  const connection = await runProbe(primaryModel, [
+    { role: 'user', content: '连接测试：请仅回复 OK 两个字母。' },
+  ])
+
+  const auxPromise =
+    connection.ok && auxModel && auxModel !== primaryModel
+      ? runProbe(auxModel, [{ role: 'user', content: '连接测试：请仅回复 OK 两个字母。' }])
+      : Promise.resolve(undefined)
+
+  const visionPromise =
+    connection.ok && options.testVision
+      ? runProbe(
+          primaryModel,
+          [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'text',
+                  text: '多模态识图测试：这是一张纯色测试图片，请用一句话简述图片的主色调（例如红色）。',
+                },
+                {
+                  type: 'image_url',
+                  image_url: { url: TEST_RED_PNG_DATA_URI },
+                },
+              ],
+            },
+          ],
+          true
+        )
+      : Promise.resolve(undefined)
+
+  const [auxConnection, vision] = await Promise.all([auxPromise, visionPromise])
+
+  return {
+    connection,
+    ...(auxConnection ? { auxConnection } : {}),
+    ...(vision ? { vision } : {}),
   }
 }

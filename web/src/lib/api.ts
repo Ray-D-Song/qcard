@@ -1,6 +1,8 @@
 import type {
   AgentStepLog,
   ConceptMastery,
+  OpenAiConfigTestResult,
+  OpenAiTestInput,
   QuestionFollowUpMessage,
   QuizStatus,
   ReviewRating,
@@ -167,6 +169,11 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
+  testMyAiConfig: (data: OpenAiTestInput) =>
+    request<OpenAiConfigTestResult>('/auth/me/ai-config/test', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
 
   adminSettings: () =>
     request<{
@@ -192,6 +199,11 @@ export const api = {
     systemAiAuxModel?: string
     systemAiSupportsVision?: boolean
   }) => request<{ ok: boolean }>('/admin/settings', { method: 'PATCH', body: JSON.stringify(data) }),
+  testAdminSystemAi: (data: OpenAiTestInput) =>
+    request<OpenAiConfigTestResult>('/admin/settings/test-ai', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   adminUsers: () =>
     request<{
       users: Array<{ id: string; email: string; name: string; role: 'admin' | 'user'; createdAt: string }>

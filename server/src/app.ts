@@ -1,8 +1,8 @@
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import type { AppVariables, RuntimeContextDeps } from './adapters/types.js'
-import { adminRoutes } from './routes/admin.js'
-import { authRoutes } from './routes/auth.js'
+import { createAdminRoutes } from './routes/admin.js'
+import { createAuthRoutes } from './routes/auth.js'
 import { createCardRoutes } from './routes/cards.js'
 import { projectRoutes } from './routes/projects.js'
 import { createQuizRoutes } from './routes/quizzes.js'
@@ -29,8 +29,8 @@ export function createApp(
     return c.json({ ok: true, runtime: deps.runtime })
   })
 
-  app.route('/api/auth', authRoutes)
-  app.route('/api/admin', adminRoutes)
+  app.route('/api/auth', createAuthRoutes(options?.aiRunner))
+  app.route('/api/admin', createAdminRoutes(options?.aiRunner))
   app.route('/api/projects', projectRoutes)
   app.route('/api', createQuizRoutes(options?.aiRunner))
   app.route('/api', createCardRoutes(options?.aiRunner))

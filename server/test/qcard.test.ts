@@ -1237,4 +1237,174 @@ describe('QCard POC End-to-End', () => {
     expect(finished.reasoning).toContain('化简完成')
     expect(finished.content).toContain('符合化简规范')
   })
+
+  it('tests OpenAI-compatible connectivity, aux model, and multimodal image capability for admin and users', async () => {
+    const seenApiKeys: string[] = []
+    let visionBehavior: 'ok' | 'http_error' | 'refusal' = 'ok'
+
+    const probeRunner: AiToolRunner = {
+      async runTurn(target, messages) {
+        seenApiKeys.push(target.apiKey ?? '')
+        const last = messages[messages.length - 1]
+        const isImageProbe =
+          Array.isArray(last?.content) && last.content.some((p) => p.type === 'image_url')
+        if (isImageProbe) {
+          if (visionBehavior === 'http_error') {
+            throw new Error('AI 服务请求失败 (400): image_url is not supported for this model')
+          }
+          if (visionBehavior === 'refusal') {
+            return {
+              assistantText: '抱歉，我无法查看图片内容，仅支持纯文本对话。',
+              reasoningSnippet: '',
+              toolCalls: [],
+            }
+          }
+          return {
+            assistantText: '这是一张红色纯色图片，可以正常识别。',
+            reasoningSnippet: '',
+            toolCalls: [],
+          }
+        }
+        return {
+          assistantText: 'OK',
+          reasoningSnippet: '',
+          toolCalls: [],
+        }
+      },
+    }
+
+    const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
+    const app = createApp(deps, { aiRunner: probeRunner })
+
+    // Register admin user
+    const adminReg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin-test@qcard.dev', name: 'Admin', password: 'password123' }),
+    })
+    const adminCookie = extractCookie(adminReg)
+
+    // Register regular user
+    const userReg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'user-test@qcard.dev', name: 'User', password: 'password123' }),
+    })
+    const userCookie = extractCookie(userReg)
+
+    // Missing API key with no saved key returns 400
+    const missingKeyRes = await app.request('/api/auth/me/ai-config/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: userCookie },
+      body: JSON.stringify({
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: '',
+        model: 'gpt-4o',
+        testVision: true,
+      }),
+    })
+    expect(missingKeyRes.status).toBe(400)
+
+    // Admin tests system OpenAI config before saving (connection + auxModel + vision)
+    const adminTestRes = await app.request('/api/admin/settings/test-ai', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: 'sk-admin-secret',
+        model: 'gpt-4o',
+        auxModel: 'gpt-4o-mini',
+        testVision: true,
+      }),
+    })
+    expect(adminTestRes.status).toBe(200)
+    const adminTestJson = (await adminTestRes.json()) as {
+      connection: { ok: boolean; model: string }
+      auxConnection?: { ok: boolean; model: string }
+      vision?: { ok: boolean; replyPreview?: string }
+    }
+    expect(adminTestJson.connection.ok).toBe(true)
+    expect(adminTestJson.auxConnection?.ok).toBe(true)
+    expect(adminTestJson.auxConnection?.model).toBe('gpt-4o-mini')
+    expect(adminTestJson.vision?.ok).toBe(true)
+    expect(adminTestJson.vision?.replyPreview).toContain('红色')
+
+    // Save admin OpenAI config, then verify testing with masked key ('••••••••') reuses stored key
+    await app.request('/api/admin/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        systemAiMode: 'openai_compatible',
+        systemAiBaseUrl: 'https://api.example.com/v1',
+        systemAiApiKey: 'sk-admin-saved',
+        systemAiModel: 'gpt-4o',
+      }),
+    })
+    seenApiKeys.length = 0
+    const maskedAdminTest = await app.request('/api/admin/settings/test-ai', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: '••••••••',
+        model: 'gpt-4o',
+        testVision: false,
+      }),
+    })
+    expect(maskedAdminTest.status).toBe(200)
+    expect(seenApiKeys).toContain('sk-admin-saved')
+
+    // Save user personal OpenAI config & verify masked test with HTTP vision error and refusal text
+    await app.request('/api/auth/me/ai-config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: userCookie },
+      body: JSON.stringify({
+        mode: 'openai_compatible',
+        baseUrl: 'https://api.user.example/v1',
+        apiKey: 'sk-user-saved',
+        model: 'deepseek-chat',
+        supportsVision: false,
+      }),
+    })
+
+    visionBehavior = 'http_error'
+    const userHttpErrRes = await app.request('/api/auth/me/ai-config/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: userCookie },
+      body: JSON.stringify({
+        baseUrl: 'https://api.user.example/v1',
+        apiKey: '••••••••',
+        model: 'deepseek-chat',
+        testVision: true,
+      }),
+    })
+    expect(userHttpErrRes.status).toBe(200)
+    const userHttpErrJson = (await userHttpErrRes.json()) as {
+      connection: { ok: boolean }
+      vision?: { ok: boolean; error?: string }
+    }
+    expect(userHttpErrJson.connection.ok).toBe(true)
+    expect(userHttpErrJson.vision?.ok).toBe(false)
+    expect(userHttpErrJson.vision?.error).toContain('image_url')
+
+    visionBehavior = 'refusal'
+    const userRefusalRes = await app.request('/api/auth/me/ai-config/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: userCookie },
+      body: JSON.stringify({
+        baseUrl: 'https://api.user.example/v1',
+        apiKey: '••••••••',
+        model: 'deepseek-chat',
+        testVision: true,
+      }),
+    })
+    expect(userRefusalRes.status).toBe(200)
+    const userRefusalJson = (await userRefusalRes.json()) as {
+      connection: { ok: boolean }
+      vision?: { ok: boolean; error?: string }
+    }
+    expect(userRefusalJson.connection.ok).toBe(true)
+    expect(userRefusalJson.vision?.ok).toBe(false)
+    expect(userRefusalJson.vision?.error).toContain('无法读取图片')
+  })
 })

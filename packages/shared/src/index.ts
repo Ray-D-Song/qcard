@@ -16,6 +16,29 @@ export const UserAiConfigSchema = z.object({
 })
 export type UserAiConfig = z.infer<typeof UserAiConfigSchema>
 
+export const OpenAiTestInputSchema = z.object({
+  baseUrl: z.string().trim().url('请填写合法的 Base URL（如 https://api.openai.com/v1）'),
+  apiKey: z.string().optional().default(''),
+  model: z.string().trim().min(1, '请填写主模型名称'),
+  auxModel: z.string().trim().optional().default(''),
+  testVision: z.boolean().optional().default(false),
+})
+export type OpenAiTestInput = z.infer<typeof OpenAiTestInputSchema>
+
+export interface OpenAiTestProbeResult {
+  ok: boolean
+  latencyMs: number
+  model: string
+  replyPreview?: string
+  error?: string
+}
+
+export interface OpenAiConfigTestResult {
+  connection: OpenAiTestProbeResult
+  auxConnection?: OpenAiTestProbeResult
+  vision?: OpenAiTestProbeResult
+}
+
 export const CLOUDFLARE_AI_PRESETS = [
   {
     id: '@cf/qwen/qwen3.8-27b',

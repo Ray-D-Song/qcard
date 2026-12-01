@@ -1,5 +1,5 @@
 import { zValidator } from '@hono/zod-validator'
-import { LoginInputSchema, RegisterInputSchema, UserAiConfigSchema } from '@qcard/shared'
+import { LoginInputSchema, OpenAiTestInputSchema, RegisterInputSchema, UserAiConfigSchema } from '@qcard/shared'
 import { eq, sql } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import { deleteCookie, setCookie } from 'hono/cookie'
@@ -8,7 +8,12 @@ import type { AppVariables } from '../adapters/types.js'
 import { systemSettings, users } from '../db/schema.js'
 import { hashPassword, newId, nowIso, verifyPassword } from '../lib/crypto.js'
 import { AUTH_COOKIE_NAME, requireAuth } from '../middleware/auth.js'
-import { detectCloudflareAiVisionWithCatalog, resolveEffectiveUserCapabilities } from '../services/ai.js'
+import {
+  type AiToolRunner,
+  detectCloudflareAiVisionWithCatalog,
+  resolveEffectiveUserCapabilities,
+  testOpenAiCompatibleConfig,
+} from '../services/ai.js'
 
 const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 14 // 14 days
 
@@ -263,3 +268,52 @@ authRoutes.put('/me/ai-config', requireAuth, zValidator('json', UserAiConfigSche
     aiConfig: formatPublicAiConfig(JSON.stringify(stored)),
   })
 })
+
+export function createAuthRoutes(aiRunner?: AiToolRunner) {
+  const routes = new Hono<{ Variables: AppVariables }>()
+
+  routes.post(
+    '/me/ai-config/test',
+    requireAuth,
+    zValidator('json', OpenAiTestInputSchema),
+    async (c) => {
+      const { db } = c.get('deps')
+      const authUser = c.get('user')
+      const input = c.req.valid('json')
+
+      let effectiveApiKey = input.apiKey.trim()
+      if (effectiveApiKey === '••••••••') {
+        const [existing] = await db
+          .select({ aiConfigJson: users.aiConfigJson })
+          .from(users)
+          .where(eq(users.id, authUser.id))
+          .limit(1)
+        if (existing?.aiConfigJson) {
+          try {
+            effectiveApiKey = String(JSON.parse(existing.aiConfigJson).apiKey ?? '').trim()
+          } catch {
+            effectiveApiKey = ''
+          }
+        }
+      }
+
+      if (!effectiveApiKey) {
+        return c.json({ error: '请填写 API Key 后再测试' }, 400)
+      }
+
+      const result = await testOpenAiCompatibleConfig({
+        baseUrl: input.baseUrl,
+        apiKey: effectiveApiKey,
+        model: input.model,
+        auxModel: input.auxModel,
+        testVision: input.testVision,
+        runner: aiRunner,
+      })
+
+      return c.json(result)
+    }
+  )
+
+  routes.route('/', authRoutes)
+  return routes
+}

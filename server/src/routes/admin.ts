@@ -1,13 +1,13 @@
 import { zValidator } from '@hono/zod-validator'
-import { AiProviderModeSchema } from '@qcard/shared'
-import { desc, sql } from 'drizzle-orm'
+import { AiProviderModeSchema, OpenAiTestInputSchema } from '@qcard/shared'
+import { desc, eq, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import type { AppVariables } from '../adapters/types.js'
 import { projects, systemSettings, users } from '../db/schema.js'
 import { nowIso } from '../lib/crypto.js'
 import { requireAdmin, requireAuth } from '../middleware/auth.js'
-import { readSystemDefaultAiConfig } from '../services/ai.js'
+import { type AiToolRunner, readSystemDefaultAiConfig, testOpenAiCompatibleConfig } from '../services/ai.js'
 
 const UpdateAdminSettingsSchema = z.object({
   registrationEnabled: z.boolean().optional(),
@@ -106,3 +106,41 @@ adminRoutes.get('/users', async (c) => {
 
   return c.json({ users: list })
 })
+
+export function createAdminRoutes(aiRunner?: AiToolRunner) {
+  const routes = new Hono<{ Variables: AppVariables }>()
+  routes.use('*', requireAuth, requireAdmin)
+
+  routes.post('/settings/test-ai', zValidator('json', OpenAiTestInputSchema), async (c) => {
+    const { db, ai } = c.get('deps')
+    const input = c.req.valid('json')
+
+    let effectiveApiKey = input.apiKey.trim()
+    if (effectiveApiKey === '••••••••') {
+      const [row] = await db
+        .select({ value: systemSettings.value })
+        .from(systemSettings)
+        .where(eq(systemSettings.key, 'system_ai_api_key'))
+        .limit(1)
+      effectiveApiKey = (row?.value ?? ai.aiApiKey ?? '').trim()
+    }
+
+    if (!effectiveApiKey) {
+      return c.json({ error: '请填写 API Key 后再测试' }, 400)
+    }
+
+    const result = await testOpenAiCompatibleConfig({
+      baseUrl: input.baseUrl,
+      apiKey: effectiveApiKey,
+      model: input.model,
+      auxModel: input.auxModel,
+      testVision: input.testVision,
+      runner: aiRunner,
+    })
+
+    return c.json(result)
+  })
+
+  routes.route('/', adminRoutes)
+  return routes
+}

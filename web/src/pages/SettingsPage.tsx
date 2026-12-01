@@ -4,8 +4,9 @@ import {
   DEFAULT_CF_AI_MODEL,
   DEFAULT_CF_AUX_MODEL,
 } from '@qcard/shared'
-import { CheckCircle2, Cpu, Eye, KeyRound } from 'lucide-react'
+import { CheckCircle2, Cpu, Eye } from 'lucide-react'
 import * as React from 'react'
+import { OpenAiCompatibleFields } from '@/components/OpenAiCompatibleFields'
 import { VisionCapabilityRow, useCfModelVision } from '@/components/VisionCapabilityRow'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -213,48 +214,20 @@ export function SettingsPage() {
             )}
 
             {mode === 'openai_compatible' && (
-              <div className="space-y-3 rounded-xl bg-secondary/50 p-4">
-                <div className="space-y-1.5">
-                  <label className="text-sm font-medium">API Base URL</label>
-                  <Input
-                    required
-                    placeholder="https://api.openai.com/v1"
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-sm font-medium flex items-center gap-1.5">
-                    <KeyRound className="h-3.5 w-3.5" /> API Key
-                  </label>
-                  <Input
-                    type="password"
-                    placeholder="sk-..."
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-sm font-medium">主模型名称（出题 / 批改 / 追问）</label>
-                  <Input
-                    required
-                    placeholder="gpt-4o / deepseek-chat / gemini-2.5-flash"
-                    value={model}
-                    onChange={(e) => setModel(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-sm font-medium">辅助模型名称（快速提问选项等，选填）</label>
-                  <Input
-                    placeholder="gpt-4o-mini / qwen-turbo（留空则回退主模型）"
-                    value={auxModel}
-                    onChange={(e) => setAuxModel(e.target.value)}
-                  />
-                </div>
-                <VisionCapabilityRow
-                  mode="openai_compatible"
-                  checked={supportsVision}
-                  onCheckedChange={setSupportsVision}
+              <div className="rounded-xl bg-secondary/50 p-4">
+                <OpenAiCompatibleFields
+                  baseUrl={baseUrl}
+                  onBaseUrlChange={setBaseUrl}
+                  apiKey={apiKey}
+                  onApiKeyChange={setApiKey}
+                  model={model}
+                  onModelChange={setModel}
+                  auxModel={auxModel}
+                  onAuxModelChange={setAuxModel}
+                  supportsVision={supportsVision}
+                  onSupportsVisionChange={setSupportsVision}
+                  onTestConfig={api.testMyAiConfig}
+                  requireFields
                 />
               </div>
             )}

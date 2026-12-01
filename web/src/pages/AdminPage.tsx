@@ -12,6 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
+import { OpenAiCompatibleFields } from '@/components/OpenAiCompatibleFields'
 import { VisionCapabilityRow, useCfModelVision } from '@/components/VisionCapabilityRow'
 import { useAuth } from '@/contexts/AuthContext'
 import { api } from '@/lib/api'
@@ -265,46 +266,20 @@ export function AdminPage() {
                 </div>
               </div>
             ) : (
-              <div className="space-y-3">
-                <div className="space-y-1">
-                  <label className="text-sm font-medium">Base URL</label>
-                  <Input
-                    placeholder="https://api.openai.com/v1"
-                    value={systemAiBaseUrl}
-                    onChange={(e) => setSystemAiBaseUrl(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-sm font-medium">API Key</label>
-                  <Input
-                    type="password"
-                    placeholder="sk-..."
-                    value={systemAiApiKey}
-                    onChange={(e) => setSystemAiApiKey(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-sm font-medium">主模型名</label>
-                  <Input
-                    placeholder="gpt-4o / deepseek-chat / qwen-plus"
-                    value={systemAiModel}
-                    onChange={(e) => setSystemAiModel(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-sm font-medium">辅助模型名（快速提问推荐等，选填）</label>
-                  <Input
-                    placeholder="gpt-4o-mini / qwen-turbo（留空则回退主模型）"
-                    value={systemAiAuxModel}
-                    onChange={(e) => setSystemAiAuxModel(e.target.value)}
-                  />
-                </div>
-                <VisionCapabilityRow
-                  mode="openai_compatible"
-                  checked={systemAiSupportsVision}
-                  onCheckedChange={setSystemAiSupportsVision}
-                />
-              </div>
+              <OpenAiCompatibleFields
+                baseUrl={systemAiBaseUrl}
+                onBaseUrlChange={setSystemAiBaseUrl}
+                apiKey={systemAiApiKey}
+                onApiKeyChange={setSystemAiApiKey}
+                model={systemAiModel}
+                onModelChange={setSystemAiModel}
+                auxModel={systemAiAuxModel}
+                onAuxModelChange={setSystemAiAuxModel}
+                supportsVision={systemAiSupportsVision}
+                onSupportsVisionChange={setSystemAiSupportsVision}
+                onTestConfig={api.testAdminSystemAi}
+                modelPlaceholder="gpt-4o / deepseek-chat / qwen-plus"
+              />
             )}
 
             {msg && (
