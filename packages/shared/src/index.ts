@@ -229,7 +229,39 @@ export const GenerateCardsInputSchema = z.object({
 export const ReviewCardInputSchema = z.object({
   rating: ReviewRatingSchema,
   durationMs: z.number().int().min(0).max(600_000).default(0),
+  reviewMode: z.enum(['recite', 'ai_eval']).optional().default('recite'),
+  userAnswer: z.string().max(4000).optional().default(''),
+  aiAccuracyScore: z.number().int().min(0).max(100).optional(),
+  aiFeedback: z.string().max(4000).optional().default(''),
 })
+
+export interface ReviewHistoryLogItem {
+  id: string
+  cardId: string
+  projectId: string
+  projectTitle: string
+  conceptName: string
+  cardType: 'basic' | 'cloze'
+  front: string
+  back: string
+  rating: ReviewRating
+  state: number
+  dueAt: string
+  reviewedAt: string
+  durationMs: number
+  reviewMode: 'recite' | 'ai_eval'
+  userAnswer: string
+  aiAccuracyScore: number | null
+  aiFeedback: string
+}
+
+export interface ReviewHistorySummary {
+  totalReviews: number
+  todayReviews: number
+  passRate: number
+  avgDurationMs: number
+  ratingCounts: Record<ReviewRating, number>
+}
 
 export const EvaluateCardAnswerInputSchema = z
   .object({

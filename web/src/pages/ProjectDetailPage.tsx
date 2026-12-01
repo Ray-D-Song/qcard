@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import * as React from 'react'
 import { AgentTimeline } from '@/components/AgentTimeline'
+import { AnkiReviewHistory } from '@/components/AnkiReviewHistory'
 import { DiagnosticCoverageBar } from '@/components/DiagnosticCoverageBar'
 import { MaterialUploader } from '@/components/MaterialUploader'
 import { QuestionFollowUpChat } from '@/components/QuestionFollowUpChat'
@@ -101,6 +102,7 @@ export function ProjectDetailPage({
   const [activeChatHistory, setActiveChatHistory] = React.useState<ProjectChatHistoryItem | null>(null)
   const [chatDrawerVisible, setChatDrawerVisible] = React.useState(false)
   const [previewDoc, setPreviewDoc] = React.useState<{ filename: string; markdownContent: string } | null>(null)
+  const [cardsSubView, setCardsSubView] = React.useState<'cards' | 'history'>('cards')
   const [error, setError] = React.useState('')
 
   const handleTabChange = React.useCallback(
@@ -843,7 +845,40 @@ export function ProjectDetailPage({
 
         {/* Tab 4: Anki Cards */}
         <TabsContent value="cards" className="space-y-4">
-          <Card>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg border bg-secondary/60 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setCardsSubView('cards')}
+                className={cn(
+                  'px-3 py-1.5 rounded-md font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5',
+                  cardsSubView === 'cards'
+                    ? 'bg-card text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <Layers className="h-3.5 w-3.5" /> 卡片列表 ({cards.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setCardsSubView('history')}
+                className={cn(
+                  'px-3 py-1.5 rounded-md font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5',
+                  cardsSubView === 'history'
+                    ? 'bg-card text-primary shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <History className="h-3.5 w-3.5" /> 复习历史
+              </button>
+            </div>
+          </div>
+
+          {cardsSubView === 'history' ? (
+            <AnkiReviewHistory projectId={projectId} />
+          ) : (
+            <>
+              <Card>
             <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <div className="text-sm font-medium">Agent 自主规划制卡</div>
@@ -986,6 +1021,8 @@ export function ProjectDetailPage({
                 </Card>
               ))}
             </div>
+          )}
+            </>
           )}
         </TabsContent>
 

@@ -117,6 +117,19 @@ async function ensureD1Ready(d1: D1Database, envJwtSecret?: string): Promise<str
       if (!mpCols.results?.some((c) => c.name === 'coverage_signature')) {
         await d1.prepare("ALTER TABLE memory_profiles ADD COLUMN coverage_signature TEXT NOT NULL DEFAULT ''").run()
       }
+      const rlCols = await d1.prepare('PRAGMA table_info(review_logs)').all<{ name: string }>()
+      if (!rlCols.results?.some((c) => c.name === 'review_mode')) {
+        await d1.prepare("ALTER TABLE review_logs ADD COLUMN review_mode TEXT NOT NULL DEFAULT 'recite'").run()
+      }
+      if (!rlCols.results?.some((c) => c.name === 'user_answer')) {
+        await d1.prepare("ALTER TABLE review_logs ADD COLUMN user_answer TEXT NOT NULL DEFAULT ''").run()
+      }
+      if (!rlCols.results?.some((c) => c.name === 'ai_accuracy_score')) {
+        await d1.prepare('ALTER TABLE review_logs ADD COLUMN ai_accuracy_score INTEGER').run()
+      }
+      if (!rlCols.results?.some((c) => c.name === 'ai_feedback')) {
+        await d1.prepare("ALTER TABLE review_logs ADD COLUMN ai_feedback TEXT NOT NULL DEFAULT ''").run()
+      }
     })().catch((err) => {
       cachedSchemaInit = null
       throw err

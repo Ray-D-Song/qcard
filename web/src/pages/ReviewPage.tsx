@@ -1,6 +1,7 @@
 import type { CardAnswerEvaluationResult, ReviewRating } from '@qcard/shared'
-import { CheckCircle2, Eye, Layers, Loader2, MessageSquare, RotateCcw, Sparkles, XCircle } from 'lucide-react'
+import { CheckCircle2, Eye, History, Layers, Loader2, MessageSquare, RotateCcw, Sparkles, XCircle } from 'lucide-react'
 import * as React from 'react'
+import { AnkiReviewHistory } from '@/components/AnkiReviewHistory'
 import { QuestionImageUploader } from '@/components/ImageUploadZone'
 import { CardFollowUpChat } from '@/components/QuestionFollowUpChat'
 import { RichContent } from '@/components/RichContent'
@@ -47,6 +48,8 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
   const cacheKey = `review:${projectId ?? 'all'}`
   const cachedQueue = getCached<FlashcardItem[]>(cacheKey)
 
+  const [view, setView] = React.useState<'review' | 'history'>('review')
+  const [historyRefreshTick, setHistoryRefreshTick] = React.useState(0)
   const [mode, setMode] = React.useState<ReviewMode>(loadSavedReviewMode)
   const [desktopChatOpen, setDesktopChatOpen] = React.useState<boolean>(loadSavedDesktopChatOpen)
   const [mobileChatOpen, setMobileChatOpen] = React.useState(false)
@@ -166,19 +169,83 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
     setSubmitting(true)
     try {
       const durationMs = Math.max(0, Date.now() - cardShownAt)
-      await api.reviewCard(current.id, rating, durationMs)
+      await api.reviewCard(current.id, rating, durationMs, {
+        reviewMode: evaluation ? 'ai_eval' : mode,
+        ...(evaluation
+          ? {
+              userAnswer: userAnswer.trim(),
+              aiAccuracyScore: evaluation.accuracyScore,
+              aiFeedback: evaluation.feedback,
+            }
+          : {}),
+      })
       setQueue((prev) => {
         const next = prev.slice(1)
         setCached(cacheKey, next)
         return next
       })
       invalidateCached('projects')
+      invalidateCached('reviewHistory:all')
+      invalidateCached(`reviewHistory:${current.projectId}`)
       if (projectId) invalidateCached(`project:${projectId}`)
+      setHistoryRefreshTick((t) => t + 1)
       resetCardInteraction()
       onDueCountChange?.()
     } finally {
       setSubmitting(false)
     }
+  }
+
+  const toggleDesktopChat = (nextOpen?: boolean) => {
+    setDesktopChatOpen((prev) => {
+      const next = nextOpen ?? !prev
+      try {
+        window.localStorage.setItem(REVIEW_CHAT_OPEN_KEY, next ? 'true' : 'false')
+      } catch {
+        // Ignore storage errors
+      }
+      return next
+    })
+  }
+
+  const handleCardMessageCountChange = React.useCallback(
+    (cardId: string, action: 'inc' | 'clear') => {
+      setQueue((prev) => {
+        const next = prev.map((c) =>
+          c.id === cardId
+            ? {
+                ...c,
+                chatMessageCount: action === 'clear' ? 0 : (c.chatMessageCount ?? 0) + 2,
+              }
+            : c
+        )
+        setCached(cacheKey, next)
+        return next
+      })
+    },
+    [cacheKey]
+  )
+
+  if (view === 'history') {
+    return (
+      <div className="max-w-4xl mx-auto space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <History className="h-5 w-5 text-primary" />
+            <h1 className="text-lg font-bold">Anki 复习历史记录</h1>
+          </div>
+          <Button type="button" variant="outline" size="sm" onClick={() => setView('review')}>
+            <Layers className="h-4 w-4" /> 返回复习队列 ({queue.length})
+          </Button>
+        </div>
+
+        <AnkiReviewHistory
+          projectId={projectId}
+          refreshSignal={historyRefreshTick}
+          onNavigateProject={(pid) => navigate(`/projects/${pid}`)}
+        />
+      </div>
+    )
   }
 
   if (loading) {
@@ -210,7 +277,10 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
           <p className="text-sm text-muted-foreground">
             FSRS 调度器已根据你的记忆表现自动安排下次复习时间。你也可以进入做题模式巩固薄弱知识点。
           </p>
-          <div className="flex justify-center gap-2">
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button variant="outline" onClick={() => setView('history')}>
+              <History className="h-4 w-4" /> 复习历史
+            </Button>
             <Button variant="outline" onClick={() => void loadQueue()}>
               <RotateCcw className="h-4 w-4" /> 刷新队列
             </Button>
@@ -222,33 +292,6 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
       </Card>
     )
   }
-
-  const toggleDesktopChat = (nextOpen?: boolean) => {
-    setDesktopChatOpen((prev) => {
-      const next = nextOpen ?? !prev
-      try {
-        window.localStorage.setItem(REVIEW_CHAT_OPEN_KEY, next ? 'true' : 'false')
-      } catch {
-        // Ignore storage errors
-      }
-      return next
-    })
-  }
-
-  const handleCardMessageCountChange = React.useCallback((cardId: string, action: 'inc' | 'clear') => {
-    setQueue((prev) => {
-      const next = prev.map((c) =>
-        c.id === cardId
-          ? {
-              ...c,
-              chatMessageCount: action === 'clear' ? 0 : (c.chatMessageCount ?? 0) + 2,
-            }
-          : c
-      )
-      setCached(cacheKey, next)
-      return next
-    })
-  }, [cacheKey])
 
   const ratings: Array<{ rating: ReviewRating; label: string; color: string }> = [
     { rating: 1, label: '重来', color: 'border-red-300 bg-red-50 text-red-700 hover:bg-red-100' },
@@ -305,6 +348,15 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
               </button>
             </div>
 
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setView('history')}
+              className="h-8 text-xs gap-1"
+            >
+              <History className="h-3.5 w-3.5" /> 复习历史
+            </Button>
             <Button
               type="button"
               size="sm"

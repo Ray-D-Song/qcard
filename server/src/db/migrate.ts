@@ -149,7 +149,11 @@ CREATE TABLE IF NOT EXISTS review_logs (
   state INTEGER NOT NULL,
   due_at TEXT NOT NULL,
   reviewed_at TEXT NOT NULL,
-  duration_ms INTEGER NOT NULL DEFAULT 0
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  review_mode TEXT NOT NULL DEFAULT 'recite',
+  user_answer TEXT NOT NULL DEFAULT '',
+  ai_accuracy_score INTEGER,
+  ai_feedback TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_projects_user ON projects(user_id);
@@ -263,5 +267,18 @@ export function ensureSqliteSchema(sqlite: DatabaseSync): void {
   }
   if (!mpCols.some((c) => c.name === 'coverage_signature')) {
     sqlite.exec("ALTER TABLE memory_profiles ADD COLUMN coverage_signature TEXT NOT NULL DEFAULT '';")
+  }
+  const rlCols = sqlite.prepare('PRAGMA table_info(review_logs)').all() as Array<{ name?: string }>
+  if (!rlCols.some((c) => c.name === 'review_mode')) {
+    sqlite.exec("ALTER TABLE review_logs ADD COLUMN review_mode TEXT NOT NULL DEFAULT 'recite';")
+  }
+  if (!rlCols.some((c) => c.name === 'user_answer')) {
+    sqlite.exec("ALTER TABLE review_logs ADD COLUMN user_answer TEXT NOT NULL DEFAULT '';")
+  }
+  if (!rlCols.some((c) => c.name === 'ai_accuracy_score')) {
+    sqlite.exec('ALTER TABLE review_logs ADD COLUMN ai_accuracy_score INTEGER;')
+  }
+  if (!rlCols.some((c) => c.name === 'ai_feedback')) {
+    sqlite.exec("ALTER TABLE review_logs ADD COLUMN ai_feedback TEXT NOT NULL DEFAULT '';")
   }
 }

@@ -234,6 +234,10 @@ export const reviewLogs = sqliteTable('review_logs', {
   dueAt: text('due_at').notNull(),
   reviewedAt: text('reviewed_at').notNull(),
   durationMs: integer('duration_ms').notNull().default(0),
+  reviewMode: text('review_mode').$type<'recite' | 'ai_eval'>().notNull().default('recite'),
+  userAnswer: text('user_answer').notNull().default(''),
+  aiAccuracyScore: integer('ai_accuracy_score'),
+  aiFeedback: text('ai_feedback').notNull().default(''),
 })
 
 export const cardGenerationJobs = sqliteTable('card_generation_jobs', {

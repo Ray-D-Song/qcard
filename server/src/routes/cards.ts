@@ -5,6 +5,9 @@ import {
   GenerateCardsInputSchema,
   QuestionFollowUpInputSchema,
   ReviewCardInputSchema,
+  type ReviewHistoryLogItem,
+  type ReviewHistorySummary,
+  type ReviewRating,
 } from '@qcard/shared'
 import { and, asc, desc, eq, inArray, lte, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
@@ -89,6 +92,101 @@ async function serializeCardsWithChatCounts(
 
   const countMap = new Map(countRows.map((r) => [r.cardId, Number(r.cnt ?? 0)]))
   return rows.map((row) => serializeCard(row, countMap.get(row.id) ?? 0))
+}
+
+async function queryReviewHistory(
+  db: QCardDb,
+  userId: string,
+  options: { projectId?: string; rating?: ReviewRating; limit?: number }
+): Promise<{ logs: ReviewHistoryLogItem[]; summary: ReviewHistorySummary }> {
+  const baseCond = options.projectId
+    ? and(eq(reviewLogs.userId, userId), eq(reviewLogs.projectId, options.projectId))
+    : eq(reviewLogs.userId, userId)
+
+  const summaryRows = await db
+    .select({
+      rating: reviewLogs.rating,
+      reviewedAt: reviewLogs.reviewedAt,
+      durationMs: reviewLogs.durationMs,
+    })
+    .from(reviewLogs)
+    .where(baseCond)
+
+  const todayPrefix = nowIso().slice(0, 10)
+  const ratingCounts: Record<ReviewRating, number> = { 1: 0, 2: 0, 3: 0, 4: 0 }
+  let totalDuration = 0
+  let todayReviews = 0
+  let passCount = 0
+
+  for (const r of summaryRows) {
+    if (r.rating === 1 || r.rating === 2 || r.rating === 3 || r.rating === 4) {
+      ratingCounts[r.rating] += 1
+    }
+    if (r.rating >= 3) passCount += 1
+    if (r.reviewedAt.startsWith(todayPrefix)) todayReviews += 1
+    totalDuration += Number(r.durationMs || 0)
+  }
+
+  const totalReviews = summaryRows.length
+  const summary: ReviewHistorySummary = {
+    totalReviews,
+    todayReviews,
+    passRate: totalReviews > 0 ? Math.round((passCount / totalReviews) * 100) : 0,
+    avgDurationMs: totalReviews > 0 ? Math.round(totalDuration / totalReviews) : 0,
+    ratingCounts,
+  }
+
+  const limit = Math.max(1, Math.min(300, options.limit ?? 100))
+  const logCond = options.rating ? and(baseCond, eq(reviewLogs.rating, options.rating)) : baseCond
+
+  const joined = await db
+    .select({
+      id: reviewLogs.id,
+      cardId: reviewLogs.cardId,
+      projectId: reviewLogs.projectId,
+      projectTitle: projects.title,
+      conceptName: flashcards.conceptName,
+      cardType: flashcards.cardType,
+      front: flashcards.front,
+      back: flashcards.back,
+      rating: reviewLogs.rating,
+      state: reviewLogs.state,
+      dueAt: reviewLogs.dueAt,
+      reviewedAt: reviewLogs.reviewedAt,
+      durationMs: reviewLogs.durationMs,
+      reviewMode: reviewLogs.reviewMode,
+      userAnswer: reviewLogs.userAnswer,
+      aiAccuracyScore: reviewLogs.aiAccuracyScore,
+      aiFeedback: reviewLogs.aiFeedback,
+    })
+    .from(reviewLogs)
+    .innerJoin(flashcards, eq(reviewLogs.cardId, flashcards.id))
+    .innerJoin(projects, eq(reviewLogs.projectId, projects.id))
+    .where(logCond)
+    .orderBy(desc(reviewLogs.reviewedAt))
+    .limit(limit)
+
+  const logs: ReviewHistoryLogItem[] = joined.map((r) => ({
+    id: r.id,
+    cardId: r.cardId,
+    projectId: r.projectId,
+    projectTitle: r.projectTitle,
+    conceptName: r.conceptName,
+    cardType: r.cardType,
+    front: r.front,
+    back: r.back,
+    rating: (r.rating >= 1 && r.rating <= 4 ? r.rating : 3) as ReviewRating,
+    state: r.state,
+    dueAt: r.dueAt,
+    reviewedAt: r.reviewedAt,
+    durationMs: r.durationMs,
+    reviewMode: r.reviewMode === 'ai_eval' ? 'ai_eval' : 'recite',
+    userAnswer: r.userAnswer ?? '',
+    aiAccuracyScore: r.aiAccuracyScore ?? null,
+    aiFeedback: r.aiFeedback ?? '',
+  }))
+
+  return { logs, summary }
 }
 
 const STALE_CARD_JOB_MS = 10 * 60 * 1000
@@ -856,10 +954,56 @@ export function createCardRoutes(aiRunner?: AiToolRunner) {
       dueAt: next.dueAt,
       reviewedAt: now.toISOString(),
       durationMs: body.durationMs,
+      reviewMode: body.reviewMode,
+      userAnswer: body.userAnswer,
+      aiAccuracyScore: body.aiAccuracyScore ?? null,
+      aiFeedback: body.aiFeedback,
     })
 
     const [updated] = await db.select().from(flashcards).where(eq(flashcards.id, cardId)).limit(1)
     return c.json({ card: serializeCard(updated!) })
+  })
+
+  routes.get('/cards/reviews', async (c) => {
+    const { db } = c.get('deps')
+    const user = c.get('user')
+    const ratingParam = Number(c.req.query('rating') || '')
+    const rating =
+      ratingParam === 1 || ratingParam === 2 || ratingParam === 3 || ratingParam === 4
+        ? (ratingParam as ReviewRating)
+        : undefined
+    const limitParam = Number(c.req.query('limit') || 100)
+    const result = await queryReviewHistory(db, user.id, {
+      rating,
+      limit: Number.isFinite(limitParam) ? limitParam : 100,
+    })
+    return c.json(result)
+  })
+
+  routes.get('/projects/:projectId/cards/reviews', async (c) => {
+    const { db } = c.get('deps')
+    const user = c.get('user')
+    const projectId = c.req.param('projectId')
+
+    const [project] = await db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.id, projectId), eq(projects.userId, user.id)))
+      .limit(1)
+    if (!project) return c.json({ error: '项目不存在' }, 404)
+
+    const ratingParam = Number(c.req.query('rating') || '')
+    const rating =
+      ratingParam === 1 || ratingParam === 2 || ratingParam === 3 || ratingParam === 4
+        ? (ratingParam as ReviewRating)
+        : undefined
+    const limitParam = Number(c.req.query('limit') || 100)
+    const result = await queryReviewHistory(db, user.id, {
+      projectId,
+      rating,
+      limit: Number.isFinite(limitParam) ? limitParam : 100,
+    })
+    return c.json(result)
   })
 
   routes.get('/projects/:projectId/cards/export.apkg', async (c) => {

@@ -8,6 +8,8 @@ import type {
   OpenAiTestInput,
   QuestionFollowUpMessage,
   QuizStatus,
+  ReviewHistoryLogItem,
+  ReviewHistorySummary,
   ReviewRating,
   UserAiConfig,
 } from '@qcard/shared'
@@ -431,11 +433,31 @@ export const api = {
   updateCard: (cardId: string, data: { front?: string; back?: string; suspended?: boolean }) =>
     request<{ card: FlashcardItem }>(`/cards/${cardId}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteCard: (cardId: string) => request<{ ok: boolean }>(`/cards/${cardId}`, { method: 'DELETE' }),
-  reviewCard: (cardId: string, rating: ReviewRating, durationMs: number) =>
+  reviewCard: (
+    cardId: string,
+    rating: ReviewRating,
+    durationMs: number,
+    extra?: {
+      reviewMode?: 'recite' | 'ai_eval'
+      userAnswer?: string
+      aiAccuracyScore?: number
+      aiFeedback?: string
+    }
+  ) =>
     request<{ card: FlashcardItem }>(`/cards/${cardId}/review`, {
       method: 'POST',
-      body: JSON.stringify({ rating, durationMs }),
+      body: JSON.stringify({ rating, durationMs, ...(extra ?? {}) }),
     }),
+  listCardReviewHistory: (options?: { projectId?: string; rating?: ReviewRating; limit?: number }) => {
+    const params = new URLSearchParams()
+    if (options?.rating) params.set('rating', String(options.rating))
+    if (options?.limit) params.set('limit', String(options.limit))
+    const qs = params.toString()
+    const base = options?.projectId ? `/projects/${options.projectId}/cards/reviews` : '/cards/reviews'
+    return request<{ logs: ReviewHistoryLogItem[]; summary: ReviewHistorySummary }>(
+      `${base}${qs ? `?${qs}` : ''}`
+    )
+  },
   getCardMessages: (cardId: string, signal?: AbortSignal) =>
     request<{ messages: QuestionChatMessageItem[] }>(`/cards/${cardId}/messages`, {
       signal,

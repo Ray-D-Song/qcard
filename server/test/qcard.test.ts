@@ -2601,5 +2601,76 @@ describe('QCard POC End-to-End', () => {
     expect(delRes.status).toBe(200)
     const afterDel = await app.request(`/api/cards/${cardId}/messages`, { headers: { Cookie: cookie1 } })
     expect(((await afterDel.json()) as { messages: unknown[] }).messages).toHaveLength(0)
+
+    // Record review history (both direct recite & AI evaluation modes) and verify review history endpoints
+    const r1 = await app.request(`/api/cards/${cardId}/review`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({ rating: 1, durationMs: 4200, reviewMode: 'recite' }),
+    })
+    expect(r1.status).toBe(200)
+
+    const r2 = await app.request(`/api/cards/${cardId}/review`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({
+        rating: 4,
+        durationMs: 9800,
+        reviewMode: 'ai_eval',
+        userAnswer: '禁用组合 00，保持组合 11',
+        aiAccuracyScore: 96,
+        aiFeedback: '精准区分与非型低有效约束！',
+      }),
+    })
+    expect(r2.status).toBe(200)
+
+    const histProj = await app.request(`/api/projects/${project.id}/cards/reviews`, {
+      headers: { Cookie: cookie1 },
+    })
+    expect(histProj.status).toBe(200)
+    const histData = (await histProj.json()) as {
+      logs: Array<{
+        rating: number
+        reviewMode: string
+        userAnswer: string
+        aiAccuracyScore: number | null
+        aiFeedback: string
+        projectTitle: string
+      }>
+      summary: {
+        totalReviews: number
+        passRate: number
+        avgDurationMs: number
+        ratingCounts: Record<string, number>
+      }
+    }
+    expect(histData.summary.totalReviews).toBe(2)
+    expect(histData.summary.passRate).toBe(50)
+    expect(histData.summary.avgDurationMs).toBe(7000)
+    expect(histData.summary.ratingCounts['1']).toBe(1)
+    expect(histData.summary.ratingCounts['4']).toBe(1)
+    expect(histData.logs).toHaveLength(2)
+    const aiLog = histData.logs.find((l) => l.reviewMode === 'ai_eval')
+    expect(aiLog?.aiAccuracyScore).toBe(96)
+    expect(aiLog?.userAnswer).toContain('禁用组合 00')
+    expect(aiLog?.aiFeedback).toContain('低有效约束')
+
+    // Rating filter keeps full summary counts while filtering logs
+    const histFiltered = await app.request('/api/cards/reviews?rating=4', {
+      headers: { Cookie: cookie1 },
+    })
+    expect(histFiltered.status).toBe(200)
+    const filteredData = (await histFiltered.json()) as typeof histData
+    expect(filteredData.logs).toHaveLength(1)
+    expect(filteredData.logs[0]?.rating).toBe(4)
+    expect(filteredData.summary.totalReviews).toBe(2)
+
+    // Tenant isolation
+    const evilProjHist = await app.request(`/api/projects/${project.id}/cards/reviews`, {
+      headers: { Cookie: cookie2 },
+    })
+    expect(evilProjHist.status).toBe(404)
+    const otherGlobalHist = await app.request('/api/cards/reviews', { headers: { Cookie: cookie2 } })
+    expect(((await otherGlobalHist.json()) as typeof histData).logs).toHaveLength(0)
   })
 })
