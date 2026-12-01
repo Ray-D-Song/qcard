@@ -1,3 +1,5 @@
+import type * as React from 'react'
+
 const FENCE_OR_CODE_RE = /(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)/g
 
 const PROTECTED_SPAN_RE =
@@ -110,4 +112,82 @@ export function preprocessMarkdownText(text: string, options?: { preserveSingleN
       return lines.join('\n')
     })
     .join('')
+}
+
+const BLOCK_TAGS = new Set([
+  'P',
+  'DIV',
+  'LI',
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'BLOCKQUOTE',
+  'PRE',
+  'TR',
+])
+
+function serializeSelectedFragment(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return node.textContent ?? ''
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) {
+    let out = ''
+    node.childNodes.forEach((child) => {
+      out += serializeSelectedFragment(child)
+    })
+    return out
+  }
+
+  const el = node as Element
+  if (el.classList.contains('katex-display')) {
+    const tex = el.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim()
+    if (tex) return `\n$$\n${tex}\n$$\n`
+  }
+  if (el.classList.contains('katex')) {
+    const tex = el.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim()
+    if (tex) return `$${tex}$`
+  }
+  if (el.classList.contains('katex-mathml')) {
+    return ''
+  }
+  if (el.tagName === 'BR') return '\n'
+
+  if (el.tagName === 'TR') {
+    const cells = Array.from(el.children).map((c) => serializeSelectedFragment(c).trim())
+    return `${cells.join('\t')}\n`
+  }
+
+  let inner = ''
+  el.childNodes.forEach((child) => {
+    inner += serializeSelectedFragment(child)
+  })
+  if (BLOCK_TAGS.has(el.tagName)) {
+    return `${inner.replace(/\n+$/, '')}\n`
+  }
+  return inner
+}
+
+/**
+ * Prevents KaTeX's hidden MathML accessibility tree from duplicating formulas with
+ * token-by-token newlines during Ctrl+C selection copy by replacing `.katex` nodes
+ * in the copied plain text with clean `$...$` / `$$...$$` LaTeX source.
+ */
+export function handleMathAwareCopy(e: React.ClipboardEvent): void {
+  const sel = window.getSelection()
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !e.clipboardData) return
+
+  const range = sel.getRangeAt(0)
+  const frag = range.cloneContents()
+  if (!frag.querySelector('.katex, .katex-display, .katex-mathml')) return
+
+  const text = serializeSelectedFragment(frag)
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  if (!text) return
+
+  e.preventDefault()
+  e.clipboardData.setData('text/plain', text)
 }

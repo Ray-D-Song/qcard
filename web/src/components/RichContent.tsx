@@ -3,7 +3,7 @@ import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markd
 import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
-import { preprocessMarkdownText } from '@/lib/markdown-math'
+import { handleMathAwareCopy, preprocessMarkdownText } from '@/lib/markdown-math'
 import { cn } from '@/lib/utils'
 
 interface RichContentProps {
@@ -112,7 +112,10 @@ export function RichContent({
     const prepared = preprocessMarkdownText(text, { preserveSingleNewlines: preserveNewlines })
     const Wrapper = inlineMode ? 'span' : 'div'
     return (
-      <Wrapper className={cn(inlineMode ? 'break-words' : PROSE_MARKDOWN_CLASSES, className)}>
+      <Wrapper
+        onCopy={handleMathAwareCopy}
+        className={cn(inlineMode ? 'break-words' : PROSE_MARKDOWN_CLASSES, className)}
+      >
         <ReactMarkdown
           remarkPlugins={REMARK_PLUGINS}
           rehypePlugins={REHYPE_PLUGINS}
@@ -128,7 +131,7 @@ export function RichContent({
   const parts = text.split(CLOZE_SPLIT_RE)
   const Wrapper = inlineMode ? 'span' : 'div'
   return (
-    <Wrapper className={cn('break-words', className)}>
+    <Wrapper onCopy={handleMathAwareCopy} className={cn('break-words', className)}>
       {parts.map((part, idx) => {
         if (!part) return null
         const match = part.match(CLOZE_MATCH_RE)

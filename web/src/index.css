@@ -155,3 +155,8 @@
 .katex {
   font-size: 1em;
 }
+
+.katex-mathml {
+  user-select: none;
+  -webkit-user-select: none;
+}

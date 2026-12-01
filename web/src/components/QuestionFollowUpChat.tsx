@@ -12,7 +12,7 @@ import {
   useExternalStoreRuntime,
 } from '@assistant-ui/react'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
-import { Brain, ChevronDown, ImagePlus, Loader2, RefreshCw, RotateCcw, Send, Sparkles, X } from 'lucide-react'
+import { Brain, Check, ChevronDown, Copy, ImagePlus, Loader2, RefreshCw, RotateCcw, Send, Sparkles, X } from 'lucide-react'
 import * as React from 'react'
 import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
@@ -25,7 +25,7 @@ import { useAuth } from '@/contexts/AuthContext'
 import { type FlashcardItem, type QuestionChatMessageItem, type QuizQuestionItem, api } from '@/lib/api'
 import { getCached, invalidateCached, setCached } from '@/lib/cache'
 import { extractImageFilesFromDataTransfer, uploadPreparedImage } from '@/lib/image-upload'
-import { preprocessMathDelimiters } from '@/lib/markdown-math'
+import { handleMathAwareCopy, preprocessMathDelimiters } from '@/lib/markdown-math'
 import { cn } from '@/lib/utils'
 
 interface LegacyStoredMessage {
@@ -88,6 +88,51 @@ function MarkdownText() {
       smooth={false}
       className="min-w-0 text-sm leading-relaxed space-y-2 [&>p]:my-1 [&>ul]:list-disc [&>ul]:pl-5 [&>ol]:list-decimal [&>ol]:pl-5 [&>pre]:rounded-lg [&>pre]:bg-background [&>pre]:p-2.5 [&>pre]:text-xs [&>pre]:overflow-x-auto [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-[12px]"
     />
+  )
+}
+
+function CopyMarkdownButton({ content }: { content: string }) {
+  const [copied, setCopied] = React.useState(false)
+  const timerRef = React.useRef<number | null>(null)
+
+  React.useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    },
+    []
+  )
+
+  const handleCopy = async () => {
+    if (!content.trim()) return
+    try {
+      await navigator.clipboard.writeText(content)
+      setCopied(true)
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+      timerRef.current = window.setTimeout(() => setCopied(false), 1500)
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => void handleCopy()}
+      title="复制 Markdown 原文（无多余换行）"
+      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:bg-background/80 transition-colors cursor-pointer"
+    >
+      {copied ? (
+        <>
+          <Check className="h-3 w-3 text-emerald-600" />
+          <span className="text-emerald-600">已复制</span>
+        </>
+      ) : (
+        <>
+          <Copy className="h-3 w-3" />
+          <span>复制</span>
+        </>
+      )}
+    </button>
   )
 }
 
@@ -496,7 +541,10 @@ function FollowUpChatBody({
                     <MessagePrimitive.Parts components={{ Image: UserImagePart }} />
                   </div>
                 ) : (
-                  <div className="min-w-0 max-w-[92%] rounded-2xl rounded-bl-sm border bg-secondary/50 text-foreground px-3.5 py-2.5 shadow-xs space-y-1.5">
+                  <div
+                    onCopy={handleMathAwareCopy}
+                    className="min-w-0 max-w-[92%] rounded-2xl rounded-bl-sm border bg-secondary/50 text-foreground px-3.5 py-2.5 shadow-xs space-y-1.5"
+                  >
                     {rawMsg?.status === 'generating' && (
                       <div className="space-y-1 py-0.5">
                         <div className="flex items-center gap-2 text-xs font-medium text-foreground">
@@ -534,9 +582,16 @@ function FollowUpChatBody({
                         )}
                       </div>
                     ) : (
-                      <MessagePrimitive.Parts
-                        components={{ Text: MarkdownText, Image: UserImagePart, Reasoning: ReasoningBlock }}
-                      />
+                      <>
+                        <MessagePrimitive.Parts
+                          components={{ Text: MarkdownText, Image: UserImagePart, Reasoning: ReasoningBlock }}
+                        />
+                        {rawMsg?.status === 'completed' && rawMsg.content.trim() && (
+                          <div className="flex justify-end pt-0.5">
+                            <CopyMarkdownButton content={rawMsg.content} />
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                 )}
