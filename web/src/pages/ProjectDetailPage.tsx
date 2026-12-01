@@ -3,17 +3,21 @@ import {
   ArrowLeft,
   BrainCircuit,
   Download,
+  ExternalLink,
   Eye,
   FileText,
   History,
   Layers,
+  MessageSquare,
   Play,
+  Search,
   Sparkles,
   Trash2,
 } from 'lucide-react'
 import * as React from 'react'
 import { DiagnosticCoverageBar } from '@/components/DiagnosticCoverageBar'
 import { MaterialUploader } from '@/components/MaterialUploader'
+import { QuestionFollowUpChat } from '@/components/QuestionFollowUpChat'
 import { RichContent } from '@/components/RichContent'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -27,11 +31,13 @@ import {
   type DocumentItem,
   type FlashcardItem,
   type MemoryProfileDetail,
+  type ProjectChatHistoryItem,
   type ProjectSummary,
   api,
 } from '@/lib/api'
 import { getCached, invalidateCached, setCached } from '@/lib/cache'
 import { useRouter } from '@/lib/router'
+import { cn } from '@/lib/utils'
 
 const statusLabels: Record<string, { label: string; variant: 'destructive' | 'warning' | 'success' | 'secondary' }> = {
   weak: { label: '薄弱', variant: 'destructive' },
@@ -46,6 +52,7 @@ interface ProjectDetailCache {
   profile: MemoryProfileDetail | null
   stats: { cardCount: number; dueCount: number }
   cards: FlashcardItem[]
+  chatHistories?: ProjectChatHistoryItem[]
   quizzes: Array<{
     id: string
     mode: string
@@ -73,6 +80,7 @@ export function ProjectDetailPage({
   const [documents, setDocuments] = React.useState<DocumentItem[]>(() => cached?.documents ?? [])
   const [profile, setProfile] = React.useState<MemoryProfileDetail | null>(() => cached?.profile ?? null)
   const [cards, setCards] = React.useState<FlashcardItem[]>(() => cached?.cards ?? [])
+  const [chatHistories, setChatHistories] = React.useState<ProjectChatHistoryItem[]>(() => cached?.chatHistories ?? [])
   const [quizzes, setQuizzes] = React.useState<ProjectDetailCache['quizzes']>(() => cached?.quizzes ?? [])
   const [stats, setStats] = React.useState(() => cached?.stats ?? { cardCount: 0, dueCount: 0 })
   const [tab, setTab] = React.useState(() => getCached<string>(tabKey) ?? 'profile')
@@ -84,6 +92,9 @@ export function ProjectDetailPage({
   const [quizMode, setQuizMode] = React.useState<'diagnostic' | 'weak_focus' | 'practice'>('practice')
   const [focusTopic, setFocusTopic] = React.useState('')
   const [cardCount, setCardCount] = React.useState(10)
+  const [chatSearch, setChatSearch] = React.useState('')
+  const [activeChatHistory, setActiveChatHistory] = React.useState<ProjectChatHistoryItem | null>(null)
+  const [chatDrawerVisible, setChatDrawerVisible] = React.useState(false)
   const [previewDoc, setPreviewDoc] = React.useState<{ filename: string; markdownContent: string } | null>(null)
   const [error, setError] = React.useState('')
 
@@ -97,10 +108,11 @@ export function ProjectDetailPage({
 
   const loadAll = React.useCallback(async () => {
     try {
-      const [projRes, cardsRes, quizzesRes] = await Promise.all([
+      const [projRes, cardsRes, quizzesRes, chatsRes] = await Promise.all([
         api.getProject(projectId),
         api.listProjectCards(projectId),
         api.listQuizzes(projectId),
+        api.listProjectChatHistories(projectId),
       ])
       const next: ProjectDetailCache = {
         project: projRes.project,
@@ -108,6 +120,7 @@ export function ProjectDetailPage({
         profile: projRes.memoryProfile,
         stats: projRes.stats,
         cards: cardsRes.cards,
+        chatHistories: chatsRes.histories,
         quizzes: quizzesRes.quizzes,
       }
       setProject(next.project)
@@ -115,6 +128,7 @@ export function ProjectDetailPage({
       setProfile(next.profile)
       setStats(next.stats)
       setCards(next.cards)
+      setChatHistories(chatsRes.histories)
       setQuizzes(next.quizzes)
       setCached(cacheKey, next)
       if (!projRes.memoryProfile) {
@@ -136,6 +150,7 @@ export function ProjectDetailPage({
       setProfile(existing.profile)
       setStats(existing.stats)
       setCards(existing.cards)
+      setChatHistories(existing.chatHistories ?? [])
       setQuizzes(existing.quizzes)
       setLoading(false)
     } else {
@@ -144,6 +159,32 @@ export function ProjectDetailPage({
     setTab(getCached<string>(tabKey) ?? 'profile')
     void loadAll()
   }, [cacheKey, tabKey, loadAll])
+
+  const openChatHistory = React.useCallback((item: ProjectChatHistoryItem) => {
+    setActiveChatHistory(item)
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => setChatDrawerVisible(true))
+    })
+  }, [])
+
+  const closeChatHistory = React.useCallback(() => {
+    setChatDrawerVisible(false)
+    window.setTimeout(() => setActiveChatHistory(null), 260)
+    void loadAll()
+  }, [loadAll])
+
+  const handleDeleteChatHistory = async (e: React.MouseEvent, item: ProjectChatHistoryItem) => {
+    e.stopPropagation()
+    if (!window.confirm(`确定清空「${item.question.conceptName}」下的全部历史对话吗？`)) return
+    await api.clearQuestionMessages(item.questionId)
+    invalidateCached(`chat_${item.questionId}`)
+    invalidateCached(`quiz:${item.sessionId}`)
+    if (activeChatHistory?.questionId === item.questionId) {
+      setChatDrawerVisible(false)
+      setActiveChatHistory(null)
+    }
+    await loadAll()
+  }
 
   const handleDeleteDoc = async (docId: string, filename: string) => {
     if (!window.confirm(`确定删除资料「${filename}」吗？`)) return
@@ -235,6 +276,7 @@ export function ProjectDetailPage({
             profile: updated,
             stats,
             cards,
+            chatHistories,
             quizzes,
           })
         }
@@ -348,6 +390,7 @@ export function ProjectDetailPage({
           <TabsTrigger value="docs">资料库 ({documents.length})</TabsTrigger>
           <TabsTrigger value="quiz">做题模式</TabsTrigger>
           <TabsTrigger value="cards">Anki 卡 ({stats.cardCount})</TabsTrigger>
+          <TabsTrigger value="chats">历史对话 ({chatHistories.length})</TabsTrigger>
         </TabsList>
 
         {/* Tab 1: Memory Profile & Cold Start */}
@@ -833,7 +876,209 @@ export function ProjectDetailPage({
             </div>
           )}
         </TabsContent>
+
+        {/* Tab 5: Chat Histories */}
+        <TabsContent value="chats" className="space-y-4">
+          {chatHistories.length === 0 ? (
+            <Card className="border-dashed">
+              <CardContent className="py-10 text-center text-sm text-muted-foreground space-y-1.5">
+                <MessageSquare className="h-7 w-7 mx-auto text-muted-foreground/60 mb-2" />
+                <div>暂无历史对话记录</div>
+                <div className="text-xs">
+                  在任意已批改测验的题目下方点击「追问 AI」或「错题追问 AI」，对话将自动保存并汇总于此。
+                </div>
+              </CardContent>
+            </Card>
+          ) : (
+            (() => {
+              const q = chatSearch.trim().toLowerCase()
+              const filtered = q
+                ? chatHistories.filter(
+                    (item) =>
+                      item.question.conceptName.toLowerCase().includes(q) ||
+                      item.question.prompt.toLowerCase().includes(q) ||
+                      item.lastUserPreview.toLowerCase().includes(q) ||
+                      item.lastAssistantPreview.toLowerCase().includes(q)
+                  )
+                : chatHistories
+
+              return (
+                <div className="space-y-3">
+                  <div className="relative">
+                    <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Input
+                      value={chatSearch}
+                      onChange={(e) => setChatSearch(e.target.value)}
+                      placeholder="按知识点、题干或对话关键词搜索..."
+                      className="pl-9"
+                    />
+                  </div>
+
+                  {filtered.length === 0 ? (
+                    <Card className="border-dashed">
+                      <CardContent className="py-8 text-center text-sm text-muted-foreground">
+                        未找到匹配「{chatSearch}」的历史对话
+                      </CardContent>
+                    </Card>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {filtered.map((item) => (
+                        <Card
+                          key={item.questionId}
+                          onClick={() => openChatHistory(item)}
+                          className="cursor-pointer transition-colors hover:border-primary/40 hover:bg-secondary/20"
+                        >
+                          <CardContent className="p-4 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                <Badge variant="outline" className="max-w-[220px] truncate">
+                                  第 {item.question.orderIndex + 1} 题 · {item.question.conceptName}
+                                </Badge>
+                                <Badge variant="secondary" className="text-[11px]">
+                                  {item.sessionMode === 'diagnostic'
+                                    ? '摸底测验'
+                                    : item.sessionMode === 'weak_focus'
+                                      ? '薄弱强化'
+                                      : '综合做题'}
+                                </Badge>
+                                {typeof item.question.isCorrect === 'boolean' && (
+                                  <Badge
+                                    variant={item.question.isCorrect ? 'success' : 'warning'}
+                                    className="text-[11px]"
+                                  >
+                                    {item.question.isCorrect ? '原题正确' : '错题/待加强'}
+                                  </Badge>
+                                )}
+                                <Badge variant="outline" className="text-[11px] gap-1">
+                                  <MessageSquare className="h-3 w-3" /> {item.messageCount} 条消息
+                                </Badge>
+                                {item.hasGenerating && (
+                                  <Badge variant="default" className="text-[11px]">
+                                    后台思考中
+                                  </Badge>
+                                )}
+                                {!item.hasGenerating && item.hasFailed && (
+                                  <Badge variant="destructive" className="text-[11px]">
+                                    含失败消息
+                                  </Badge>
+                                )}
+                              </div>
+                              <span className="text-xs text-muted-foreground shrink-0">
+                                {new Date(item.lastMessageAt).toLocaleString()}
+                              </span>
+                            </div>
+
+                            <div className="text-sm font-medium text-foreground line-clamp-2 leading-snug">
+                              {item.question.prompt}
+                            </div>
+
+                            <div className="rounded-lg bg-secondary/50 px-3 py-2 space-y-1 text-xs">
+                              {item.lastUserPreview && (
+                                <div className="text-foreground/90 truncate">
+                                  <span className="font-semibold text-primary mr-1">我：</span>
+                                  {item.lastUserPreview}
+                                </div>
+                              )}
+                              {item.lastAssistantPreview && (
+                                <div className="text-muted-foreground truncate">
+                                  <span className="font-semibold text-foreground/80 mr-1">助教：</span>
+                                  {item.lastAssistantPreview}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive gap-1"
+                                onClick={(e) => void handleDeleteChatHistory(e, item)}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> 清空
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2.5 text-xs gap-1"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  navigate(`/projects/${projectId}/quiz/${item.sessionId}?questionId=${item.questionId}`)
+                                }}
+                              >
+                                <ExternalLink className="h-3 w-3" /> 查看原卷
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                className="h-7 px-2.5 text-xs gap-1"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  openChatHistory(item)
+                                }}
+                              >
+                                <MessageSquare className="h-3 w-3" /> 查看并继续追问
+                              </Button>
+                            </div>
+                          </CardContent>
+                        </Card>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )
+            })()
+          )}
+        </TabsContent>
       </Tabs>
+
+      {activeChatHistory && (
+        <div
+          className={cn(
+            'fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-xs transition-opacity duration-200',
+            chatDrawerVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          )}
+          onClick={closeChatHistory}
+        >
+          <div
+            className={cn(
+              'w-full max-w-lg h-full bg-card shadow-2xl border-l overflow-hidden flex flex-col transition-transform duration-250 ease-out',
+              chatDrawerVisible ? 'translate-x-0' : 'translate-x-full'
+            )}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-2.5 border-b bg-secondary/35 flex items-center justify-between gap-2 shrink-0">
+              <div className="text-xs text-muted-foreground truncate">
+                {new Date(activeChatHistory.sessionCreatedAt).toLocaleDateString()} 测验 · 原题第{' '}
+                {activeChatHistory.question.orderIndex + 1} 题
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 px-2.5 text-xs gap-1 shrink-0"
+                onClick={() =>
+                  navigate(
+                    `/projects/${projectId}/quiz/${activeChatHistory.sessionId}?questionId=${activeChatHistory.questionId}`
+                  )
+                }
+              >
+                <ExternalLink className="h-3 w-3" /> 跳转原卷
+              </Button>
+            </div>
+            <div className="flex-1 min-h-0">
+              <QuestionFollowUpChat
+                projectId={projectId}
+                question={activeChatHistory.question}
+                questionIndex={activeChatHistory.question.orderIndex + 1}
+                onClose={closeChatHistory}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       <Dialog open={Boolean(previewDoc)} onOpenChange={(open) => !open && setPreviewDoc(null)}>
         <DialogContent className="max-w-2xl">

@@ -1407,4 +1407,122 @@ describe('QCard POC End-to-End', () => {
     expect(userRefusalJson.vision?.ok).toBe(false)
     expect(userRefusalJson.vision?.error).toContain('无法读取图片')
   })
+
+  it('lists project-wide chat histories, tracks question chatMessageCount, and enforces isolation', async () => {
+    const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
+    const app = createApp(deps, { aiRunner: createMockToolRunner() })
+
+    const ownerReg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'history-owner@qcard.dev', name: 'Owner', password: 'password123' }),
+    })
+    const ownerCookie = extractCookie(ownerReg)
+
+    const otherReg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'history-other@qcard.dev', name: 'Other', password: 'password123' }),
+    })
+    const otherCookie = extractCookie(otherReg)
+
+    const pRes = await app.request('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+      body: JSON.stringify({ title: 'Chat History Project' }),
+    })
+    const { project } = (await pRes.json()) as { project: { id: string } }
+
+    const mdForm = new FormData()
+    mdForm.append('files', new File(['# 共识\n\nRaft 领导者选举细节。'], 'raft.md', { type: 'text/markdown' }))
+    expect(
+      (
+        await app.request(`/api/projects/${project.id}/documents`, {
+          method: 'POST',
+          headers: { Cookie: ownerCookie },
+          body: mdForm,
+        })
+      ).status
+    ).toBe(201)
+
+    const qRes = await app.request(`/api/projects/${project.id}/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+      body: JSON.stringify({ mode: 'diagnostic', questionCount: 3 }),
+    })
+    const { session } = (await qRes.json()) as { session: { id: string } }
+    const ready = await waitForQuizReady(app, session.id, ownerCookie)
+    const q1 = ready.questions[0]!
+
+    const subRes = await app.request(`/api/quizzes/${session.id}/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+      body: JSON.stringify({ answers: [{ questionId: q1.id, userAnswer: 'test' }] }),
+    })
+    expect(subRes.status).toBe(202)
+    const graded = await waitForQuizStatus(app, session.id, ownerCookie, 'grading')
+    expect(graded.questions[0]?.chatMessageCount).toBe(0)
+
+    // Initially empty project chat histories
+    const emptyHistRes = await app.request(`/api/projects/${project.id}/chat-histories`, {
+      headers: { Cookie: ownerCookie },
+    })
+    expect(emptyHistRes.status).toBe(200)
+    expect(((await emptyHistRes.json()) as { histories: unknown[] }).histories).toHaveLength(0)
+
+    // Send a follow-up question
+    const chatRes = await app.request(`/api/quizzes/questions/${q1.id}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+      body: JSON.stringify({ messages: [{ role: 'user', content: '为什么领导者只保留单条日志路径？' }] }),
+    })
+    expect(chatRes.status).toBe(202)
+    const queued = (await chatRes.json()) as { assistantMessage: { id: string } }
+    await waitForChatReply(app, q1.id, queued.assistantMessage.id, ownerCookie)
+
+    // Quiz endpoint now reports chatMessageCount = 2 (user + assistant)
+    const quizAfter = (await (
+      await app.request(`/api/quizzes/${session.id}`, { headers: { Cookie: ownerCookie } })
+    ).json()) as { questions: Array<{ id: string; chatMessageCount?: number }> }
+    expect(quizAfter.questions.find((q) => q.id === q1.id)?.chatMessageCount).toBe(2)
+
+    // Project chat-histories returns the thread summary with embedded question
+    const histRes = await app.request(`/api/projects/${project.id}/chat-histories`, {
+      headers: { Cookie: ownerCookie },
+    })
+    expect(histRes.status).toBe(200)
+    const histJson = (await histRes.json()) as {
+      histories: Array<{
+        questionId: string
+        sessionId: string
+        messageCount: number
+        lastUserPreview: string
+        lastAssistantPreview: string
+        question: { id: string; conceptName: string }
+      }>
+    }
+    expect(histJson.histories).toHaveLength(1)
+    expect(histJson.histories[0]!.questionId).toBe(q1.id)
+    expect(histJson.histories[0]!.messageCount).toBe(2)
+    expect(histJson.histories[0]!.lastUserPreview).toContain('领导者')
+    expect(histJson.histories[0]!.lastAssistantPreview.length).toBeGreaterThan(0)
+    expect(histJson.histories[0]!.question.conceptName).toBe(q1.conceptName)
+
+    // Another tenant cannot view histories
+    const otherRes = await app.request(`/api/projects/${project.id}/chat-histories`, {
+      headers: { Cookie: otherCookie },
+    })
+    expect(otherRes.status).toBe(404)
+
+    // Clearing messages removes thread from project chat-histories
+    const delRes = await app.request(`/api/quizzes/questions/${q1.id}/messages`, {
+      method: 'DELETE',
+      headers: { Cookie: ownerCookie },
+    })
+    expect(delRes.status).toBe(200)
+    const afterDel = (await (
+      await app.request(`/api/projects/${project.id}/chat-histories`, { headers: { Cookie: ownerCookie } })
+    ).json()) as { histories: unknown[] }
+    expect(afterDel.histories).toHaveLength(0)
+  })
 })

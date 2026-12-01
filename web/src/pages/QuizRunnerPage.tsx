@@ -151,6 +151,19 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
   const answerImagesRef = React.useRef(answerImages)
   answerImagesRef.current = answerImages
   const activePasteQuestionIdRef = React.useRef<string | null>(null)
+  const initialDeepLinkHandledRef = React.useRef(false)
+
+  React.useEffect(() => {
+    if (initialDeepLinkHandledRef.current) return
+    if (session?.status !== 'completed' || questions.length === 0) return
+    const targetQId = new URLSearchParams(window.location.search).get('questionId')
+    if (!targetQId || !questions.some((q) => q.id === targetQId)) return
+    initialDeepLinkHandledRef.current = true
+    setActiveChatQuestionId(targetQId)
+    window.requestAnimationFrame(() => {
+      document.getElementById(`quiz-question-${targetQId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    })
+  }, [session?.status, questions])
 
   const flushDraft = React.useCallback(
     async (keepalive = false) => {
@@ -719,6 +732,7 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
           return (
           <Card
             key={q.id}
+            id={`quiz-question-${q.id}`}
             onMouseDownCapture={() => {
               activePasteQuestionIdRef.current = q.id
             }}
@@ -884,7 +898,13 @@ export function QuizRunnerPage({ projectId, sessionId }: { projectId: string; se
                       onClick={() => setActiveChatQuestionId(isChatSelected ? null : q.id)}
                     >
                       <MessageSquare className="h-3.5 w-3.5" />
-                      {isChatSelected ? '收起对话框' : q.isCorrect ? '追问 AI' : '错题追问 AI'}
+                      {isChatSelected
+                        ? '收起对话框'
+                        : (q.chatMessageCount ?? 0) > 0
+                          ? `查看历史对话 (${q.chatMessageCount})`
+                          : q.isCorrect
+                            ? '追问 AI'
+                            : '错题追问 AI'}
                     </Button>
                   </div>
                 </div>

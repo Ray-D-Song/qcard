@@ -20,9 +20,10 @@ export function RouterProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const navigate = React.useCallback((to: string) => {
-    if (to === window.location.pathname) return
+    const currentFull = `${window.location.pathname}${window.location.search}`
+    if (to === currentFull) return
     window.history.pushState(null, '', to)
-    setPath(to)
+    setPath(window.location.pathname || '/')
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
   }, [])
 

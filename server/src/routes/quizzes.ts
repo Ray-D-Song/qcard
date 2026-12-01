@@ -6,7 +6,7 @@ import {
   type QuizMode,
   SubmitQuizInputSchema,
 } from '@qcard/shared'
-import { and, asc, desc, eq } from 'drizzle-orm'
+import { and, asc, desc, eq, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import type { AppVariables, QCardDb } from '../adapters/types.js'
 import {
@@ -287,6 +287,19 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
           .limit(1)
       : []
 
+    const chatCountRows =
+      isDone && questions.length > 0
+        ? await db
+            .select({
+              questionId: questionChatMessages.questionId,
+              count: sql<number>`count(*)`,
+            })
+            .from(questionChatMessages)
+            .where(and(eq(questionChatMessages.sessionId, sessionId), eq(questionChatMessages.userId, user.id)))
+            .groupBy(questionChatMessages.questionId)
+        : []
+    const chatCountMap = new Map(chatCountRows.map((r) => [r.questionId, Number(r.count ?? 0)]))
+
     return c.json({
       session: {
         ...session,
@@ -321,6 +334,7 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
               explanation: q.explanation,
               isCorrect: q.isCorrect,
               aiGradingNote: q.aiGradingNote,
+              chatMessageCount: chatCountMap.get(q.id) ?? 0,
             }
           : {}),
       })),

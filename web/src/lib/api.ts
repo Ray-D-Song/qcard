@@ -90,6 +90,21 @@ export interface QuizQuestionItem {
   explanation?: string
   isCorrect?: boolean | null
   aiGradingNote?: string | null
+  chatMessageCount?: number
+}
+
+export interface ProjectChatHistoryItem {
+  questionId: string
+  sessionId: string
+  sessionMode: 'diagnostic' | 'practice' | 'weak_focus' | string
+  sessionCreatedAt: string
+  messageCount: number
+  lastMessageAt: string
+  lastUserPreview: string
+  lastAssistantPreview: string
+  hasGenerating: boolean
+  hasFailed: boolean
+  question: QuizQuestionItem
 }
 
 export interface FlashcardItem {
@@ -220,6 +235,8 @@ export const api = {
       stats: { cardCount: number; dueCount: number }
     }>(`/projects/${projectId}`),
   deleteProject: (projectId: string) => request<{ ok: boolean }>(`/projects/${projectId}`, { method: 'DELETE' }),
+  listProjectChatHistories: (projectId: string) =>
+    request<{ histories: ProjectChatHistoryItem[] }>(`/projects/${projectId}/chat-histories`),
 
   uploadDocuments: (
     projectId: string,

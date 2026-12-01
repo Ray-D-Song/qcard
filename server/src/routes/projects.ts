@@ -1,6 +1,6 @@
 import { zValidator } from '@hono/zod-validator'
 import { CreateProjectInputSchema, SUPPORTED_UPLOAD_EXTENSIONS } from '@qcard/shared'
-import { and, desc, eq, lte, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, lte, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import type { AppVariables, QCardDb, StorageAdapter, SystemAiConfig } from '../adapters/types.js'
 import {
@@ -11,6 +11,9 @@ import {
   memoryProfiles,
   projectAssets,
   projects,
+  questionChatMessages,
+  quizQuestions,
+  quizSessions,
 } from '../db/schema.js'
 import {
   MAX_IMAGE_ASSET_BYTES,
@@ -581,4 +584,154 @@ projectRoutes.delete('/:projectId/documents/:docId', async (c) => {
   await storage.delete(doc.storageKey)
   await db.delete(documents).where(and(eq(documents.id, docId), eq(documents.userId, user.id)))
   return c.json({ ok: true })
+})
+
+function safeParseStringArray(raw: string | null | undefined): string[] {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+projectRoutes.get('/:projectId/chat-histories', async (c) => {
+  const { db } = c.get('deps')
+  const user = c.get('user')
+  const projectId = c.req.param('projectId')
+
+  const [project] = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), eq(projects.userId, user.id)))
+    .limit(1)
+  if (!project) return c.json({ error: '项目不存在' }, 404)
+
+  const msgRows = await db
+    .select({
+      questionId: questionChatMessages.questionId,
+      sessionId: questionChatMessages.sessionId,
+      role: questionChatMessages.role,
+      status: questionChatMessages.status,
+      content: questionChatMessages.content,
+      imagesJson: questionChatMessages.imagesJson,
+      errorMessage: questionChatMessages.errorMessage,
+      createdAt: questionChatMessages.createdAt,
+    })
+    .from(questionChatMessages)
+    .where(and(eq(questionChatMessages.projectId, projectId), eq(questionChatMessages.userId, user.id)))
+    .orderBy(desc(questionChatMessages.createdAt))
+
+  if (msgRows.length === 0) {
+    return c.json({ histories: [] })
+  }
+
+  interface GroupedThread {
+    questionId: string
+    sessionId: string
+    messageCount: number
+    lastMessageAt: string
+    lastUserPreview: string
+    lastAssistantPreview: string
+    hasGenerating: boolean
+    hasFailed: boolean
+  }
+
+  const grouped = new Map<string, GroupedThread>()
+  for (const row of msgRows) {
+    let entry = grouped.get(row.questionId)
+    if (!entry) {
+      entry = {
+        questionId: row.questionId,
+        sessionId: row.sessionId,
+        messageCount: 0,
+        lastMessageAt: row.createdAt,
+        lastUserPreview: '',
+        lastAssistantPreview: '',
+        hasGenerating: false,
+        hasFailed: false,
+      }
+      grouped.set(row.questionId, entry)
+    }
+    entry.messageCount += 1
+    if (row.status === 'generating') entry.hasGenerating = true
+    if (row.status === 'failed') entry.hasFailed = true
+
+    if (row.role === 'user' && !entry.lastUserPreview) {
+      const imgs = safeParseStringArray(row.imagesJson)
+      const trimmed = row.content.trim().replace(/\s+/g, ' ')
+      entry.lastUserPreview = trimmed
+        ? trimmed.slice(0, 140)
+        : imgs.length > 0
+          ? `[图片追问 · ${imgs.length} 张]`
+          : ''
+    } else if (row.role === 'assistant' && !entry.lastAssistantPreview) {
+      if (row.status === 'completed' && row.content.trim()) {
+        entry.lastAssistantPreview = row.content.trim().replace(/\s+/g, ' ').slice(0, 160)
+      } else if (row.status === 'generating') {
+        entry.lastAssistantPreview = 'AI 助教正在后台思考中...'
+      } else if (row.status === 'failed') {
+        entry.lastAssistantPreview = row.errorMessage || '回复生成失败'
+      }
+    }
+  }
+
+  const questionIds = Array.from(grouped.keys())
+  const sessionIds = Array.from(new Set(Array.from(grouped.values()).map((g) => g.sessionId)))
+
+  const questionRows = await db
+    .select()
+    .from(quizQuestions)
+    .where(and(eq(quizQuestions.userId, user.id), inArray(quizQuestions.id, questionIds)))
+  const sessionRows = await db
+    .select({
+      id: quizSessions.id,
+      mode: quizSessions.mode,
+      createdAt: quizSessions.createdAt,
+    })
+    .from(quizSessions)
+    .where(and(eq(quizSessions.userId, user.id), inArray(quizSessions.id, sessionIds)))
+
+  const questionMap = new Map(questionRows.map((q) => [q.id, q]))
+  const sessionMap = new Map(sessionRows.map((s) => [s.id, s]))
+
+  const histories = Array.from(grouped.values())
+    .map((g) => {
+      const q = questionMap.get(g.questionId)
+      if (!q) return null
+      const s = sessionMap.get(g.sessionId)
+      return {
+        questionId: g.questionId,
+        sessionId: g.sessionId,
+        sessionMode: s?.mode ?? 'practice',
+        sessionCreatedAt: s?.createdAt ?? g.lastMessageAt,
+        messageCount: g.messageCount,
+        lastMessageAt: g.lastMessageAt,
+        lastUserPreview: g.lastUserPreview,
+        lastAssistantPreview: g.lastAssistantPreview,
+        hasGenerating: g.hasGenerating,
+        hasFailed: g.hasFailed,
+        question: {
+          id: q.id,
+          orderIndex: q.orderIndex,
+          conceptName: q.conceptName,
+          questionType: q.questionType,
+          prompt: q.prompt,
+          hint: q.hint,
+          hintViewed: Boolean(q.hintViewed),
+          options: safeParseStringArray(q.optionsJson),
+          userAnswer: q.userAnswer,
+          userImages: safeParseStringArray(q.userImagesJson),
+          correctAnswer: q.correctAnswer,
+          explanation: q.explanation,
+          isCorrect: q.isCorrect,
+          aiGradingNote: q.aiGradingNote,
+          chatMessageCount: g.messageCount,
+        },
+      }
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+
+  return c.json({ histories })
 })
