@@ -2,6 +2,7 @@ import {
   type AgentStepLog,
   CF_KNOWN_TEXT_ONLY_MODELS,
   CF_KNOWN_VISION_MODELS,
+  type CardAnswerEvaluationResult,
   type ConceptMastery,
   DEFAULT_CF_AI_MODEL,
   DEFAULT_CF_AUX_MODEL,
@@ -10,6 +11,7 @@ import {
   type OpenAiTestProbeResult,
   type QuestionType,
   type QuizMode,
+  type ReviewRating,
   UserAiConfigSchema,
   computeConceptStatus,
   detectCloudflareAiVision,
@@ -2230,6 +2232,7 @@ export async function aiGenerateFlashcards(options: {
   target: ResolvedAiTarget
   cfAiBinding?: SystemAiConfig['cfAiBinding']
   runner?: AiToolRunner
+  stepExecutor?: AgentStepExecutor
   projectTitle: string
   count?: number
   preferWeak: boolean
@@ -2239,12 +2242,18 @@ export async function aiGenerateFlashcards(options: {
   existingFronts: string[]
   existingConceptCounts?: Record<string, number>
   wrongQuestions?: Array<{ conceptName: string; prompt: string; gradingNote: string }>
+  onPlanDecided?: (plannedCount: number, rationale: string) => Promise<void>
+  onCardCreated?: (card: z.infer<typeof CreateFlashcardArgsSchema>, index: number) => Promise<void>
+  onLogUpdate?: (logs: AgentStepLog[]) => Promise<void>
 }): Promise<{
   cards: Array<z.infer<typeof CreateFlashcardArgsSchema>>
   plannedCount: number
   rationale: string
 }> {
   const runner = options.runner ?? defaultAiToolRunner
+  const stepExec: AgentStepExecutor = options.stepExecutor ?? {
+    do: async (_name, fn) => fn(),
+  }
   const sortedConcepts = [...(options.profile?.concepts ?? [])].sort((a, b) => a.mastery - b.mastery)
   const allowCloze = options.cardTypes.includes('cloze')
   const allowBasic = options.cardTypes.includes('basic')
@@ -2252,6 +2261,48 @@ export async function aiGenerateFlashcards(options: {
   let targetCount =
     typeof options.count === 'number' ? Math.max(1, Math.min(maxAllowedCards, Math.round(options.count))) : undefined
   let rationale = ''
+
+  const ts0 = new Date().toISOString()
+  let logs: AgentStepLog[] = [
+    {
+      step: 'card_exploring',
+      title: '检索薄弱知识点与资料原文',
+      status: 'running',
+      detail: `正在结合记忆档案（${sortedConcepts.length} 个知识点）与已有 ${options.existingFronts.length} 张卡片分析制卡缺口...`,
+      updatedAt: ts0,
+    },
+    {
+      step: 'card_planning',
+      title: 'Agent 自主规划制卡数量与重点',
+      status: 'pending',
+      detail: '等待检索分析完成...',
+      updatedAt: ts0,
+    },
+    {
+      step: 'card_drafting',
+      title: '逐张生成原子化 Anki 记忆卡',
+      status: 'pending',
+      detail: '等待制卡规划...',
+      updatedAt: ts0,
+    },
+    {
+      step: 'card_finalizing',
+      title: '完成去重入库并同步复习队列',
+      status: 'pending',
+      detail: '等待制卡完成...',
+      updatedAt: ts0,
+    },
+  ]
+
+  const patchLog = async (stepName: string, patch: Partial<AgentStepLog>) => {
+    const now = new Date().toISOString()
+    logs = logs.map((s) => (s.step === stepName ? { ...s, ...patch, updatedAt: now } : s))
+    if (options.onLogUpdate) {
+      await options.onLogUpdate(logs)
+    }
+  }
+
+  await options.onLogUpdate?.(logs)
 
   const tools: AgentToolDefinition[] = [
     ...buildKnowledgeTools(),
@@ -2346,18 +2397,39 @@ ${wrongLines ? `近期答错/待加强题目：\n${wrongLines}\n` : ''}各知识
   ]
 
   const cards: Array<z.infer<typeof CreateFlashcardArgsSchema>> = []
+  const exploreLogs: string[] = []
   let finished = false
   let finishSummary = ''
+  let nudged = false
   const maxTurns = 16
 
   for (let turn = 0; turn < maxTurns && !finished; turn++) {
-    const turnResult = await runner.runTurn(options.target, messages, tools, options.cfAiBinding)
-    if (turnResult.toolCalls.length === 0) break
+    const turnResult = await stepExec.do(`card-agent-turn-${turn}`, async () =>
+      runner.runTurn(options.target, messages, tools, options.cfAiBinding)
+    )
+    if (turnResult.toolCalls.length === 0) {
+      if (cards.length > 0) {
+        finished = true
+        finishSummary = turnResult.assistantText || `已完成 ${cards.length} 张卡片`
+        break
+      }
+      if (!nudged) {
+        nudged = true
+        messages.push({ role: 'assistant', content: turnResult.assistantText || '...' })
+        messages.push({
+          role: 'user',
+          content: '请勿只返回文字，请调用 plan_flashcards 与 create_flashcard 工具生成卡片并调用 finish_flashcards 结束。',
+        })
+        continue
+      }
+      break
+    }
 
     const toolOutputs: Array<{ id: string; name: string; output: string }> = []
     for (const tc of turnResult.toolCalls) {
       const kRes = executeKnowledgeTool(tc.name, tc.arguments, options.chunks)
       if (kRes.handled) {
+        if (kRes.logSummary) exploreLogs.push(kRes.logSummary)
         toolOutputs.push({ id: tc.id, name: tc.name, output: kRes.resultText })
         continue
       }
@@ -2367,6 +2439,23 @@ ${wrongLines ? `近期答错/待加强题目：\n${wrongLines}\n` : ''}各知识
         if (parsed.success) {
           targetCount = Math.max(1, Math.min(maxAllowedCards, parsed.data.plannedCount))
           rationale = parsed.data.rationale.trim()
+          await options.onPlanDecided?.(targetCount, rationale)
+          await patchLog('card_exploring', {
+            status: 'done',
+            detail:
+              exploreLogs.length > 0
+                ? `已检索资料并定位薄弱点（${exploreLogs.length} 次检索）`
+                : '已分析记忆档案薄弱点与已有卡片分布',
+            items: exploreLogs.slice(-5),
+          })
+          await patchLog('card_planning', {
+            status: 'done',
+            detail: `已规划生成 ${targetCount} 张卡片${rationale ? `：${rationale}` : ''}`,
+          })
+          await patchLog('card_drafting', {
+            status: 'running',
+            detail: `正在按规划生成第 1 / ${targetCount} 张卡片...`,
+          })
           toolOutputs.push({
             id: tc.id,
             name: tc.name,
@@ -2397,7 +2486,9 @@ ${wrongLines ? `近期答错/待加强题目：\n${wrongLines}\n` : ''}各知识
         }
         const parsed = CreateFlashcardArgsSchema.safeParse(tc.arguments)
         if (parsed.success) {
+          const idx = cards.length
           cards.push(parsed.data)
+          await options.onCardCreated?.(parsed.data, idx)
           toolOutputs.push({
             id: tc.id,
             name: tc.name,
@@ -2427,16 +2518,183 @@ ${wrongLines ? `近期答错/待加强题目：\n${wrongLines}\n` : ''}各知识
       toolOutputs.push({ id: tc.id, name: tc.name, output: '{"error":"unknown tool"}' })
     }
     appendAssistantAndToolMessages(messages, turnResult, toolOutputs)
+
+    if (exploreLogs.length > 0 && logs[0]?.status === 'running') {
+      await patchLog('card_exploring', {
+        status: cards.length > 0 ? 'done' : 'running',
+        detail: `已执行 ${exploreLogs.length} 次资料检索与阅读`,
+        items: exploreLogs.slice(-5),
+      })
+    }
+
+    if (cards.length > 0) {
+      if (logs[1]?.status !== 'done') {
+        await patchLog('card_exploring', { status: 'done' })
+        await patchLog('card_planning', {
+          status: 'done',
+          detail: targetCount ? `计划生成 ${targetCount} 张卡片` : '已确定制卡范围',
+        })
+      }
+      await patchLog('card_drafting', {
+        status: finished ? 'done' : 'running',
+        detail: targetCount
+          ? `已生成 ${cards.length} / ${targetCount} 张卡片（模型：${options.target.model}）`
+          : `已生成 ${cards.length} 张卡片（模型：${options.target.model}）`,
+        items: cards.map((c, i) => `${i + 1}. ${c.conceptName}`),
+      })
+    }
   }
 
   if (cards.length === 0) {
     throw new Error('AI 未能通过工具创建任何 Anki 卡片，请重试')
   }
 
+  const finalRationale = rationale || finishSummary || `AI 结合记忆档案自主规划并生成了 ${cards.length} 张卡片`
+  await patchLog('card_exploring', { status: 'done' })
+  await patchLog('card_planning', {
+    status: 'done',
+    detail: `规划 ${targetCount ?? cards.length} 张 · ${finalRationale}`,
+  })
+  await patchLog('card_drafting', {
+    status: 'done',
+    detail: `已完成全部 ${cards.length} 张卡片创建`,
+    items: cards.map((c, i) => `${i + 1}. ${c.conceptName}`),
+  })
+  await patchLog('card_finalizing', {
+    status: 'done',
+    detail: `已保存 ${cards.length} 张 Anki 记忆卡到待复习队列`,
+  })
+
   return {
     cards,
     plannedCount: targetCount ?? cards.length,
-    rationale: rationale || finishSummary || `AI 结合记忆档案自主规划并生成了 ${cards.length} 张卡片`,
+    rationale: finalRationale,
+  }
+}
+
+const EvaluateCardToolSchema = z.object({
+  isCorrect: z.boolean(),
+  accuracyScore: z.number().min(0).max(100),
+  suggestedRating: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+  feedback: z.string().min(1),
+})
+
+/**
+ * Semantically evaluates a student's typed or handwritten answer for an Anki flashcard
+ * and recommends an FSRS rating (1=重来, 2=困难, 3=良好, 4=简单).
+ */
+export async function aiEvaluateFlashcardAnswer(options: {
+  target: ResolvedAiTarget
+  cfAiBinding?: SystemAiConfig['cfAiBinding']
+  runner?: AiToolRunner
+  projectTitle: string
+  card: {
+    conceptName: string
+    cardType: 'basic' | 'cloze'
+    front: string
+    back: string
+  }
+  userAnswer: string
+  userImageDataUris?: string[]
+}): Promise<CardAnswerEvaluationResult> {
+  const runner = options.runner ?? defaultAiToolRunner
+  const tools: AgentToolDefinition[] = [
+    {
+      name: 'submit_card_evaluation',
+      description: '提交对学生本次 Anki 回忆作答的评分结果与简明反馈。',
+      parameters: {
+        type: 'object',
+        properties: {
+          isCorrect: { type: 'boolean', description: '核心要点是否回答正确或基本准确' },
+          accuracyScore: { type: 'number', minimum: 0, maximum: 100, description: '回答准确度 0~100' },
+          suggestedRating: {
+            type: 'integer',
+            enum: [1, 2, 3, 4],
+            description: '建议 FSRS 评分：1=重来(错误/未答出), 2=困难(部分对或模糊), 3=良好(正确且掌握核心), 4=简单(精准完整且表述清晰)',
+          },
+          feedback: { type: 'string', description: '2~3 句简体中文点评，肯定做对的部分并指出遗漏或误区' },
+        },
+        required: ['isCorrect', 'accuracyScore', 'suggestedRating', 'feedback'],
+      },
+    },
+  ]
+
+  const imgCount = options.target.supportsVision ? (options.userImageDataUris?.length ?? 0) : 0
+  const basePrompt = `项目：${options.projectTitle}
+知识点：${options.card.conceptName}
+卡片类型：${options.card.cardType === 'cloze' ? 'Cloze 填空卡' : '问答记忆卡'}
+卡片正面：${options.card.front}
+标准参考背面/答案：${options.card.back}
+学生文字回答：${options.userAnswer.trim() || (imgCount > 0 ? '（以手写图片作答）' : '（未填写文字）')}
+${imgCount > 0 ? `学生上传作答图片数：${imgCount} 张` : ''}`
+
+  const userContent: string | AgentContentPart[] =
+    imgCount > 0
+      ? [
+          { type: 'text', text: `${basePrompt}\n\n以下为学生提交的手写或拍照回答，请先辨认内容再与标准答案语义比对：` },
+          ...options.userImageDataUris!.map(
+            (url): AgentContentPart => ({ type: 'image_url', image_url: { url } })
+          ),
+        ]
+      : basePrompt
+
+  const messages: AgentChatMessage[] = [
+    {
+      role: 'system',
+      content: `你是 QCard 的 Anki 主动回忆评估助教。请将学生的回答与标准答案进行**语义等价比对**（不必逐字一致，重点看核心概念、逻辑因果与公式推导是否准确），然后调用 submit_card_evaluation 提交评估结果。
+FSRS 评分参考：
+- 1（重来）：明显错误、概念混淆或未命中核心答案；
+- 2（困难）：答对一部分但遗漏关键点或条件模糊；
+- 3（良好）：核心要点完整正确；
+- 4（简单）：非常精准完整、无遗漏。`,
+    },
+    { role: 'user', content: userContent },
+  ]
+
+  const turnResult = await runner.runTurn(options.target, messages, tools, options.cfAiBinding, {
+    maxTokens: 1024,
+    temperature: 0.2,
+  })
+
+  for (const tc of turnResult.toolCalls) {
+    if (tc.name === 'submit_card_evaluation') {
+      const parsed = EvaluateCardToolSchema.safeParse(tc.arguments)
+      if (parsed.success) {
+        return {
+          isCorrect: parsed.data.isCorrect,
+          accuracyScore: Math.round(parsed.data.accuracyScore),
+          suggestedRating: parsed.data.suggestedRating,
+          feedback: parsed.data.feedback.trim(),
+        }
+      }
+    }
+  }
+
+  // Fallback: parse inline JSON if provider responded in text instead of calling tool
+  const raw = turnResult.assistantText.trim()
+  const jsonMatch = raw.match(/\{[\s\S]*\}/)
+  if (jsonMatch) {
+    try {
+      const candidate = JSON.parse(jsonMatch[0]) as Record<string, unknown>
+      const score = Math.max(0, Math.min(100, Math.round(Number(candidate.accuracyScore ?? 60))))
+      const ratingNum = Number(candidate.suggestedRating ?? (score >= 85 ? 4 : score >= 65 ? 3 : score >= 40 ? 2 : 1))
+      const suggestedRating = ([1, 2, 3, 4].includes(ratingNum) ? ratingNum : 3) as ReviewRating
+      return {
+        isCorrect: Boolean(candidate.isCorrect ?? score >= 60),
+        accuracyScore: score,
+        suggestedRating,
+        feedback: String(candidate.feedback || raw).slice(0, 500),
+      }
+    } catch {
+      // Fall through to plain-text fallback
+    }
+  }
+
+  return {
+    isCorrect: false,
+    accuracyScore: 50,
+    suggestedRating: 2,
+    feedback: raw || '已完成 AI 评估，请结合上方参考答案自检并选择对应评分。',
   }
 }
 

@@ -235,3 +235,21 @@ export const reviewLogs = sqliteTable('review_logs', {
   reviewedAt: text('reviewed_at').notNull(),
   durationMs: integer('duration_ms').notNull().default(0),
 })
+
+export const cardGenerationJobs = sqliteTable('card_generation_jobs', {
+  id: text('id').primaryKey(),
+  projectId: text('project_id')
+    .notNull()
+    .references(() => projects.id, { onDelete: 'cascade' }),
+  userId: text('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  status: text('status').$type<'generating' | 'completed' | 'failed'>().notNull().default('generating'),
+  plannedCount: integer('planned_count').notNull().default(0),
+  createdCount: integer('created_count').notNull().default(0),
+  rationale: text('rationale').notNull().default(''),
+  errorMessage: text('error_message').notNull().default(''),
+  generationLogJson: text('generation_log_json').notNull().default('[]'),
+  createdAt: text('created_at').notNull(),
+  completedAt: text('completed_at'),
+})

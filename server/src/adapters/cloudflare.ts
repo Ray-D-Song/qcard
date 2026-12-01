@@ -4,8 +4,14 @@ import initSqlJs, { type SqlJsStatic } from 'sql.js'
 import sqlWasmModule from 'sql.js/dist/sql-wasm.wasm'
 import { SCHEMA_STATEMENTS } from '../db/migrate.js'
 import * as schema from '../db/schema.js'
-import { executeChatAgentJob, executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
+import {
+  executeCardGenAgentJob,
+  executeChatAgentJob,
+  executeGradeAgentJob,
+  executeQuizAgentJob,
+} from '../workflows/quiz-workflow.js'
 import type {
+  CardGenJobParams,
   ChatJobParams,
   CloudflareAiBinding,
   GradeJobParams,
@@ -22,6 +28,7 @@ export interface WorkerBindings {
   QUIZ_WORKFLOW?: Workflow<QuizJobParams>
   QUIZ_GRADE_WORKFLOW?: Workflow<GradeJobParams>
   CHAT_WORKFLOW?: Workflow<ChatJobParams>
+  CARD_GEN_WORKFLOW?: Workflow<CardGenJobParams>
   ASSETS?: { fetch(request: Request): Promise<Response> }
   JWT_SECRET?: string
   AI_BASE_URL?: string
@@ -72,10 +79,10 @@ async function ensureD1Ready(d1: D1Database, envJwtSecret?: string): Promise<str
     cachedSchemaInit = (async () => {
       const { results } = await d1
         .prepare(
-          "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('users', 'project_assets', 'question_chat_messages')"
+          "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('users', 'project_assets', 'question_chat_messages', 'card_generation_jobs')"
         )
         .all<{ name: string }>()
-      if ((results?.length ?? 0) < 3) {
+      if ((results?.length ?? 0) < 4) {
         await d1.batch(SCHEMA_STATEMENTS.map((stmt) => d1.prepare(stmt)))
       }
       const cols = await d1.prepare('PRAGMA table_info(quiz_sessions)').all<{ name: string }>()
@@ -223,6 +230,18 @@ export async function createCloudflareDeps(
         return
       }
       const p = executeChatAgentJob({ db, ai: aiConfig, storage }, params)
+      if (waitUntil) waitUntil(p)
+      else void p
+    },
+    dispatchCardGenJob: async (params) => {
+      if (env.CARD_GEN_WORKFLOW) {
+        await env.CARD_GEN_WORKFLOW.create({
+          id: params.jobId,
+          params,
+        })
+        return
+      }
+      const p = executeCardGenAgentJob({ db, ai: aiConfig }, params)
       if (waitUntil) waitUntil(p)
       else void p
     },

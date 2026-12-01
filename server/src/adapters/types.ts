@@ -60,6 +60,15 @@ export interface ChatJobParams {
   userId: string
 }
 
+export interface CardGenJobParams {
+  jobId: string
+  projectId: string
+  userId: string
+  count?: number
+  preferWeak: boolean
+  cardTypes: Array<'basic' | 'cloze'>
+}
+
 export interface RuntimeContextDeps {
   runtime: 'node' | 'cloudflare'
   db: QCardDb
@@ -72,6 +81,7 @@ export interface RuntimeContextDeps {
   dispatchQuizJob?: (params: QuizJobParams) => Promise<void>
   dispatchGradeJob?: (params: GradeJobParams) => Promise<void>
   dispatchChatJob?: (params: ChatJobParams) => Promise<void>
+  dispatchCardGenJob?: (params: CardGenJobParams) => Promise<void>
 }
 
 export type AppVariables = {

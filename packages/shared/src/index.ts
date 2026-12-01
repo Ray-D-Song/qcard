@@ -231,6 +231,36 @@ export const ReviewCardInputSchema = z.object({
   durationMs: z.number().int().min(0).max(600_000).default(0),
 })
 
+export const EvaluateCardAnswerInputSchema = z
+  .object({
+    userAnswer: z.string().max(4000).default(''),
+    userImages: z.array(z.string().min(1).max(300)).max(4).optional(),
+  })
+  .refine((v) => v.userAnswer.trim().length > 0 || (v.userImages && v.userImages.length > 0), {
+    message: '请输入回答或上传手写图片后再提交 AI 评估',
+  })
+export type EvaluateCardAnswerInput = z.infer<typeof EvaluateCardAnswerInputSchema>
+
+export interface CardAnswerEvaluationResult {
+  isCorrect: boolean
+  accuracyScore: number
+  suggestedRating: ReviewRating
+  feedback: string
+}
+
+export interface CardGenerationJobItem {
+  id: string
+  projectId: string
+  status: 'generating' | 'completed' | 'failed'
+  plannedCount: number
+  createdCount: number
+  rationale: string
+  errorMessage: string
+  generationLogs: AgentStepLog[]
+  createdAt: string
+  completedAt: string | null
+}
+
 export const QuestionFollowUpMessageSchema = z
   .object({
     role: z.enum(['user', 'assistant']),

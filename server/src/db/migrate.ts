@@ -191,6 +191,22 @@ CREATE TABLE IF NOT EXISTS question_chat_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_qchat_question ON question_chat_messages(question_id, user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS card_generation_jobs (
+  id TEXT PRIMARY KEY NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'generating',
+  planned_count INTEGER NOT NULL DEFAULT 0,
+  created_count INTEGER NOT NULL DEFAULT 0,
+  rationale TEXT NOT NULL DEFAULT '',
+  error_message TEXT NOT NULL DEFAULT '',
+  generation_log_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  completed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_cardgen_project ON card_generation_jobs(project_id, user_id, created_at);
 `
 
 export const SCHEMA_STATEMENTS: string[] = SCHEMA_DDL.trim()

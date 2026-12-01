@@ -1,9 +1,14 @@
 import type { ExecutionContext } from '@cloudflare/workers-types'
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers'
 import { type WorkerBindings, createCloudflareDeps } from '../adapters/cloudflare.js'
-import type { ChatJobParams, GradeJobParams, QuizJobParams } from '../adapters/types.js'
+import type { CardGenJobParams, ChatJobParams, GradeJobParams, QuizJobParams } from '../adapters/types.js'
 import { createApp } from '../app.js'
-import { executeChatAgentJob, executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
+import {
+  executeCardGenAgentJob,
+  executeChatAgentJob,
+  executeGradeAgentJob,
+  executeQuizAgentJob,
+} from '../workflows/quiz-workflow.js'
 
 export class QuizWorkflow extends WorkflowEntrypoint<WorkerBindings, QuizJobParams> {
   async run(event: WorkflowEvent<QuizJobParams>, step: WorkflowStep): Promise<void> {
@@ -27,6 +32,15 @@ export class ChatWorkflow extends WorkflowEntrypoint<WorkerBindings, ChatJobPara
   async run(event: WorkflowEvent<ChatJobParams>, step: WorkflowStep): Promise<void> {
     const deps = await createCloudflareDeps(this.env, 'https://workflow.local')
     await executeChatAgentJob(deps, event.payload, {
+      do: (name, fn) => step.do(name, fn as never) as Promise<never>,
+    })
+  }
+}
+
+export class CardGenWorkflow extends WorkflowEntrypoint<WorkerBindings, CardGenJobParams> {
+  async run(event: WorkflowEvent<CardGenJobParams>, step: WorkflowStep): Promise<void> {
+    const deps = await createCloudflareDeps(this.env, 'https://workflow.local')
+    await executeCardGenAgentJob(deps, event.payload, {
       do: (name, fn) => step.do(name, fn as never) as Promise<never>,
     })
   }

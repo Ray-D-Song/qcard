@@ -1,6 +1,8 @@
+import type { CardGenerationJobItem } from '@qcard/shared'
 import {
   AlertTriangle,
   ArrowLeft,
+  Bot,
   BrainCircuit,
   Download,
   ExternalLink,
@@ -15,6 +17,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import * as React from 'react'
+import { AgentTimeline } from '@/components/AgentTimeline'
 import { DiagnosticCoverageBar } from '@/components/DiagnosticCoverageBar'
 import { MaterialUploader } from '@/components/MaterialUploader'
 import { QuestionFollowUpChat } from '@/components/QuestionFollowUpChat'
@@ -52,6 +55,7 @@ interface ProjectDetailCache {
   profile: MemoryProfileDetail | null
   stats: { cardCount: number; dueCount: number }
   cards: FlashcardItem[]
+  cardJob?: CardGenerationJobItem | null
   chatHistories?: ProjectChatHistoryItem[]
   quizzes: Array<{
     id: string
@@ -80,6 +84,8 @@ export function ProjectDetailPage({
   const [documents, setDocuments] = React.useState<DocumentItem[]>(() => cached?.documents ?? [])
   const [profile, setProfile] = React.useState<MemoryProfileDetail | null>(() => cached?.profile ?? null)
   const [cards, setCards] = React.useState<FlashcardItem[]>(() => cached?.cards ?? [])
+  const [cardJob, setCardJob] = React.useState<CardGenerationJobItem | null>(() => cached?.cardJob ?? null)
+  const [cardElapsedSec, setCardElapsedSec] = React.useState(0)
   const [chatHistories, setChatHistories] = React.useState<ProjectChatHistoryItem[]>(() => cached?.chatHistories ?? [])
   const [quizzes, setQuizzes] = React.useState<ProjectDetailCache['quizzes']>(() => cached?.quizzes ?? [])
   const [stats, setStats] = React.useState(() => cached?.stats ?? { cardCount: 0, dueCount: 0 })
@@ -91,11 +97,6 @@ export function ProjectDetailPage({
   const [quizCount, setQuizCount] = React.useState(6)
   const [quizMode, setQuizMode] = React.useState<'diagnostic' | 'weak_focus' | 'practice'>('practice')
   const [focusTopic, setFocusTopic] = React.useState('')
-  const [cardPlanNotice, setCardPlanNotice] = React.useState<{
-    createdCount: number
-    plannedCount: number
-    rationale: string
-  } | null>(null)
   const [chatSearch, setChatSearch] = React.useState('')
   const [activeChatHistory, setActiveChatHistory] = React.useState<ProjectChatHistoryItem | null>(null)
   const [chatDrawerVisible, setChatDrawerVisible] = React.useState(false)
@@ -112,11 +113,12 @@ export function ProjectDetailPage({
 
   const loadAll = React.useCallback(async () => {
     try {
-      const [projRes, cardsRes, quizzesRes, chatsRes] = await Promise.all([
+      const [projRes, cardsRes, quizzesRes, chatsRes, cardJobRes] = await Promise.all([
         api.getProject(projectId),
         api.listProjectCards(projectId),
         api.listQuizzes(projectId),
         api.listProjectChatHistories(projectId),
+        api.getCardGenJob(projectId),
       ])
       const next: ProjectDetailCache = {
         project: projRes.project,
@@ -124,6 +126,7 @@ export function ProjectDetailPage({
         profile: projRes.memoryProfile,
         stats: projRes.stats,
         cards: cardsRes.cards,
+        cardJob: cardJobRes.job,
         chatHistories: chatsRes.histories,
         quizzes: quizzesRes.quizzes,
       }
@@ -132,6 +135,7 @@ export function ProjectDetailPage({
       setProfile(next.profile)
       setStats(next.stats)
       setCards(next.cards)
+      setCardJob(cardJobRes.job)
       setChatHistories(chatsRes.histories)
       setQuizzes(next.quizzes)
       setCached(cacheKey, next)
@@ -154,6 +158,7 @@ export function ProjectDetailPage({
       setProfile(existing.profile)
       setStats(existing.stats)
       setCards(existing.cards)
+      setCardJob(existing.cardJob ?? null)
       setChatHistories(existing.chatHistories ?? [])
       setQuizzes(existing.quizzes)
       setLoading(false)
@@ -163,6 +168,40 @@ export function ProjectDetailPage({
     setTab(getCached<string>(tabKey) ?? 'profile')
     void loadAll()
   }, [cacheKey, tabKey, loadAll])
+
+  // Poll live Anki generation job while running
+  const isCardJobGenerating = cardJob?.status === 'generating'
+  React.useEffect(() => {
+    if (!isCardJobGenerating) {
+      setCardElapsedSec(0)
+      return
+    }
+    const startMs = Date.parse(cardJob?.createdAt || '') || Date.now()
+    const updateClock = () => setCardElapsedSec(Math.max(0, Math.round((Date.now() - startMs) / 1000)))
+    updateClock()
+    const clockTimer = window.setInterval(updateClock, 1000)
+
+    const pollTimer = window.setInterval(() => {
+      Promise.all([api.getCardGenJob(projectId), api.listProjectCards(projectId)])
+        .then(([jobRes, cardsRes]) => {
+          setCards(cardsRes.cards)
+          setStats((prev) => ({ ...prev, cardCount: cardsRes.cards.length }))
+          if (jobRes.job) {
+            setCardJob(jobRes.job)
+            if (jobRes.job.status !== 'generating') {
+              invalidateCached('projects')
+              void loadAll()
+            }
+          }
+        })
+        .catch(() => {})
+    }, 1200)
+
+    return () => {
+      window.clearInterval(clockTimer)
+      window.clearInterval(pollTimer)
+    }
+  }, [isCardJobGenerating, cardJob?.createdAt, projectId, loadAll])
 
   const openChatHistory = React.useCallback((item: ProjectChatHistoryItem) => {
     setActiveChatHistory(item)
@@ -224,22 +263,16 @@ export function ProjectDetailPage({
   const handleGenerateCards = async () => {
     setGeneratingCards(true)
     setError('')
-    setCardPlanNotice(null)
     try {
       const res = await api.generateCards(projectId, {
         preferWeak: true,
         cardTypes: ['basic', 'cloze'],
       })
-      setCardPlanNotice({
-        createdCount: res.cards.length,
-        plannedCount: res.plannedCount ?? res.cards.length,
-        rationale: res.rationale ?? '',
-      })
+      setCardJob(res.job)
       invalidateCached('projects')
-      await loadAll()
       handleTabChange('cards')
     } catch (err) {
-      setError(err instanceof Error ? err.message : '生成 Anki 卡片失败')
+      setError(err instanceof Error ? err.message : '启动制卡 Agent 失败')
     } finally {
       setGeneratingCards(false)
     }
@@ -285,6 +318,7 @@ export function ProjectDetailPage({
             profile: updated,
             stats,
             cards,
+            cardJob,
             chatHistories,
             quizzes,
           })
@@ -503,11 +537,13 @@ export function ProjectDetailPage({
                   <div className="flex flex-wrap gap-2">
                     <Button
                       size="sm"
-                      disabled={generatingCards}
+                      disabled={generatingCards || isCardJobGenerating}
                       onClick={() => void handleGenerateCards()}
                     >
                       <Sparkles className="h-4 w-4" />
-                      {generatingCards ? 'AI 规划并制卡中...' : '按档案薄弱项智能规划生成 Anki 卡'}
+                      {generatingCards || isCardJobGenerating
+                        ? 'AI 规划并制卡中...'
+                        : '按档案薄弱项智能规划生成 Anki 卡'}
                     </Button>
                     <Button
                       size="sm"
@@ -817,11 +853,15 @@ export function ProjectDetailPage({
               </div>
               <div className="flex gap-2 flex-wrap shrink-0">
                 <Button
-                  disabled={generatingCards || !profile}
+                  disabled={generatingCards || isCardJobGenerating || !profile}
                   onClick={() => void handleGenerateCards()}
                 >
                   <Sparkles className="h-4 w-4" />
-                  {generatingCards ? 'AI 规划并制卡中...' : profile ? 'AI 智能规划生成 Anki 卡' : '请先完成摸底测验'}
+                  {generatingCards || isCardJobGenerating
+                    ? 'AI 规划并制卡中...'
+                    : profile
+                      ? 'AI 智能规划生成 Anki 卡'
+                      : '请先完成摸底测验'}
                 </Button>
                 {cards.length > 0 && (
                   <Button variant="outline" asChild>
@@ -834,14 +874,74 @@ export function ProjectDetailPage({
             </CardContent>
           </Card>
 
-          {cardPlanNotice && (
+          {cardJob && cardJob.status === 'generating' && (
+            <Card className="border-primary/25 bg-gradient-to-b from-primary/5 to-card">
+              <CardHeader className="pb-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="h-9 w-9 rounded-xl bg-primary text-primary-foreground flex items-center justify-center shrink-0">
+                      <Bot className="h-5 w-5 animate-pulse" />
+                    </div>
+                    <div className="min-w-0">
+                      <CardTitle className="text-base">AI 制卡 Agent 正在规划并制作 Anki 卡片</CardTitle>
+                      <CardDescription className="text-xs">
+                        任务在后台持久工作流执行，刷新或切换页签后可继续查看进度
+                      </CardDescription>
+                    </div>
+                  </div>
+                  <Badge variant="default" className="shrink-0">
+                    进行中 · {cardElapsedSec}s
+                  </Badge>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-xs text-muted-foreground">
+                    <span>
+                      Agent 执行进度
+                      {cardJob.plannedCount > 0 ? `（已创建 ${cardJob.createdCount} / ${cardJob.plannedCount} 张）` : ''}
+                    </span>
+                    <span>
+                      {cardJob.generationLogs.filter((l) => l.status === 'done').length} /{' '}
+                      {cardJob.generationLogs.length || 4} 阶段
+                    </span>
+                  </div>
+                  <Progress
+                    value={Math.max(
+                      12,
+                      Math.round(
+                        (cardJob.generationLogs.filter((l) => l.status === 'done').length /
+                          Math.max(1, cardJob.generationLogs.length || 4)) *
+                          100
+                      )
+                    )}
+                  />
+                </div>
+                <AgentTimeline logs={cardJob.generationLogs} />
+              </CardContent>
+            </Card>
+          )}
+
+          {cardJob && cardJob.status === 'failed' && (
+            <Card className="border-red-200 bg-red-50/30">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm text-red-700 flex items-center gap-1.5">
+                  <AlertTriangle className="h-4 w-4" />
+                  Anki 制卡 Agent 执行失败：{cardJob.errorMessage || '请重试'}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {cardJob.generationLogs.length > 0 && <AgentTimeline logs={cardJob.generationLogs} />}
+              </CardContent>
+            </Card>
+          )}
+
+          {cardJob && cardJob.status === 'completed' && (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-900 space-y-1">
               <div className="font-medium">
-                本次 AI 规划生成 {cardPlanNotice.plannedCount} 张，已新增 {cardPlanNotice.createdCount} 张 Anki 卡片
+                本次 AI 规划生成 {cardJob.plannedCount || cardJob.createdCount} 张，已新增 {cardJob.createdCount} 张 Anki 卡片
               </div>
-              {cardPlanNotice.rationale && (
-                <div className="text-emerald-800/90 leading-relaxed">{cardPlanNotice.rationale}</div>
-              )}
+              {cardJob.rationale && <div className="text-emerald-800/90 leading-relaxed">{cardJob.rationale}</div>}
             </div>
           )}
 

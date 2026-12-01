@@ -1,30 +1,32 @@
 import { zValidator } from '@hono/zod-validator'
 import {
+  type AgentStepLog,
+  EvaluateCardAnswerInputSchema,
   GenerateCardsInputSchema,
-  type MemoryProfileData,
   ReviewCardInputSchema,
 } from '@qcard/shared'
 import { and, asc, desc, eq, lte } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
-import type { AppVariables } from '../adapters/types.js'
+import type { AppVariables, QCardDb } from '../adapters/types.js'
 import {
+  cardGenerationJobs,
   documentChunks,
   flashcards,
   memoryProfiles,
   projectAssets,
   projects,
-  quizQuestions,
-  quizSessions,
   reviewLogs,
 } from '../db/schema.js'
+import { resolveProjectImagesToDataUris } from '../lib/assets.js'
 import { newId, nowIso } from '../lib/crypto.js'
 import { requireAuth } from '../middleware/auth.js'
 import {
   type AiToolRunner,
-  aiGenerateFlashcards,
+  aiEvaluateFlashcardAnswer,
   resolveUserAiTarget,
 } from '../services/ai.js'
+import { executeCardGenAgentJob } from '../workflows/quiz-workflow.js'
 import { buildApkgBinary } from '../services/apkg.js'
 import { previewIntervals, scheduleReview } from '../services/fsrs.js'
 
@@ -62,6 +64,70 @@ function serializeCard(row: typeof flashcards.$inferSelect) {
     suspended: row.suspended,
     createdAt: row.createdAt,
     intervals,
+  }
+}
+
+const STALE_CARD_JOB_MS = 10 * 60 * 1000
+
+async function reconcileStaleCardJob(
+  db: QCardDb,
+  row: typeof cardGenerationJobs.$inferSelect
+) {
+  let logs: AgentStepLog[] = []
+  try {
+    logs = JSON.parse(row.generationLogJson || '[]') as AgentStepLog[]
+  } catch {
+    logs = []
+  }
+
+  if (row.status === 'generating') {
+    const lastTs = logs.reduce((latest, l) => {
+      const ts = Date.parse(l.updatedAt || '')
+      return Number.isFinite(ts) && ts > latest ? ts : latest
+    }, Date.parse(row.createdAt) || 0)
+
+    if (lastTs > 0 && Date.now() - lastTs > STALE_CARD_JOB_MS) {
+      const timeoutMsg = '后台制卡超时，请重试。'
+      const nextLogs = logs.map((step) =>
+        step.status === 'running'
+          ? { ...step, status: 'error' as const, detail: timeoutMsg, updatedAt: nowIso() }
+          : step
+      )
+      await db
+        .update(cardGenerationJobs)
+        .set({
+          status: 'failed',
+          errorMessage: timeoutMsg,
+          generationLogJson: JSON.stringify(nextLogs),
+          completedAt: nowIso(),
+        })
+        .where(eq(cardGenerationJobs.id, row.id))
+      return {
+        id: row.id,
+        projectId: row.projectId,
+        status: 'failed' as const,
+        plannedCount: row.plannedCount,
+        createdCount: row.createdCount,
+        rationale: row.rationale,
+        errorMessage: timeoutMsg,
+        generationLogs: nextLogs,
+        createdAt: row.createdAt,
+        completedAt: nowIso(),
+      }
+    }
+  }
+
+  return {
+    id: row.id,
+    projectId: row.projectId,
+    status: row.status,
+    plannedCount: row.plannedCount,
+    createdCount: row.createdCount,
+    rationale: row.rationale,
+    errorMessage: row.errorMessage,
+    generationLogs: logs,
+    createdAt: row.createdAt,
+    completedAt: row.completedAt ?? null,
   }
 }
 
@@ -121,11 +187,37 @@ export function createCardRoutes(aiRunner?: AiToolRunner) {
     return c.json({ cards: rows.map(serializeCard) })
   })
 
+  routes.get('/projects/:projectId/cards/jobs', async (c) => {
+    const { db } = c.get('deps')
+    const user = c.get('user')
+    const projectId = c.req.param('projectId')
+
+    const [project] = await db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.id, projectId), eq(projects.userId, user.id)))
+      .limit(1)
+    if (!project) return c.json({ error: '项目不存在' }, 404)
+
+    const [latest] = await db
+      .select()
+      .from(cardGenerationJobs)
+      .where(and(eq(cardGenerationJobs.projectId, projectId), eq(cardGenerationJobs.userId, user.id)))
+      .orderBy(desc(cardGenerationJobs.createdAt))
+      .limit(1)
+
+    if (!latest) return c.json({ job: null })
+
+    const reconciled = await reconcileStaleCardJob(db, latest)
+    return c.json({ job: reconciled })
+  })
+
   routes.post(
     '/projects/:projectId/cards/generate',
     zValidator('json', GenerateCardsInputSchema),
     async (c) => {
-      const { db, ai } = c.get('deps')
+      const deps = c.get('deps')
+      const { db, ai } = deps
       const user = c.get('user')
       const projectId = c.req.param('projectId')
       const body = c.req.valid('json')
@@ -138,23 +230,18 @@ export function createCardRoutes(aiRunner?: AiToolRunner) {
 
       if (!project) return c.json({ error: '项目不存在' }, 404)
 
-      const chunks = await db
-        .select({
-          id: documentChunks.id,
-          chunkIndex: documentChunks.chunkIndex,
-          heading: documentChunks.heading,
-          content: documentChunks.content,
-        })
+      const [chunkRow] = await db
+        .select({ id: documentChunks.id })
         .from(documentChunks)
         .where(and(eq(documentChunks.projectId, projectId), eq(documentChunks.userId, user.id)))
-        .orderBy(asc(documentChunks.chunkIndex))
+        .limit(1)
 
-      if (chunks.length === 0) {
+      if (!chunkRow) {
         return c.json({ error: '请先上传学习资料' }, 400)
       }
 
       const [profileRow] = await db
-        .select()
+        .select({ id: memoryProfiles.id })
         .from(memoryProfiles)
         .where(and(eq(memoryProfiles.projectId, projectId), eq(memoryProfiles.userId, user.id)))
         .limit(1)
@@ -163,41 +250,125 @@ export function createCardRoutes(aiRunner?: AiToolRunner) {
         return c.json({ error: '请先完成摸底测验以建立记忆档案，再生成个性化 Anki 卡片' }, 400)
       }
 
-      const profile: MemoryProfileData = {
-        overallMastery: profileRow.overallMastery,
-        summary: profileRow.summary,
-        concepts: JSON.parse(profileRow.conceptsJson),
+      const [existingLatest] = await db
+        .select()
+        .from(cardGenerationJobs)
+        .where(and(eq(cardGenerationJobs.projectId, projectId), eq(cardGenerationJobs.userId, user.id)))
+        .orderBy(desc(cardGenerationJobs.createdAt))
+        .limit(1)
+
+      if (existingLatest?.status === 'generating') {
+        const reconciled = await reconcileStaleCardJob(db, existingLatest)
+        if (reconciled.status === 'generating') {
+          return c.json({ error: '已有后台制卡任务正在执行中，请稍候', job: reconciled }, 409)
+        }
       }
 
-      const existing = await db
-        .select({ front: flashcards.front, conceptName: flashcards.conceptName })
+      const jobId = newId()
+      const now = nowIso()
+      const initialLogs: AgentStepLog[] = [
+        {
+          step: 'card_exploring',
+          title: '检索薄弱知识点与资料原文',
+          status: 'running',
+          detail: '等待 Agent 扫描知识库与记忆档案...',
+          updatedAt: now,
+        },
+        {
+          step: 'card_planning',
+          title: 'Agent 自主规划制卡数量与重点',
+          status: 'pending',
+          detail: '等待检索分析完成...',
+          updatedAt: now,
+        },
+        {
+          step: 'card_drafting',
+          title: '逐张生成原子化 Anki 记忆卡',
+          status: 'pending',
+          detail: '等待制卡规划...',
+          updatedAt: now,
+        },
+        {
+          step: 'card_finalizing',
+          title: '完成去重入库并同步复习队列',
+          status: 'pending',
+          detail: '等待制卡完成...',
+          updatedAt: now,
+        },
+      ]
+
+      await db.insert(cardGenerationJobs).values({
+        id: jobId,
+        projectId,
+        userId: user.id,
+        status: 'generating',
+        plannedCount: body.count ?? 0,
+        createdCount: 0,
+        rationale: '',
+        errorMessage: '',
+        generationLogJson: JSON.stringify(initialLogs),
+        createdAt: now,
+      })
+
+      const jobParams = {
+        jobId,
+        projectId,
+        userId: user.id,
+        count: body.count,
+        preferWeak: body.preferWeak,
+        cardTypes: body.cardTypes,
+      }
+
+      if (deps.dispatchCardGenJob && !aiRunner) {
+        await deps.dispatchCardGenJob(jobParams)
+      } else {
+        const p = executeCardGenAgentJob({ db, ai }, jobParams, undefined, aiRunner)
+        if (deps.waitUntil) deps.waitUntil(p)
+        else void p
+      }
+
+      return c.json(
+        {
+          job: {
+            id: jobId,
+            projectId,
+            status: 'generating' as const,
+            plannedCount: body.count ?? 0,
+            createdCount: 0,
+            rationale: '',
+            errorMessage: '',
+            generationLogs: initialLogs,
+            createdAt: now,
+            completedAt: null,
+          },
+        },
+        202
+      )
+    }
+  )
+
+  routes.post(
+    '/cards/:cardId/evaluate',
+    zValidator('json', EvaluateCardAnswerInputSchema),
+    async (c) => {
+      const { db, ai, storage } = c.get('deps')
+      const user = c.get('user')
+      const cardId = c.req.param('cardId')
+      const body = c.req.valid('json')
+
+      const [card] = await db
+        .select()
         .from(flashcards)
-        .where(and(eq(flashcards.projectId, projectId), eq(flashcards.userId, user.id)))
+        .where(and(eq(flashcards.id, cardId), eq(flashcards.userId, user.id)))
+        .limit(1)
 
-      const existingConceptCounts: Record<string, number> = {}
-      for (const item of existing) {
-        const key = item.conceptName.trim()
-        if (key) existingConceptCounts[key] = (existingConceptCounts[key] ?? 0) + 1
-      }
+      if (!card) return c.json({ error: '卡片不存在' }, 404)
 
-      const wrongRows = await db
-        .select({
-          conceptName: quizQuestions.conceptName,
-          prompt: quizQuestions.prompt,
-          aiGradingNote: quizQuestions.aiGradingNote,
-        })
-        .from(quizQuestions)
-        .innerJoin(quizSessions, eq(quizQuestions.sessionId, quizSessions.id))
-        .where(
-          and(
-            eq(quizQuestions.projectId, projectId),
-            eq(quizQuestions.userId, user.id),
-            eq(quizSessions.status, 'completed'),
-            eq(quizQuestions.isCorrect, false)
-          )
-        )
-        .orderBy(desc(quizSessions.createdAt), asc(quizQuestions.orderIndex))
-        .limit(12)
+      const [project] = await db
+        .select({ title: projects.title })
+        .from(projects)
+        .where(and(eq(projects.id, card.projectId), eq(projects.userId, user.id)))
+        .limit(1)
 
       let target
       try {
@@ -209,70 +380,55 @@ export function createCardRoutes(aiRunner?: AiToolRunner) {
         target = {
           kind: 'openai_compatible' as const,
           model: 'mock',
-          supportsVision: false,
+          supportsVision: true,
           baseUrl: 'http://mock',
           apiKey: 'mock',
         }
       }
 
-      const generated = await aiGenerateFlashcards({
+      const imagePrefix = `/api/projects/${card.projectId}/assets/`
+      const cleanedImages = Array.from(
+        new Set(
+          (body.userImages ?? []).filter(
+            (u): u is string => typeof u === 'string' && u.startsWith(imagePrefix)
+          )
+        )
+      ).slice(0, 4)
+
+      if (cleanedImages.length > 0 && !target.supportsVision) {
+        return c.json(
+          { error: '当前激活模型未开启图片多模态支持，请在 AI 模型设置中开启后再上传手写答案' },
+          400
+        )
+      }
+
+      const resolvedImages =
+        target.supportsVision && cleanedImages.length > 0
+          ? await resolveProjectImagesToDataUris({
+              db,
+              storage,
+              userId: user.id,
+              projectId: card.projectId,
+              imageUrls: cleanedImages,
+            })
+          : []
+
+      const evaluation = await aiEvaluateFlashcardAnswer({
         target,
         cfAiBinding: ai.cfAiBinding,
         runner: aiRunner,
-        projectTitle: project.title,
-        count: body.count,
-        preferWeak: body.preferWeak,
-        cardTypes: body.cardTypes,
-        chunks,
-        profile,
-        existingFronts: existing.map((e) => e.front),
-        existingConceptCounts,
-        wrongQuestions: wrongRows.map((w) => ({
-          conceptName: w.conceptName,
-          prompt: w.prompt,
-          gradingNote: w.aiGradingNote ?? '',
-        })),
-      })
-
-      const now = nowIso()
-      const inserted = []
-
-      for (const card of generated.cards) {
-        const id = newId()
-        const row = {
-          id,
-          projectId,
-          userId: user.id,
+        projectTitle: project?.title ?? '学习项目',
+        card: {
           conceptName: card.conceptName,
           cardType: card.cardType,
           front: card.front,
           back: card.back,
-          tagsJson: JSON.stringify(card.tags),
-          dueAt: now,
-          stability: 0,
-          difficulty: 0,
-          elapsedDays: 0,
-          scheduledDays: 0,
-          reps: 0,
-          lapses: 0,
-          state: 0,
-          lastReviewAt: null,
-          suspended: false,
-          createdAt: now,
-          updatedAt: now,
-        }
-        await db.insert(flashcards).values(row)
-        inserted.push(serializeCard(row))
-      }
-
-      return c.json(
-        {
-          cards: inserted,
-          plannedCount: generated.plannedCount,
-          rationale: generated.rationale,
         },
-        201
-      )
+        userAnswer: body.userAnswer,
+        userImageDataUris: resolvedImages.map((r) => r.dataUri),
+      })
+
+      return c.json(evaluation)
     }
   )
 

@@ -1,6 +1,9 @@
 import type {
   AgentStepLog,
+  CardAnswerEvaluationResult,
+  CardGenerationJobItem,
   ConceptMastery,
+  EvaluateCardAnswerInput,
   OpenAiConfigTestResult,
   OpenAiTestInput,
   QuestionFollowUpMessage,
@@ -409,17 +412,21 @@ export const api = {
   listProjectDueCards: (projectId: string) =>
     request<{ cards: FlashcardItem[] }>(`/projects/${projectId}/cards/due`),
   listAllDueCards: () => request<{ cards: FlashcardItem[] }>('/cards/due'),
+  getCardGenJob: (projectId: string) =>
+    request<{ job: CardGenerationJobItem | null }>(`/projects/${projectId}/cards/jobs`),
   generateCards: (
     projectId: string,
     data: { count?: number; preferWeak: boolean; cardTypes: Array<'basic' | 'cloze'> }
   ) =>
-    request<{ cards: FlashcardItem[]; plannedCount?: number; rationale?: string }>(
-      `/projects/${projectId}/cards/generate`,
-      {
-        method: 'POST',
-        body: JSON.stringify(data),
-      }
-    ),
+    request<{ job: CardGenerationJobItem }>(`/projects/${projectId}/cards/generate`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  evaluateCardAnswer: (cardId: string, data: EvaluateCardAnswerInput) =>
+    request<CardAnswerEvaluationResult>(`/cards/${cardId}/evaluate`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   updateCard: (cardId: string, data: { front?: string; back?: string; suspended?: boolean }) =>
     request<{ card: FlashcardItem }>(`/cards/${cardId}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteCard: (cardId: string) => request<{ ok: boolean }>(`/cards/${cardId}`, { method: 'DELETE' }),

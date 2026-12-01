@@ -1,9 +1,17 @@
 import type { AgentStepLog, MemoryProfileData, QuizMode } from '@qcard/shared'
 import { and, asc, desc, eq, lte, ne } from 'drizzle-orm'
-import type { ChatJobParams, GradeJobParams, QuizJobParams, RuntimeContextDeps } from '../adapters/types.js'
+import type {
+  CardGenJobParams,
+  ChatJobParams,
+  GradeJobParams,
+  QuizJobParams,
+  RuntimeContextDeps,
+} from '../adapters/types.js'
 import {
+  cardGenerationJobs,
   documentChunks,
   documents,
+  flashcards,
   memoryProfileRevisions,
   memoryProfiles,
   projects,
@@ -18,6 +26,7 @@ import {
   type AiToolRunner,
   aiEvaluateAndReviseProfile,
   aiFollowUpQuestionChat,
+  aiGenerateFlashcards,
   computeCoverageSignature,
   resolveUserAiTarget,
   runQuizAgent,
@@ -663,5 +672,192 @@ export async function executeChatAgentJob(
         updatedAt: nowIso(),
       })
       .where(eq(questionChatMessages.id, params.assistantMessageId))
+  }
+}
+
+export async function executeCardGenAgentJob(
+  deps: Pick<RuntimeContextDeps, 'db' | 'ai'>,
+  params: CardGenJobParams,
+  stepExecutor?: AgentStepExecutor,
+  aiToolRunner?: AiToolRunner
+): Promise<void> {
+  const { db, ai } = deps
+  let latestLogs: AgentStepLog[] = []
+
+  try {
+    const [project] = await db
+      .select()
+      .from(projects)
+      .where(and(eq(projects.id, params.projectId), eq(projects.userId, params.userId)))
+      .limit(1)
+
+    if (!project) throw new Error('项目不存在')
+
+    const chunks = await loadProjectKnowledgeChunks(db, params.projectId, params.userId)
+    if (chunks.length === 0) throw new Error('请先上传学习资料')
+
+    const [profileRow] = await db
+      .select()
+      .from(memoryProfiles)
+      .where(and(eq(memoryProfiles.projectId, params.projectId), eq(memoryProfiles.userId, params.userId)))
+      .limit(1)
+
+    if (!profileRow) {
+      throw new Error('请先完成摸底测验以建立记忆档案，再生成个性化 Anki 卡片')
+    }
+
+    const profile: MemoryProfileData = {
+      overallMastery: profileRow.overallMastery,
+      summary: profileRow.summary,
+      concepts: JSON.parse(profileRow.conceptsJson),
+    }
+
+    const existing = await db
+      .select({ front: flashcards.front, conceptName: flashcards.conceptName })
+      .from(flashcards)
+      .where(and(eq(flashcards.projectId, params.projectId), eq(flashcards.userId, params.userId)))
+
+    const existingConceptCounts: Record<string, number> = {}
+    for (const item of existing) {
+      const key = item.conceptName.trim()
+      if (key) existingConceptCounts[key] = (existingConceptCounts[key] ?? 0) + 1
+    }
+
+    const wrongRows = await db
+      .select({
+        conceptName: quizQuestions.conceptName,
+        prompt: quizQuestions.prompt,
+        aiGradingNote: quizQuestions.aiGradingNote,
+      })
+      .from(quizQuestions)
+      .innerJoin(quizSessions, eq(quizQuestions.sessionId, quizSessions.id))
+      .where(
+        and(
+          eq(quizQuestions.projectId, params.projectId),
+          eq(quizQuestions.userId, params.userId),
+          eq(quizSessions.status, 'completed'),
+          eq(quizQuestions.isCorrect, false)
+        )
+      )
+      .orderBy(desc(quizSessions.createdAt), asc(quizQuestions.orderIndex))
+      .limit(12)
+
+    let target
+    try {
+      target = await resolveUserAiTarget(db, params.userId, ai)
+    } catch (err) {
+      if (!aiToolRunner) throw err
+      target = {
+        kind: 'openai_compatible' as const,
+        model: 'mock',
+        supportsVision: false,
+        baseUrl: 'http://mock',
+        apiKey: 'mock',
+      }
+    }
+
+    let createdCount = 0
+    const generated = await aiGenerateFlashcards({
+      target,
+      cfAiBinding: ai.cfAiBinding,
+      runner: aiToolRunner,
+      stepExecutor,
+      projectTitle: project.title,
+      count: params.count,
+      preferWeak: params.preferWeak,
+      cardTypes: params.cardTypes,
+      chunks,
+      profile,
+      existingFronts: existing.map((e) => e.front),
+      existingConceptCounts,
+      wrongQuestions: wrongRows.map((w) => ({
+        conceptName: w.conceptName,
+        prompt: w.prompt,
+        gradingNote: w.aiGradingNote ?? '',
+      })),
+      onPlanDecided: async (plannedCount, rationale) => {
+        await db
+          .update(cardGenerationJobs)
+          .set({ plannedCount, rationale })
+          .where(eq(cardGenerationJobs.id, params.jobId))
+      },
+      onCardCreated: async (card) => {
+        const now = nowIso()
+        await db.insert(flashcards).values({
+          id: newId(),
+          projectId: params.projectId,
+          userId: params.userId,
+          conceptName: card.conceptName,
+          cardType: card.cardType,
+          front: card.front,
+          back: card.back,
+          tagsJson: JSON.stringify(card.tags),
+          dueAt: now,
+          stability: 0,
+          difficulty: 0,
+          elapsedDays: 0,
+          scheduledDays: 0,
+          reps: 0,
+          lapses: 0,
+          state: 0,
+          lastReviewAt: null,
+          suspended: false,
+          createdAt: now,
+          updatedAt: now,
+        })
+        createdCount += 1
+        await db
+          .update(cardGenerationJobs)
+          .set({ createdCount })
+          .where(eq(cardGenerationJobs.id, params.jobId))
+      },
+      onLogUpdate: async (logs) => {
+        latestLogs = logs
+        await db
+          .update(cardGenerationJobs)
+          .set({ generationLogJson: JSON.stringify(logs) })
+          .where(eq(cardGenerationJobs.id, params.jobId))
+      },
+    })
+
+    await db
+      .update(cardGenerationJobs)
+      .set({
+        status: 'completed',
+        plannedCount: generated.plannedCount,
+        createdCount: generated.cards.length,
+        rationale: generated.rationale,
+        generationLogJson: JSON.stringify(latestLogs),
+        completedAt: nowIso(),
+      })
+      .where(eq(cardGenerationJobs.id, params.jobId))
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '制卡任务执行失败'
+    const failedLogs =
+      latestLogs.length > 0
+        ? latestLogs.map((step) =>
+            step.status === 'running'
+              ? { ...step, status: 'error' as const, detail: message, updatedAt: nowIso() }
+              : step
+          )
+        : [
+            {
+              step: 'card_error',
+              title: 'Anki 制卡 Agent 执行异常',
+              status: 'error' as const,
+              detail: message,
+              updatedAt: nowIso(),
+            },
+          ]
+
+    await db
+      .update(cardGenerationJobs)
+      .set({
+        status: 'failed',
+        errorMessage: message,
+        generationLogJson: JSON.stringify(failedLogs),
+        completedAt: nowIso(),
+      })
+      .where(eq(cardGenerationJobs.id, params.jobId))
   }
 }

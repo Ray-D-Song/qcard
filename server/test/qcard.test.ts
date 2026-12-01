@@ -314,6 +314,32 @@ async function waitForChatReply(
   throw new Error('Timed out waiting for chat job')
 }
 
+async function waitForCardGenJob(
+  app: ReturnType<typeof createApp>,
+  projectId: string,
+  cookie: string
+) {
+  for (let i = 0; i < 60; i++) {
+    const res = await app.request(`/api/projects/${projectId}/cards/jobs`, {
+      headers: { Cookie: cookie },
+    })
+    const data = (await res.json()) as {
+      job: {
+        id: string
+        status: string
+        plannedCount: number
+        createdCount: number
+        rationale: string
+        errorMessage: string
+        generationLogs: Array<{ step: string; status: string; detail: string }>
+      } | null
+    }
+    if (data.job && data.job.status !== 'generating') return data.job
+    await new Promise((r) => setTimeout(r, 15))
+  }
+  throw new Error('Timed out waiting for card generation job')
+}
+
 describe('QCard POC End-to-End', () => {
   it('enforces first-user admin, registration toggle, and tenant isolation', async () => {
     const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
@@ -503,17 +529,25 @@ describe('QCard POC End-to-End', () => {
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
       body: JSON.stringify({ preferWeak: true, cardTypes: ['basic', 'cloze'] }),
     })
-    expect(genCardsRes.status).toBe(201)
-    const genCardsData = (await genCardsRes.json()) as {
-      cards: Array<{ id: string }>
-      plannedCount: number
-      rationale: string
-    }
-    expect(genCardsData.cards.length).toBe(2)
-    expect(genCardsData.plannedCount).toBe(2)
-    expect(genCardsData.rationale).toContain('Raft')
+    expect(genCardsRes.status).toBe(202)
+    const genQueued = (await genCardsRes.json()) as { job: { id: string; status: string } }
+    expect(genQueued.job.status).toBe('generating')
 
-    const revRes = await app.request(`/api/cards/${genCardsData.cards[0]!.id}/review`, {
+    const finishedJob = await waitForCardGenJob(app, project.id, cookie)
+    expect(finishedJob.status).toBe('completed')
+    expect(finishedJob.plannedCount).toBe(2)
+    expect(finishedJob.createdCount).toBe(2)
+    expect(finishedJob.rationale).toContain('Raft')
+    expect(finishedJob.generationLogs.length).toBe(4)
+    expect(finishedJob.generationLogs.every((l) => l.status === 'done')).toBe(true)
+
+    const cardsListRes = await app.request(`/api/projects/${project.id}/cards`, {
+      headers: { Cookie: cookie },
+    })
+    const cardsListData = (await cardsListRes.json()) as { cards: Array<{ id: string }> }
+    expect(cardsListData.cards.length).toBe(2)
+
+    const revRes = await app.request(`/api/cards/${cardsListData.cards[0]!.id}/review`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
       body: JSON.stringify({ rating: 3, durationMs: 2500 }),
@@ -815,7 +849,8 @@ describe('QCard POC End-to-End', () => {
       headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
       body: JSON.stringify({ count: 3, preferWeak: true, cardTypes: ['basic'] }),
     })
-    expect(cardGenRes.status).toBe(201)
+    expect(cardGenRes.status).toBe(202)
+    await waitForCardGenJob(app, project.id, cookie1)
 
     const apkgRes = await app.request(`/api/projects/${project.id}/cards/export.apkg`, {
       headers: { Cookie: cookie1 },
@@ -2079,22 +2114,257 @@ describe('QCard POC End-to-End', () => {
     expect(coverageRunCount).toBe(1)
     expect(cAfterDocRepeat.diagnosticCoverage).toBe(25)
 
-    // Agent autonomous Anki generation without passing count
+    // Agent autonomous Anki generation without passing count (async 202 + progress logs)
     const cardGenRes = await app.request(`/api/projects/${project.id}/cards/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
       body: JSON.stringify({ preferWeak: true, cardTypes: ['basic', 'cloze'] }),
     })
-    expect(cardGenRes.status).toBe(201)
-    const cardGenJson = (await cardGenRes.json()) as {
-      cards: Array<{ id: string }>
-      plannedCount: number
-      rationale: string
-    }
-    expect(cardGenJson.plannedCount).toBe(3)
-    expect(cardGenJson.cards).toHaveLength(3)
-    expect(cardGenJson.rationale).toContain('规划 3 张')
+    expect(cardGenRes.status).toBe(202)
+    const cardJobDone = await waitForCardGenJob(app, project.id, cookie)
+    expect(cardJobDone.status).toBe('completed')
+    expect(cardJobDone.plannedCount).toBe(3)
+    expect(cardJobDone.createdCount).toBe(3)
+    expect(cardJobDone.rationale).toContain('规划 3 张')
+    expect(cardJobDone.generationLogs).toHaveLength(4)
+    expect(cardJobDone.generationLogs.every((l) => l.status === 'done')).toBe(true)
     expect(flashcardSawExistingStats).toBe(true)
     expect(flashcardSawWrongQuestion).toBe(true)
+
+    const listedCardsRes = await app.request(`/api/projects/${project.id}/cards`, {
+      headers: { Cookie: cookie },
+    })
+    const listedCards = (await listedCardsRes.json()) as { cards: Array<{ id: string }> }
+    expect(listedCards.cards).toHaveLength(3)
+  })
+
+  it('evaluates Anki typed and handwritten answers via AI and suggests FSRS ratings', async () => {
+    let seenImageUrisCount = 0
+
+    const evalRunner: AiToolRunner = {
+      async runTurn(_target, messages) {
+        const sys = contentToString(messages[0]?.content as string | AgentContentPart[] | undefined)
+        const last = messages[messages.length - 1]
+        if (sys.includes('Anki 主动回忆评估助教')) {
+          if (Array.isArray(last?.content)) {
+            seenImageUrisCount += last.content.filter((p) => p.type === 'image_url').length
+          }
+          const userStr = contentToString(last?.content as string | AgentContentPart[] | undefined)
+          const studentAnswerLine = userStr.match(/学生文字回答：([^\n]*)/)?.[1] ?? ''
+          const hasCorrect = studentAnswerLine.includes('翻转')
+          return {
+            assistantText: '',
+            reasoningSnippet: '',
+            toolCalls: [
+              {
+                id: 'eval_1',
+                name: 'submit_card_evaluation',
+                arguments: {
+                  isCorrect: hasCorrect || seenImageUrisCount > 0,
+                  accuracyScore: hasCorrect ? 92 : seenImageUrisCount > 0 ? 85 : 25,
+                  suggestedRating: hasCorrect ? 4 : seenImageUrisCount > 0 ? 3 : 1,
+                  feedback: hasCorrect
+                    ? '准确答出 J=K=1 时输出翻转的核心特性！'
+                    : seenImageUrisCount > 0
+                      ? '手写公式推导清晰，建议评分良好。'
+                      : '漏掉了翻转条件，建议重来巩固。',
+                },
+              },
+            ],
+          }
+        }
+        if (sys.includes('出题 Agent')) {
+          if (last?.role === 'user') {
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                {
+                  id: 'eq1',
+                  name: 'add_quiz_question',
+                  arguments: {
+                    conceptName: 'JK 触发器',
+                    questionType: 'short_answer',
+                    prompt: 'JK 触发器 J=1, K=1 的功能是什么？',
+                    options: [],
+                    correctAnswer: '翻转',
+                    explanation: '特性方程',
+                    hint: '计数翻转',
+                  },
+                },
+                { id: 'eqf', name: 'finish_quiz', arguments: { summary: 'ok' } },
+              ],
+            }
+          }
+          return { assistantText: '', reasoningSnippet: '', toolCalls: [] }
+        }
+        if (sys.includes('学习评估 Agent')) {
+          if (last?.role === 'user') {
+            const firstUser = contentToString(messages[1]?.content as string | AgentContentPart[] | undefined)
+            const qId = firstUser.match(/"id":\s*"([^"]+)"/)?.[1] ?? 'q'
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                { id: 'eg1', name: 'grade_question', arguments: { questionId: qId, isCorrect: true, gradingNote: '对' } },
+                {
+                  id: 'ec1',
+                  name: 'update_concept_mastery',
+                  arguments: { name: 'JK 触发器', suggestedMastery: 70, misconceptions: [] },
+                },
+                {
+                  id: 'ecm',
+                  name: 'commit_memory_profile',
+                  arguments: { overallSummary: 'ok', deltaSummary: 'ok', diagnosticCoverage: 100, coverageNote: 'ok' },
+                },
+              ],
+            }
+          }
+          return { assistantText: '', reasoningSnippet: '', toolCalls: [] }
+        }
+        if (sys.includes('自主 Anki 制卡 Agent')) {
+          if (last?.role === 'user') {
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                { id: 'ep', name: 'plan_flashcards', arguments: { plannedCount: 1, rationale: '1张卡' } },
+                {
+                  id: 'ecard',
+                  name: 'create_flashcard',
+                  arguments: {
+                    conceptName: 'JK 触发器',
+                    cardType: 'basic',
+                    front: 'JK 触发器在 J=1, K=1 时发生什么状态变化？',
+                    back: '状态翻转（Q^{n+1} = ¬Q^n）',
+                    tags: ['jk'],
+                  },
+                },
+                { id: 'edone', name: 'finish_flashcards', arguments: { summary: 'done' } },
+              ],
+            }
+          }
+          return { assistantText: '', reasoningSnippet: '', toolCalls: [] }
+        }
+        return { assistantText: 'OK', reasoningSnippet: '', toolCalls: [] }
+      },
+    }
+
+    const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
+    const app = createApp(deps, { aiRunner: evalRunner })
+
+    const reg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'card-eval@qcard.dev', name: 'Reviewer', password: 'password123' }),
+    })
+    const cookie = extractCookie(reg)
+
+    // Enable vision on user's BYOK so image upload in card review is accepted
+    await app.request('/api/auth/me/ai-config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        mode: 'openai_compatible',
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: 'sk-vision',
+        model: 'gpt-4o',
+        supportsVision: true,
+      }),
+    })
+
+    const pRes = await app.request('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: 'Review Eval Project' }),
+    })
+    const { project } = (await pRes.json()) as { project: { id: string } }
+
+    const docForm = new FormData()
+    docForm.append('files', new File(['# JK 触发器\n\n当 J=1, K=1 时状态翻转。'], 'jk.md', { type: 'text/markdown' }))
+    expect(
+      (await app.request(`/api/projects/${project.id}/documents`, { method: 'POST', headers: { Cookie: cookie }, body: docForm })).status
+    ).toBe(201)
+
+    const qRes = await app.request(`/api/projects/${project.id}/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ mode: 'diagnostic', questionCount: 3 }),
+    })
+    const { session } = (await qRes.json()) as { session: { id: string } }
+    const ready = await waitForQuizReady(app, session.id, cookie)
+    await app.request(`/api/quizzes/${session.id}/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ answers: [{ questionId: ready.questions[0]!.id, userAnswer: '翻转' }] }),
+    })
+    await waitForQuizStatus(app, session.id, cookie, 'grading')
+
+    const genRes = await app.request(`/api/projects/${project.id}/cards/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ preferWeak: true, cardTypes: ['basic'] }),
+    })
+    expect(genRes.status).toBe(202)
+    await waitForCardGenJob(app, project.id, cookie)
+
+    const cardsRes = await app.request(`/api/projects/${project.id}/cards`, { headers: { Cookie: cookie } })
+    const { cards } = (await cardsRes.json()) as { cards: Array<{ id: string }> }
+    const cardId = cards[0]!.id
+
+    // Empty answer & no image -> 400
+    const emptyEval = await app.request(`/api/cards/${cardId}/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ userAnswer: '   ' }),
+    })
+    expect(emptyEval.status).toBe(400)
+
+    // Accurate text answer -> suggestedRating = 4
+    const goodEval = await app.request(`/api/cards/${cardId}/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ userAnswer: '输出会翻转，即次态取反。' }),
+    })
+    expect(goodEval.status).toBe(200)
+    const goodJson = (await goodEval.json()) as {
+      isCorrect: boolean
+      accuracyScore: number
+      suggestedRating: number
+      feedback: string
+    }
+    expect(goodJson.isCorrect).toBe(true)
+    expect(goodJson.accuracyScore).toBe(92)
+    expect(goodJson.suggestedRating).toBe(4)
+
+    // Wrong text answer -> suggestedRating = 1
+    const badEval = await app.request(`/api/cards/${cardId}/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ userAnswer: '保持不变' }),
+    })
+    expect(badEval.status).toBe(200)
+    expect(((await badEval.json()) as { suggestedRating: number }).suggestedRating).toBe(1)
+
+    // Handwritten PNG upload evaluation -> resolves data URI and passes to vision evaluator
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
+    const imgForm = new FormData()
+    imgForm.append('file', new File([pngBytes], 'jk_note.png', { type: 'image/png' }))
+    const assetUp = await app.request(`/api/projects/${project.id}/assets`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: imgForm,
+    })
+    expect(assetUp.status).toBe(201)
+    const { asset } = (await assetUp.json()) as { asset: { url: string } }
+
+    const imgEval = await app.request(`/api/cards/${cardId}/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ userAnswer: '', userImages: [asset.url] }),
+    })
+    expect(imgEval.status).toBe(200)
+    expect(seenImageUrisCount).toBe(1)
+    expect(((await imgEval.json()) as { suggestedRating: number }).suggestedRating).toBe(3)
   })
 })

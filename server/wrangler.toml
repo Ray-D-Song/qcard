@@ -34,6 +34,11 @@ name = "qcard-chat-workflow"
 binding = "CHAT_WORKFLOW"
 class_name = "ChatWorkflow"
 
+[[workflows]]
+name = "qcard-card-gen-workflow"
+binding = "CARD_GEN_WORKFLOW"
+class_name = "CardGenWorkflow"
+
 [vars]
 AI_MODEL = "@cf/qwen/qwen3.8-27b"
 AI_AUX_MODEL = "@cf/meta/llama-3.1-8b-instruct-fast"

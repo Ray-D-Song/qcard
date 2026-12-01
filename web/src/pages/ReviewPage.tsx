@@ -1,23 +1,43 @@
-import type { ReviewRating } from '@qcard/shared'
-import { CheckCircle2, Eye, Layers, RotateCcw } from 'lucide-react'
+import type { CardAnswerEvaluationResult, ReviewRating } from '@qcard/shared'
+import { CheckCircle2, Eye, Layers, Loader2, RotateCcw, Sparkles, XCircle } from 'lucide-react'
 import * as React from 'react'
+import { QuestionImageUploader } from '@/components/ImageUploadZone'
 import { RichContent } from '@/components/RichContent'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { Textarea } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useAuth } from '@/contexts/AuthContext'
 import { type FlashcardItem, api } from '@/lib/api'
 import { getCached, invalidateCached, setCached } from '@/lib/cache'
+import { extractImageFilesFromDataTransfer, uploadPreparedImage } from '@/lib/image-upload'
 import { useRouter } from '@/lib/router'
+import { cn } from '@/lib/utils'
+
+type ReviewMode = 'recite' | 'ai_eval'
+
+const REVIEW_MODE_STORAGE_KEY = 'qcard_review_mode'
+
+function loadSavedReviewMode(): ReviewMode {
+  try {
+    return window.localStorage.getItem(REVIEW_MODE_STORAGE_KEY) === 'ai_eval' ? 'ai_eval' : 'recite'
+  } catch {
+    return 'recite'
+  }
+}
 
 export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void }) {
   const { navigate } = useRouter()
+  const { capabilities } = useAuth()
+  const supportsVision = capabilities.supportsVision
   const searchParams = new URLSearchParams(window.location.search)
   const projectId = searchParams.get('projectId')
   const cacheKey = `review:${projectId ?? 'all'}`
   const cachedQueue = getCached<FlashcardItem[]>(cacheKey)
 
+  const [mode, setMode] = React.useState<ReviewMode>(loadSavedReviewMode)
   const [queue, setQueue] = React.useState<FlashcardItem[]>(() => cachedQueue ?? [])
   const [totalInitial, setTotalInitial] = React.useState(() => cachedQueue?.length ?? 0)
   const [flipped, setFlipped] = React.useState(false)
@@ -25,19 +45,49 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
   const [loading, setLoading] = React.useState(() => cachedQueue === undefined)
   const [submitting, setSubmitting] = React.useState(false)
 
+  // AI evaluation mode per-card state
+  const [userAnswer, setUserAnswer] = React.useState('')
+  const [userImages, setUserImages] = React.useState<string[]>([])
+  const [evaluating, setEvaluating] = React.useState(false)
+  const [evaluation, setEvaluation] = React.useState<CardAnswerEvaluationResult | null>(null)
+  const [evalError, setEvalError] = React.useState('')
+
+  const resetCardInteraction = React.useCallback(() => {
+    setFlipped(false)
+    setUserAnswer('')
+    setUserImages([])
+    setEvaluation(null)
+    setEvalError('')
+    setCardShownAt(Date.now())
+  }, [])
+
+  const handleModeSwitch = (nextMode: ReviewMode) => {
+    if (nextMode === mode) return
+    setMode(nextMode)
+    try {
+      window.localStorage.setItem(REVIEW_MODE_STORAGE_KEY, nextMode)
+    } catch {
+      // Ignore storage errors
+    }
+    setEvalError('')
+    if (nextMode === 'ai_eval' && flipped && !evaluation) {
+      // Switching to AI eval while answer hasn't been evaluated yet hides answer for active recall
+      setFlipped(false)
+    }
+  }
+
   const loadQueue = React.useCallback(async () => {
     try {
       const res = projectId ? await api.listProjectDueCards(projectId) : await api.listAllDueCards()
       setQueue(res.cards)
       setTotalInitial(res.cards.length)
       setCached(cacheKey, res.cards)
-      setFlipped(false)
-      setCardShownAt(Date.now())
+      resetCardInteraction()
       onDueCountChange?.()
     } finally {
       setLoading(false)
     }
-  }, [projectId, cacheKey, onDueCountChange])
+  }, [projectId, cacheKey, onDueCountChange, resetCardInteraction])
 
   React.useEffect(() => {
     const existing = getCached<FlashcardItem[]>(cacheKey)
@@ -54,6 +104,51 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
   const current = queue[0]
   const doneCount = Math.max(0, totalInitial - queue.length)
 
+  const handleEvaluateAnswer = async () => {
+    if (!current || evaluating) return
+    if (!userAnswer.trim() && userImages.length === 0) {
+      setEvalError('请先输入你的回答，或上传手写图片后再提交 AI 评估')
+      return
+    }
+    setEvaluating(true)
+    setEvalError('')
+    try {
+      const result = await api.evaluateCardAnswer(current.id, {
+        userAnswer: userAnswer.trim(),
+        ...(userImages.length > 0 ? { userImages } : {}),
+      })
+      setEvaluation(result)
+      setFlipped(true)
+    } catch (err) {
+      setEvalError(err instanceof Error ? err.message : 'AI 评估失败，请重试或直接查看答案')
+    } finally {
+      setEvaluating(false)
+    }
+  }
+
+  const handlePasteImages = async (e: React.ClipboardEvent) => {
+    if (!current || !supportsVision || flipped || evaluating) return
+    const files = extractImageFilesFromDataTransfer(e.clipboardData)
+    if (files.length === 0) return
+    e.preventDefault()
+    const remaining = 4 - userImages.length
+    if (remaining <= 0) {
+      setEvalError('单卡最多上传 4 张手写图片')
+      return
+    }
+    setEvalError('')
+    try {
+      const uploaded: string[] = []
+      for (const file of files.slice(0, remaining)) {
+        const url = await uploadPreparedImage(current.projectId, file)
+        uploaded.push(url)
+      }
+      setUserImages((prev) => Array.from(new Set([...prev, ...uploaded])).slice(0, 4))
+    } catch (err) {
+      setEvalError(err instanceof Error ? err.message : '图片上传失败')
+    }
+  }
+
   const handleRate = async (rating: ReviewRating) => {
     if (!current || submitting) return
     setSubmitting(true)
@@ -67,8 +162,7 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
       })
       invalidateCached('projects')
       if (projectId) invalidateCached(`project:${projectId}`)
-      setFlipped(false)
-      setCardShownAt(Date.now())
+      resetCardInteraction()
       onDueCountChange?.()
     } finally {
       setSubmitting(false)
@@ -123,22 +217,62 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
     { rating: 3, label: '良好', color: 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100' },
     { rating: 4, label: '简单', color: 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100' },
   ]
+  const suggestedRatingMeta = evaluation ? ratings.find((r) => r.rating === evaluation.suggestedRating) : undefined
 
   return (
     <div className="max-w-xl mx-auto space-y-4">
-      <div className="flex items-center justify-between text-sm">
-        <span className="font-medium flex items-center gap-1.5">
-          <Layers className="h-4 w-4 text-primary" /> Anki 间隔复习
-        </span>
-        <span className="text-muted-foreground">
-          剩余 {queue.length} / {totalInitial} 张
-        </span>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <div className="flex items-center gap-2">
+          <span className="font-medium flex items-center gap-1.5">
+            <Layers className="h-4 w-4 text-primary" /> Anki 间隔复习
+          </span>
+          <span className="text-xs text-muted-foreground">
+            剩余 {queue.length} / {totalInitial} 张
+          </span>
+        </div>
+
+        <div
+          className="inline-flex rounded-lg border bg-secondary/60 p-0.5 text-xs"
+          role="group"
+          aria-label="复习模式切换"
+        >
+          <button
+            type="button"
+            onClick={() => handleModeSwitch('recite')}
+            className={cn(
+              'px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer inline-flex items-center gap-1',
+              mode === 'recite'
+                ? 'bg-card text-foreground shadow-xs'
+                : 'text-muted-foreground hover:text-foreground'
+            )}
+          >
+            <Eye className="h-3.5 w-3.5" /> 直接背诵
+          </button>
+          <button
+            type="button"
+            onClick={() => handleModeSwitch('ai_eval')}
+            className={cn(
+              'px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer inline-flex items-center gap-1',
+              mode === 'ai_eval'
+                ? 'bg-card text-primary shadow-xs'
+                : 'text-muted-foreground hover:text-foreground'
+            )}
+          >
+            <Sparkles className="h-3.5 w-3.5" /> 输入回答 AI 评估
+          </button>
+        </div>
       </div>
+
       <Progress value={(doneCount / Math.max(1, totalInitial)) * 100} />
 
       <Card
-        onClick={() => !flipped && setFlipped(true)}
-        className="min-h-[320px] sm:min-h-[360px] flex flex-col justify-between cursor-pointer active:scale-[0.995] transition-transform"
+        onClick={() => {
+          if (mode === 'recite' && !flipped) setFlipped(true)
+        }}
+        className={cn(
+          'min-h-[280px] sm:min-h-[320px] flex flex-col justify-between transition-transform',
+          mode === 'recite' && !flipped && 'cursor-pointer active:scale-[0.995]'
+        )}
       >
         <CardContent className="p-6 flex-1 flex flex-col justify-between space-y-6">
           <div className="flex items-center justify-between gap-2">
@@ -161,7 +295,7 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
             )}
           </div>
 
-          {!flipped && (
+          {!flipped && mode === 'recite' && (
             <div className="text-center text-xs text-muted-foreground flex items-center justify-center gap-1">
               <Eye className="h-3.5 w-3.5" /> 点击卡片显示答案
             </div>
@@ -169,24 +303,170 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
         </CardContent>
       </Card>
 
-      {!flipped ? (
+      {mode === 'ai_eval' && !flipped && (
+        <Card className="border-primary/20 bg-card">
+          <CardContent className="p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-foreground flex items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5 text-primary" /> 主动回忆作答（Ctrl+Enter 提交评估）
+              </label>
+              {supportsVision && (
+                <span className="text-[11px] text-muted-foreground">支持粘贴或上传手写图片</span>
+              )}
+            </div>
+
+            <Textarea
+              rows={3}
+              value={userAnswer}
+              disabled={evaluating}
+              onChange={(e) => setUserAnswer(e.target.value)}
+              onPaste={(e) => void handlePasteImages(e)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault()
+                  void handleEvaluateAnswer()
+                }
+              }}
+              placeholder="输入你回忆出的核心结论、公式或关键步骤..."
+              className="text-sm resize-y"
+            />
+
+            {supportsVision && (
+              <QuestionImageUploader
+                projectId={current.projectId}
+                images={userImages}
+                onChange={setUserImages}
+                variant="compact"
+                maxImages={4}
+              />
+            )}
+
+            {evalError && (
+              <div className="rounded-lg bg-red-50 text-red-700 px-3 py-2 text-xs">{evalError}</div>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="lg"
+                disabled={evaluating}
+                onClick={() => void handleEvaluateAnswer()}
+                className="flex-1 min-w-[180px]"
+              >
+                {evaluating ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" /> AI 正在对比参考答案评估...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-4 w-4" /> 提交 AI 评估并查看答案
+                  </>
+                )}
+              </Button>
+              <Button
+                type="button"
+                size="lg"
+                variant="outline"
+                disabled={evaluating}
+                onClick={() => {
+                  setEvalError('')
+                  setFlipped(true)
+                }}
+              >
+                直接查看答案
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {evaluation && flipped && (
+        <Card
+          className={cn(
+            'border',
+            evaluation.isCorrect
+              ? 'border-emerald-200 bg-emerald-50/50'
+              : 'border-amber-200 bg-amber-50/60'
+          )}
+        >
+          <CardContent className="p-4 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-sm">
+                {evaluation.isCorrect ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                ) : (
+                  <XCircle className="h-4 w-4 text-amber-600" />
+                )}
+                <span>{evaluation.isCorrect ? '回忆基本正确' : '存在遗漏或偏差'}</span>
+                <Badge variant={evaluation.isCorrect ? 'success' : 'warning'}>
+                  准确度 {evaluation.accuracyScore}%
+                </Badge>
+              </div>
+              {suggestedRatingMeta && (
+                <Badge variant="outline" className="bg-white/80">
+                  AI 建议：{suggestedRatingMeta.label}
+                </Badge>
+              )}
+            </div>
+
+            {userAnswer.trim() && (
+              <div className="rounded-lg bg-white/70 border px-2.5 py-1.5 text-muted-foreground">
+                <span className="font-medium text-foreground">你的回答：</span>
+                {userAnswer.trim()}
+              </div>
+            )}
+
+            <p className="text-slate-700 leading-relaxed text-sm">{evaluation.feedback}</p>
+
+            {suggestedRatingMeta && (
+              <Button
+                type="button"
+                size="sm"
+                disabled={submitting}
+                onClick={() => void handleRate(evaluation.suggestedRating)}
+                className="w-full"
+              >
+                采纳 AI 建议（{suggestedRatingMeta.label} · {current.intervals[evaluation.suggestedRating]}）并进入下一张
+              </Button>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {mode === 'recite' && !flipped && (
         <Button size="lg" className="w-full h-14 text-base" onClick={() => setFlipped(true)}>
           显示答案
         </Button>
-      ) : (
+      )}
+
+      {flipped && (
         <div className="grid grid-cols-4 gap-2">
-          {ratings.map((item) => (
-            <button
-              key={item.rating}
-              type="button"
-              disabled={submitting}
-              onClick={() => void handleRate(item.rating)}
-              className={`rounded-xl border py-3 px-1 flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer min-h-[64px] ${item.color}`}
-            >
-              <span className="font-semibold text-sm">{item.label}</span>
-              <span className="text-[11px] opacity-80">{current.intervals[item.rating]}</span>
-            </button>
-          ))}
+          {ratings.map((item) => {
+            const isSuggested = evaluation?.suggestedRating === item.rating
+            return (
+              <button
+                key={item.rating}
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleRate(item.rating)}
+                className={cn(
+                  'rounded-xl border py-3 px-1 flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer min-h-[64px]',
+                  item.color,
+                  isSuggested && 'ring-2 ring-primary ring-offset-1'
+                )}
+              >
+                <span className="font-semibold text-sm flex items-center gap-1">
+                  {item.label}
+                  {isSuggested && (
+                    <span className="text-[10px] px-1 rounded bg-primary text-primary-foreground font-normal">
+                      推荐
+                    </span>
+                  )}
+                </span>
+                <span className="text-[11px] opacity-80">{current.intervals[item.rating]}</span>
+              </button>
+            )
+          })}
         </div>
       )}
     </div>
