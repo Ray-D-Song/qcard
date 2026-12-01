@@ -63,6 +63,11 @@ export interface AgentTurnResult {
   toolCalls: AgentToolCall[]
 }
 
+export interface AiStreamProgress {
+  reasoning: string
+  content: string
+}
+
 export interface AiToolRunner {
   runTurn(
     target: ResolvedAiTarget,
@@ -70,6 +75,16 @@ export interface AiToolRunner {
     tools: AgentToolDefinition[],
     cfAiBinding?: SystemAiConfig['cfAiBinding'],
     options?: { maxTokens?: number }
+  ): Promise<AgentTurnResult>
+  runTurnStream?(
+    target: ResolvedAiTarget,
+    messages: AgentChatMessage[],
+    tools: AgentToolDefinition[],
+    cfAiBinding?: SystemAiConfig['cfAiBinding'],
+    options?: {
+      maxTokens?: number
+      onProgress?: (progress: AiStreamProgress) => void | Promise<void>
+    }
   ): Promise<AgentTurnResult>
 }
 
@@ -446,7 +461,10 @@ function parseToolArgs(raw: unknown): Record<string, unknown> {
   return {}
 }
 
-function extractThinkSnippet(rawText: string): { cleanText: string; reasoning: string } {
+function extractThinkSnippet(
+  rawText: string,
+  options?: { streaming?: boolean }
+): { cleanText: string; reasoning: string } {
   const thinks: string[] = []
   let cleanText = rawText
     .replace(/<(?:think|thinking)>([\s\S]*?)<\/(?:think|thinking)>/gi, (_full, inner: string) => {
@@ -455,16 +473,157 @@ function extractThinkSnippet(rawText: string): { cleanText: string; reasoning: s
     })
     .trim()
 
-  // Handle truncated/unclosed <think> when max_tokens cuts off before </think>
-  const unclosedMatch = cleanText.match(/^<(?:think|thinking)>([\s\S]*)$/i)
+  // Handle truncated/unclosed <think> when streaming or when max_tokens cuts off before </think>
+  const unclosedMatch = cleanText.match(/^\s*<(?:think|thinking)>([\s\S]*)$/i)
   if (unclosedMatch) {
     if (unclosedMatch[1]?.trim()) thinks.push(unclosedMatch[1].trim())
+    cleanText = ''
+  } else if (
+    options?.streaming &&
+    /^\s*<(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?)?)?)?$/i.test(cleanText)
+  ) {
+    // Avoid flashing partial opening <think> tag tokens before the full tag arrives
     cleanText = ''
   }
 
   return {
     cleanText,
     reasoning: thinks.join('\n\n'),
+  }
+}
+
+interface ByteReadableStream {
+  getReader(): {
+    read(): Promise<{ done: boolean; value?: Uint8Array }>
+  }
+}
+
+function isReadableByteStream(val: unknown): val is ByteReadableStream {
+  return Boolean(val && typeof val === 'object' && typeof (val as ByteReadableStream).getReader === 'function')
+}
+
+export async function consumeSseReasoningStream(
+  stream: ByteReadableStream,
+  onProgress?: (progress: AiStreamProgress) => void | Promise<void>
+): Promise<AgentTurnResult> {
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let explicitReasoning = ''
+  let rawContent = ''
+  let lastNotifiedReasoning = ''
+  let lastNotifiedContent = ''
+  let lastNotifyMs = 0
+
+  const maybeNotify = async (force = false) => {
+    const tagSplit = extractThinkSnippet(rawContent, { streaming: !force })
+    const combinedReasoning = [explicitReasoning.trim(), tagSplit.reasoning.trim()]
+      .filter(Boolean)
+      .join('\n\n')
+    const cleanContent = tagSplit.cleanText
+    if (combinedReasoning === lastNotifiedReasoning && cleanContent === lastNotifiedContent) {
+      return
+    }
+    const now = Date.now()
+    const isFirstReasoning = !lastNotifiedReasoning && Boolean(combinedReasoning)
+    const isFirstContent = !lastNotifiedContent && Boolean(cleanContent)
+    if (!force && !isFirstReasoning && !isFirstContent && now - lastNotifyMs < 250) {
+      return
+    }
+    lastNotifyMs = now
+    lastNotifiedReasoning = combinedReasoning
+    lastNotifiedContent = cleanContent
+    await onProgress?.({ reasoning: combinedReasoning, content: cleanContent })
+  }
+
+  const processLine = async (rawLine: string) => {
+    const trimmed = rawLine.trim()
+    if (!trimmed || trimmed.startsWith(':')) return
+    const payloadStr = trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed
+    if (!payloadStr || payloadStr === '[DONE]') return
+
+    let chunk: {
+      response?: string
+      reasoning_content?: string
+      reasoning?: string
+      thinking?: string
+      choices?: Array<{
+        delta?: {
+          content?: string | null
+          reasoning_content?: string | null
+          reasoning?: string | null
+          thinking?: string | null
+        }
+        message?: {
+          content?: string | null
+          reasoning_content?: string | null
+          reasoning?: string | null
+          thinking?: string | null
+        }
+      }>
+    }
+    try {
+      chunk = JSON.parse(payloadStr) as typeof chunk
+    } catch {
+      return
+    }
+
+    const delta = chunk.choices?.[0]?.delta
+    const deltaReasoning =
+      delta?.reasoning_content ??
+      delta?.reasoning ??
+      delta?.thinking ??
+      chunk.reasoning_content ??
+      chunk.reasoning ??
+      chunk.thinking
+    const deltaContent = delta?.content ?? chunk.response
+
+    if (typeof deltaReasoning === 'string' && deltaReasoning.length > 0) {
+      explicitReasoning += deltaReasoning
+    }
+    if (typeof deltaContent === 'string' && deltaContent.length > 0) {
+      rawContent += deltaContent
+    }
+
+    // Fallback if provider only includes full message at stream end
+    const msg = chunk.choices?.[0]?.message
+    if (!delta && msg) {
+      if (!explicitReasoning) {
+        const mr = msg.reasoning_content ?? msg.reasoning ?? msg.thinking
+        if (typeof mr === 'string' && mr) explicitReasoning = mr
+      }
+      if (!rawContent && typeof msg.content === 'string' && msg.content) {
+        rawContent = msg.content
+      }
+    }
+
+    await maybeNotify(false)
+  }
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split(/\r?\n/)
+    buffer = lines.pop() ?? ''
+    for (const line of lines) {
+      await processLine(line)
+    }
+  }
+  buffer += decoder.decode()
+  if (buffer.trim()) {
+    await processLine(buffer)
+  }
+
+  await maybeNotify(true)
+
+  const { cleanText, reasoning } = extractThinkSnippet(rawContent)
+  const finalReasoning = [explicitReasoning.trim(), reasoning.trim()].filter(Boolean).join('\n\n')
+  return {
+    assistantText: cleanText,
+    reasoningSnippet: finalReasoning.slice(0, 240),
+    reasoningText: finalReasoning,
+    toolCalls: [],
   }
 }
 
@@ -532,66 +691,114 @@ function normalizeProviderResponse(resp: unknown): AgentTurnResult {
   }
 }
 
-export const defaultAiToolRunner: AiToolRunner = {
-  async runTurn(target, messages, tools, cfAiBinding, options) {
-    const maxTokens = options?.maxTokens ?? 4096
-    const openAiTools = tools.map((t) => ({
-      type: 'function' as const,
-      function: {
-        name: t.name,
-        description: t.description,
-        parameters: t.parameters,
-      },
-    }))
+function buildOpenAiEndpoint(target: ResolvedAiTarget): { endpoint: string; apiKey: string } {
+  const endpoint =
+    target.kind === 'cloudflare_rest'
+      ? `https://api.cloudflare.com/client/v4/accounts/${target.cfAccountId}/ai/v1/chat/completions`
+      : target.baseUrl!.endsWith('/chat/completions')
+        ? target.baseUrl!
+        : `${target.baseUrl}/chat/completions`
+  const apiKey = (target.kind === 'cloudflare_rest' ? target.cfApiToken : target.apiKey) ?? ''
+  return { endpoint, apiKey }
+}
 
-    if (target.kind === 'cloudflare_binding') {
-      if (!cfAiBinding) throw new Error('Cloudflare AI binding 不可用')
-      const payload: Record<string, unknown> = {
-        messages,
-        max_tokens: maxTokens,
-        temperature: 0.3,
-      }
-      if (openAiTools.length > 0) payload.tools = openAiTools
-      const resp = await cfAiBinding.run(target.model, payload)
-      return normalizeProviderResponse(resp)
-    }
+function toOpenAiTools(tools: AgentToolDefinition[]) {
+  return tools.map((t) => ({
+    type: 'function' as const,
+    function: {
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    },
+  }))
+}
 
-    const endpoint =
-      target.kind === 'cloudflare_rest'
-        ? `https://api.cloudflare.com/client/v4/accounts/${target.cfAccountId}/ai/v1/chat/completions`
-        : target.baseUrl!.endsWith('/chat/completions')
-          ? target.baseUrl!
-          : `${target.baseUrl}/chat/completions`
+async function runSingleAiTurn(
+  target: ResolvedAiTarget,
+  messages: AgentChatMessage[],
+  tools: AgentToolDefinition[],
+  cfAiBinding?: SystemAiConfig['cfAiBinding'],
+  options?: {
+    maxTokens?: number
+    stream?: boolean
+    onProgress?: (progress: AiStreamProgress) => void | Promise<void>
+  }
+): Promise<AgentTurnResult> {
+  const maxTokens = options?.maxTokens ?? 4096
+  const openAiTools = toOpenAiTools(tools)
+  const useStream = Boolean(options?.stream) && openAiTools.length === 0
 
-    const apiKey = target.kind === 'cloudflare_rest' ? target.cfApiToken : target.apiKey
-
-    const reqBody: Record<string, unknown> = {
-      model: target.model,
+  if (target.kind === 'cloudflare_binding') {
+    if (!cfAiBinding) throw new Error('Cloudflare AI binding 不可用')
+    const payload: Record<string, unknown> = {
       messages,
       max_tokens: maxTokens,
       temperature: 0.3,
     }
-    if (openAiTools.length > 0) {
-      reqBody.tools = openAiTools
-      reqBody.tool_choice = 'auto'
+    if (openAiTools.length > 0) payload.tools = openAiTools
+    if (useStream) payload.stream = true
+    const resp = await cfAiBinding.run(target.model, payload)
+    if (useStream && isReadableByteStream(resp)) {
+      return consumeSseReasoningStream(resp, options?.onProgress)
     }
+    return normalizeProviderResponse(resp)
+  }
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify(reqBody),
+  const { endpoint, apiKey } = buildOpenAiEndpoint(target)
+  const reqBody: Record<string, unknown> = {
+    model: target.model,
+    messages,
+    max_tokens: maxTokens,
+    temperature: 0.3,
+  }
+  if (openAiTools.length > 0) {
+    reqBody.tools = openAiTools
+    reqBody.tool_choice = 'auto'
+  }
+  if (useStream) {
+    reqBody.stream = true
+  }
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(reqBody),
+  })
+
+  if (!res.ok) {
+    // Some OpenAI-compatible gateways reject stream=true; fallback transparently to non-stream
+    if (useStream && (res.status === 400 || res.status === 422)) {
+      return runSingleAiTurn(target, messages, tools, cfAiBinding, { maxTokens, stream: false })
+    }
+    const errText = await res.text()
+    throw new Error(`AI 服务请求失败 (${res.status}): ${errText}`)
+  }
+
+  const contentType = res.headers.get('content-type') || ''
+  if (useStream && contentType.includes('text/event-stream') && res.body && isReadableByteStream(res.body)) {
+    return consumeSseReasoningStream(res.body, options?.onProgress)
+  }
+
+  const json = await res.json()
+  return normalizeProviderResponse(json)
+}
+
+export const defaultAiToolRunner: AiToolRunner = {
+  runTurn(target, messages, tools, cfAiBinding, options) {
+    return runSingleAiTurn(target, messages, tools, cfAiBinding, {
+      maxTokens: options?.maxTokens,
+      stream: false,
     })
-
-    if (!res.ok) {
-      const errText = await res.text()
-      throw new Error(`AI 服务请求失败 (${res.status}): ${errText}`)
-    }
-
-    const json = await res.json()
-    return normalizeProviderResponse(json)
+  },
+  runTurnStream(target, messages, tools, cfAiBinding, options) {
+    return runSingleAiTurn(target, messages, tools, cfAiBinding, {
+      maxTokens: options?.maxTokens,
+      stream: true,
+      onProgress: options?.onProgress,
+    })
   },
 }
 
@@ -1843,6 +2050,7 @@ export async function aiFollowUpQuestionChat(options: {
   }
   contextChunks: KnowledgeChunkItem[]
   history: Array<{ role: 'user' | 'assistant'; content: string; imageDataUris?: string[] }>
+  onProgress?: (progress: AiStreamProgress) => void | Promise<void>
 }): Promise<{ reply: string; reasoning?: string }> {
   const runner = options.runner ?? defaultAiToolRunner
   const excerpt = options.contextChunks
@@ -1911,16 +2119,26 @@ ${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
 
   const messages: AgentChatMessage[] = [{ role: 'system', content: systemPrompt }, ...chatMessages]
 
-  const result = await runner.runTurn(options.target, messages, [], options.cfAiBinding, {
-    maxTokens: 8192,
-  })
+  const runFollowUpTurn = (turnMessages: AgentChatMessage[], maxTokens: number, fixedReasoning?: string) =>
+    options.onProgress && runner.runTurnStream
+      ? runner.runTurnStream(options.target, turnMessages, [], options.cfAiBinding, {
+          maxTokens,
+          onProgress: (p) =>
+            options.onProgress?.({
+              reasoning: fixedReasoning ?? p.reasoning,
+              content: p.content,
+            }),
+        })
+      : runner.runTurn(options.target, turnMessages, [], options.cfAiBinding, { maxTokens })
+
+  const result = await runFollowUpTurn(messages, 8192)
   let reply = result.assistantText.trim()
   let reasoning = (result.reasoningText ?? result.reasoningSnippet ?? '').trim()
 
   // If thinking tokens exhausted the first turn before outputting final text, prompt once for direct final answer
   if (!reply && reasoning) {
-    const summaryTurn = await runner.runTurn(
-      options.target,
+    await options.onProgress?.({ reasoning, content: '' })
+    const summaryTurn = await runFollowUpTurn(
       [
         ...messages,
         {
@@ -1932,9 +2150,8 @@ ${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
           content: '请直接根据以上分析，用清晰简洁的简体中文给出最终解答正文，不需要再输出思考过程。',
         },
       ],
-      [],
-      options.cfAiBinding,
-      { maxTokens: 2048 }
+      2048,
+      reasoning
     )
     reply = summaryTurn.assistantText.trim()
     if (!reply) {

@@ -508,28 +508,69 @@ export async function executeChatAgentJob(
       })
     )
 
-    const result = await stepExec.do('chat-agent-turn', () =>
-      aiFollowUpQuestionChat({
-        target,
-        cfAiBinding: ai.cfAiBinding,
-        runner: aiToolRunner,
-        projectTitle: project?.title ?? '学习项目',
-        question: {
-          conceptName: question.conceptName,
-          questionType: question.questionType,
-          prompt: question.prompt,
-          options: JSON.parse(question.optionsJson || '[]') as string[],
-          correctAnswer: question.correctAnswer,
-          userAnswer: question.userAnswer ?? '',
-          userImageDataUris: questionAnswerImages.map((r) => r.dataUri),
-          isCorrect: Boolean(question.isCorrect),
-          aiGradingNote: question.aiGradingNote ?? '',
-          explanation: question.explanation ?? '',
-        },
-        contextChunks,
-        history: resolvedHistory,
-      })
-    )
+    const result = await stepExec.do('chat-agent-turn', async () => {
+      let lastFlushedAt = 0
+      let lastReasoning = ''
+      let lastContent = ''
+      let flushChain = Promise.resolve()
+
+      const queueProgressFlush = (progress: { reasoning: string; content: string }) => {
+        if (progress.reasoning === lastReasoning && progress.content === lastContent) return
+        const now = Date.now()
+        const isFirstReasoning = !lastReasoning && Boolean(progress.reasoning)
+        const isFirstContent = !lastContent && Boolean(progress.content)
+        if (!isFirstReasoning && !isFirstContent && now - lastFlushedAt < 600) return
+
+        lastFlushedAt = now
+        lastReasoning = progress.reasoning
+        lastContent = progress.content
+        flushChain = flushChain
+          .then(async () => {
+            await db
+              .update(questionChatMessages)
+              .set({
+                reasoning: progress.reasoning,
+                content: progress.content,
+                updatedAt: nowIso(),
+              })
+              .where(
+                and(
+                  eq(questionChatMessages.id, pendingMsg.id),
+                  eq(questionChatMessages.status, 'generating')
+                )
+              )
+          })
+          .catch(() => {
+            // Best-effort live progress update; final result write below is authoritative
+          })
+      }
+
+      try {
+        return await aiFollowUpQuestionChat({
+          target,
+          cfAiBinding: ai.cfAiBinding,
+          runner: aiToolRunner,
+          projectTitle: project?.title ?? '学习项目',
+          question: {
+            conceptName: question.conceptName,
+            questionType: question.questionType,
+            prompt: question.prompt,
+            options: JSON.parse(question.optionsJson || '[]') as string[],
+            correctAnswer: question.correctAnswer,
+            userAnswer: question.userAnswer ?? '',
+            userImageDataUris: questionAnswerImages.map((r) => r.dataUri),
+            isCorrect: Boolean(question.isCorrect),
+            aiGradingNote: question.aiGradingNote ?? '',
+            explanation: question.explanation ?? '',
+          },
+          contextChunks,
+          history: resolvedHistory,
+          onProgress: queueProgressFlush,
+        })
+      } finally {
+        await flushChain
+      }
+    })
 
     await db
       .update(questionChatMessages)

@@ -3,7 +3,7 @@ import { unzipSync, zipSync } from 'fflate'
 import { describe, expect, it } from 'vitest'
 import { createNodeDeps, getNodeSqlJs } from '../src/adapters/node.js'
 import { createApp } from '../src/app.js'
-import type { AgentContentPart, AiToolRunner } from '../src/services/ai.js'
+import { type AgentContentPart, type AiToolRunner, consumeSseReasoningStream } from '../src/services/ai.js'
 import { parseDocxToMarkdown } from '../src/services/document-parser.js'
 
 function contentToString(content: string | null | undefined | AgentContentPart[]): string {
@@ -1082,5 +1082,159 @@ describe('QCard POC End-to-End', () => {
       }),
     })
     expect(blockedChatRes.status).toBe(400)
+  })
+
+  it('streams live reasoning and partial content to DB while ChatWorkflow is generating', async () => {
+    // 1. Verify SSE parser handles OpenAI delta.reasoning_content and Workers AI <think> streams
+    const encoder = new TextEncoder()
+    const sseBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            'data: {"choices":[{"delta":{"reasoning_content":"第一步分析题干；"}}]}\n\n'
+          )
+        )
+        controller.enqueue(
+          encoder.encode(
+            'data: {"choices":[{"delta":{"reasoning_content":"第二步检查边界。"}}]}\n\n'
+          )
+        )
+        controller.enqueue(
+          encoder.encode('data: {"choices":[{"delta":{"content":"最终解答正文"}}]}\n\n')
+        )
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+        controller.close()
+      },
+    })
+    const progressEvents: Array<{ reasoning: string; content: string }> = []
+    const parsedOpenAi = await consumeSseReasoningStream(sseBody, (p) => {
+      progressEvents.push({ ...p })
+    })
+    expect(parsedOpenAi.reasoningText).toBe('第一步分析题干；第二步检查边界。')
+    expect(parsedOpenAi.assistantText).toBe('最终解答正文')
+    expect(progressEvents.length).toBeGreaterThanOrEqual(2)
+    expect(progressEvents[0]!.reasoning).toContain('第一步分析题干')
+
+    const cfThinkBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"response":"<thi"}\n\n'))
+        controller.enqueue(encoder.encode('data: {"response":"nk>内部推理过程"}\n\n'))
+        controller.enqueue(encoder.encode('data: {"response":"</think>真实结论"}\n\n'))
+        controller.close()
+      },
+    })
+    const cfEvents: Array<{ reasoning: string; content: string }> = []
+    const parsedCf = await consumeSseReasoningStream(cfThinkBody, (p) => {
+      cfEvents.push({ ...p })
+    })
+    expect(parsedCf.reasoningText).toBe('内部推理过程')
+    expect(parsedCf.assistantText).toBe('真实结论')
+    // Ensure partial "<thi" tag never leaked into streaming content
+    expect(cfEvents.some((e) => e.content.includes('<thi'))).toBe(false)
+
+    // 2. Verify live GET /messages exposes partial reasoning while status is still 'generating'
+    let releaseChatTurn!: () => void
+    const chatTurnGate = new Promise<void>((resolve) => {
+      releaseChatTurn = resolve
+    })
+    let firstProgressFlushed!: () => void
+    const firstProgressReady = new Promise<void>((resolve) => {
+      firstProgressFlushed = resolve
+    })
+
+    const baseRunner = createMockToolRunner()
+    const streamingRunner: AiToolRunner = {
+      runTurn: baseRunner.runTurn,
+      async runTurnStream(_target, _messages, _tools, _cf, options) {
+        await options?.onProgress?.({ reasoning: '正在推导半加器 S 表达式...', content: '' })
+        firstProgressFlushed()
+        await chatTurnGate
+        await options?.onProgress?.({
+          reasoning: '正在推导半加器 S 表达式...\n化简完成。',
+          content: 'S 与 Co 都正确时需要符合化简规范。',
+        })
+        return {
+          assistantText: 'S 与 Co 都正确时需要符合化简规范。',
+          reasoningSnippet: '正在推导半加器 S 表达式...',
+          reasoningText: '正在推导半加器 S 表达式...\n化简完成。',
+          toolCalls: [],
+        }
+      },
+    }
+
+    const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
+    const app = createApp(deps, { aiRunner: streamingRunner })
+
+    const reg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'stream@qcard.dev', name: 'Streamer', password: 'password123' }),
+    })
+    const cookie = extractCookie(reg)
+
+    const projRes = await app.request('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: 'Stream Test' }),
+    })
+    const { project } = (await projRes.json()) as { project: { id: string } }
+
+    const mdForm = new FormData()
+    mdForm.append('files', new File(['# 共识机制\n\nRaft 与共识机制基础。'], 'raft.md', { type: 'text/markdown' }))
+    const docRes = await app.request(`/api/projects/${project.id}/documents`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: mdForm,
+    })
+    expect(docRes.status).toBe(201)
+
+    const qRes = await app.request(`/api/projects/${project.id}/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ mode: 'diagnostic', questionCount: 3 }),
+    })
+    expect(qRes.status).toBe(202)
+    const { session } = (await qRes.json()) as { session: { id: string } }
+    const ready = await waitForQuizReady(app, session.id, cookie)
+    const qId = ready.questions[0]!.id
+
+    const subRes = await app.request(`/api/quizzes/${session.id}/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ answers: [{ questionId: qId, userAnswer: 'test' }] }),
+    })
+    expect(subRes.status).toBe(202)
+    await waitForQuizStatus(app, session.id, cookie, 'grading')
+
+    const chatRes = await app.request(`/api/quizzes/questions/${qId}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        messages: [{ role: 'user', content: '没化简也算错吗？' }],
+      }),
+    })
+    expect(chatRes.status).toBe(202)
+    const { assistantMessage } = (await chatRes.json()) as { assistantMessage: { id: string } }
+
+    await firstProgressReady
+    // Give the serialized D1 flush promise a tick to settle while stream is still paused
+    await new Promise((r) => setTimeout(r, 40))
+
+    const liveRes = await app.request(`/api/quizzes/questions/${qId}/messages`, {
+      headers: { Cookie: cookie },
+    })
+    expect(liveRes.status).toBe(200)
+    const liveData = (await liveRes.json()) as {
+      messages: Array<{ id: string; status: string; reasoning: string; content: string }>
+    }
+    const liveAssistant = liveData.messages.find((m) => m.id === assistantMessage.id)
+    expect(liveAssistant?.status).toBe('generating')
+    expect(liveAssistant?.reasoning).toContain('正在推导半加器 S 表达式')
+
+    releaseChatTurn()
+    const finished = await waitForChatReply(app, qId, assistantMessage.id, cookie)
+    expect(finished.status).toBe('completed')
+    expect(finished.reasoning).toContain('化简完成')
+    expect(finished.content).toContain('符合化简规范')
   })
 })

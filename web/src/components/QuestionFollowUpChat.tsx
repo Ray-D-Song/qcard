@@ -83,9 +83,10 @@ function MarkdownText() {
   )
 }
 
-function ReasoningBlock({ text }: ReasoningMessagePartProps) {
+function ReasoningBlock({ text, status }: ReasoningMessagePartProps) {
   const [expanded, setExpanded] = React.useState(false)
   if (!text?.trim()) return null
+  const isStreaming = status?.type === 'running'
 
   return (
     <div className="mb-1.5 rounded-lg border border-border/70 bg-background/70">
@@ -96,8 +97,8 @@ function ReasoningBlock({ text }: ReasoningMessagePartProps) {
         className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
       >
         <span className="flex items-center gap-1.5">
-          <Brain className="h-3 w-3 text-primary/80 shrink-0" />
-          <span>思考过程</span>
+          <Brain className={cn('h-3 w-3 text-primary/80 shrink-0', isStreaming && 'animate-pulse')} />
+          <span>{isStreaming ? '思考过程中（点击展开）' : '思考过程'}</span>
           <span className="text-[10px] font-normal text-muted-foreground/80">
             ({text.trim().length} 字)
           </span>
@@ -160,10 +161,13 @@ function convertToThreadMessage(m: QuestionChatMessageItem): ThreadMessageLike {
   }
 
   if (m.status === 'generating') {
+    const parts: Array<{ type: 'reasoning'; text: string } | { type: 'text'; text: string }> = []
+    if (m.reasoning) parts.push({ type: 'reasoning', text: m.reasoning })
+    if (m.content) parts.push({ type: 'text', text: m.content })
     return {
       id: m.id,
       role: 'assistant',
-      content: [],
+      content: parts,
       status: { type: 'running' },
     }
   }
@@ -493,17 +497,26 @@ function QuestionFollowUpBody({
                   </div>
                 ) : (
                   <div className="max-w-[92%] rounded-2xl rounded-bl-sm border bg-secondary/50 text-foreground px-3.5 py-2.5 shadow-xs space-y-1.5">
-                    {rawMsg?.status === 'generating' ? (
+                    {rawMsg?.status === 'generating' && (
                       <div className="space-y-1 py-0.5">
                         <div className="flex items-center gap-2 text-xs font-medium text-foreground">
                           <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />
-                          <span>AI 助教正在后台深度思考... · {elapsedSec}s</span>
+                          <span>
+                            {rawMsg.content?.trim()
+                              ? `AI 助教正在输出回复... · ${elapsedSec}s`
+                              : rawMsg.reasoning?.trim()
+                                ? `AI 助教正在深度思考... · ${elapsedSec}s`
+                                : `AI 助教正在后台深度思考... · ${elapsedSec}s`}
+                          </span>
                         </div>
-                        <p className="text-[11px] text-muted-foreground">
-                          已提交持久工作流执行，刷新或收起对话框后可恢复结果
-                        </p>
+                        {!rawMsg.reasoning?.trim() && !rawMsg.content?.trim() && (
+                          <p className="text-[11px] text-muted-foreground">
+                            已提交持久工作流执行，刷新或收起对话框后可恢复结果
+                          </p>
+                        )}
                       </div>
-                    ) : rawMsg?.status === 'failed' ? (
+                    )}
+                    {rawMsg?.status === 'failed' ? (
                       <div className="space-y-2 py-0.5">
                         <div className="text-xs text-destructive leading-relaxed break-words">
                           {rawMsg.errorMessage || '请求失败，请检查 AI 配置后重试。'}
