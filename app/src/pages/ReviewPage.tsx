@@ -6,6 +6,7 @@ import type { CardAnswerEvaluationResult, ReviewRating } from '@qcard/shared';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Platform,
   Pressable,
   ScrollView,
@@ -25,6 +26,7 @@ import {
   Play,
   RotateCcw,
   Sparkles,
+  Trash2,
   XCircle,
 } from 'lucide-react-native';
 import { AnkiReviewHistory } from '~/components/AnkiReviewHistory';
@@ -96,6 +98,7 @@ export function ReviewPage() {
   const [cardShownAt, setCardShownAt] = useState(() => Date.now());
   const [loading, setLoading] = useState(() => cachedQueue === undefined);
   const [submitting, setSubmitting] = useState(false);
+  const [deletingCard, setDeletingCard] = useState(false);
 
   const [userAnswer, setUserAnswer] = useState('');
   const [userImages, setUserImages] = useState<string[]>([]);
@@ -289,6 +292,44 @@ export function ReviewPage() {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleDeleteCurrentCard = () => {
+    if (!current || submitting || deletingCard) return;
+    const targetCard = current;
+    const performDelete = async () => {
+      setDeletingCard(true);
+      try {
+        await api.deleteCard(targetCard.id);
+        setQueue((prev) => {
+          const next = prev.filter((c) => c.id !== targetCard.id);
+          setCached(cacheKey, next);
+          return next;
+        });
+        setTotalInitial((prev) => Math.max(0, prev - 1));
+        invalidateCached('projects');
+        invalidateCached('reviewHistory:all');
+        invalidateCached(`reviewHistory:${targetCard.projectId}`);
+        invalidateCached(`project:${targetCard.projectId}`);
+        invalidateCached(`review:${targetCard.projectId}:due`);
+        invalidateCached(`review:${targetCard.projectId}:all`);
+        invalidateCached(cacheKey === 'review:all:due' ? 'review:all:all' : 'review:all:due');
+        resetCardInteraction();
+        void refreshDueCount();
+      } finally {
+        setDeletingCard(false);
+      }
+    };
+
+    const msg = `确定永久删除「${targetCard.conceptName}」这张记忆卡吗？`;
+    if (Platform.OS === 'web') {
+      if (window.confirm(msg)) void performDelete();
+      return;
+    }
+    Alert.alert('删除卡片', msg, [
+      { text: '取消', style: 'cancel' },
+      { text: '删除', style: 'destructive', onPress: () => void performDelete() },
+    ]);
   };
 
   const toggleDesktopChat = (nextOpen?: boolean) => {
@@ -577,10 +618,12 @@ export function ReviewPage() {
 
   if (loading) {
     return (
-      <View className="flex-1 bg-background p-6 max-w-xl self-center w-full gap-4">
-        <Skeleton className="h-5 w-44" />
-        <Skeleton className="h-2.5 w-full rounded-full" />
-        <Skeleton className="h-72 w-full rounded-2xl" />
+      <View className="flex-1 bg-background">
+        <View className="p-6 max-w-xl self-center w-full gap-4">
+          <Skeleton className="h-5 w-44" />
+          <Skeleton className="h-2.5 w-full rounded-full" />
+          <Skeleton className="h-72 w-full rounded-2xl" />
+        </View>
       </View>
     );
   }
@@ -800,19 +843,30 @@ export function ReviewPage() {
 
           {/* Main Flashcard */}
           <Card>
-            <Pressable
-              onPress={() => {
-                if (mode === 'recite' && !flipped) setFlipped(true);
-              }}
-            >
-              <CardContent className="p-6 min-h-[260px] justify-between gap-5">
-                <View className="flex-row items-center justify-between gap-2">
-                  <Badge variant="outline">{current.conceptName}</Badge>
+            <CardContent className="p-6 min-h-[260px] justify-between gap-5">
+              <View className="flex-row items-center justify-between gap-2">
+                <Badge variant="outline">{current.conceptName}</Badge>
+                <View className="flex-row items-center gap-1.5">
                   <Badge variant="secondary">
                     {current.cardType === 'cloze' ? 'Cloze' : '问答'}
                   </Badge>
+                  <Pressable
+                    disabled={submitting || deletingCard}
+                    onPress={handleDeleteCurrentCard}
+                    accessibilityLabel="删除当前卡片"
+                    className="p-1.5 rounded-lg active:bg-red-50 dark:active:bg-red-950/40"
+                  >
+                    <Trash2 size={15} color="#94a3b8" />
+                  </Pressable>
                 </View>
+              </View>
 
+              <Pressable
+                className="flex-1 justify-between gap-5"
+                onPress={() => {
+                  if (mode === 'recite' && !flipped) setFlipped(true);
+                }}
+              >
                 <View className="gap-5 my-auto">
                   <RichContent
                     text={current.front}
@@ -834,8 +888,8 @@ export function ReviewPage() {
                     <Text className="text-xs text-muted-foreground">点击卡片显示答案</Text>
                   </View>
                 )}
-              </CardContent>
-            </Pressable>
+              </Pressable>
+            </CardContent>
           </Card>
 
           {/* AI Evaluation Input */}

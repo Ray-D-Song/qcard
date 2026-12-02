@@ -437,11 +437,11 @@ export function SettingsPage() {
             setLoggingOut(true);
             void logout().finally(() => setLoggingOut(false));
           }}
-          className="border-red-200 dark:border-red-900/70 bg-card active:bg-red-50 dark:active:bg-red-950/30"
+          className="border-red-200 bg-red-50/70 active:bg-red-100/80 dark:border-red-800/60 dark:bg-red-950/40 dark:active:bg-red-950/70"
         >
           <View className="flex-row items-center gap-2">
-            <LogOut size={16} color="#dc2626" />
-            <Text className="text-sm font-medium text-destructive">
+            <LogOut size={16} color={isDarkColorScheme ? '#f87171' : '#dc2626'} />
+            <Text className="text-sm font-medium text-red-600 dark:text-red-400">
               {loggingOut ? '正在退出...' : '退出登录'}
             </Text>
           </View>

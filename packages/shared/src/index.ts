@@ -313,6 +313,35 @@ export const QuestionFollowUpInputSchema = z.object({
 })
 export type QuestionFollowUpInput = z.infer<typeof QuestionFollowUpInputSchema>
 
+export const ChatCreatedCardSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  projectTitle: z.string(),
+  conceptName: z.string(),
+  cardType: CardTypeSchema,
+  front: z.string(),
+  back: z.string(),
+})
+export type ChatCreatedCardSummary = z.infer<typeof ChatCreatedCardSchema>
+
+export const CreateChatThreadInputSchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  projectId: z.string().min(1).nullable().optional().default(null),
+})
+export type CreateChatThreadInput = z.infer<typeof CreateChatThreadInputSchema>
+
+export const UpdateChatThreadInputSchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  projectId: z.string().min(1).nullable().optional(),
+})
+export type UpdateChatThreadInput = z.infer<typeof UpdateChatThreadInputSchema>
+
+export const SendGlobalChatInputSchema = z.object({
+  projectId: z.string().min(1).nullable().optional(),
+  messages: z.array(QuestionFollowUpMessageSchema).min(1).max(40),
+})
+export type SendGlobalChatInput = z.infer<typeof SendGlobalChatInputSchema>
+
 export function computeConceptStatus(mastery: number, attempts: number): ConceptStatus {
   if (attempts === 0) return 'unassessed'
   if (mastery < 55) return 'weak'

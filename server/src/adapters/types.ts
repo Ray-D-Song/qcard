@@ -55,10 +55,11 @@ export interface GradeJobParams {
 }
 
 export interface ChatJobParams {
-  targetType?: 'question' | 'card'
+  targetType?: 'question' | 'card' | 'global'
   assistantMessageId: string
   questionId?: string
   cardId?: string
+  threadId?: string
   userId: string
 }
 

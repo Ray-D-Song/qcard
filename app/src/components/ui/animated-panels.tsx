@@ -9,6 +9,8 @@ import {
   type ViewStyle,
   View,
 } from 'react-native';
+import { useColorScheme } from '~/hooks/useColorScheme';
+import { NAV_THEME } from '~/lib/constants';
 
 interface DockedSidePanelProps {
   open: boolean;
@@ -74,13 +76,20 @@ export function DockedSidePanel({
 
   return (
     <Animated.View
-      style={{ width: panelWidth, opacity: anim, overflow: 'hidden' }}
-      className="border-l border-border bg-card h-full shrink-0"
+      style={{
+        width: panelWidth,
+        opacity: anim,
+        overflow: 'hidden',
+        height: '100%',
+        flexShrink: 0,
+      }}
     >
       <Animated.View
         style={{ width, height: '100%', transform: [{ translateX }] }}
       >
-        {open ? children : lastChildrenRef.current}
+        <View className="flex-1 border-l border-border bg-card">
+          {open ? children : lastChildrenRef.current}
+        </View>
       </Animated.View>
     </Animated.View>
   );
@@ -103,6 +112,8 @@ export function SlideSheetModal({
   contentStyle,
 }: SlideSheetModalProps) {
   const isWeb = Platform.OS === 'web';
+  const { isDarkColorScheme } = useColorScheme();
+  const sheetBg = isDarkColorScheme ? NAV_THEME.dark.background : NAV_THEME.light.background;
   const [mounted, setMounted] = useState(visible);
   const mountedRef = useRef(visible);
   const anim = useRef(new Animated.Value(visible ? 1 : 0)).current;
@@ -170,28 +181,43 @@ export function SlideSheetModal({
       animationType="none"
       onRequestClose={onRequestClose}
     >
-      <View className="flex-1 justify-end">
+      <View
+        style={{ width: '100%', height: '100%', position: 'relative' }}
+        className="flex-1"
+      >
         <Animated.View
-          style={{ opacity: anim }}
-          className="absolute inset-0 bg-black/45"
+          style={{
+            position: 'absolute',
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            opacity: anim,
+          }}
         >
           <Pressable
-            className="flex-1"
+            className="flex-1 bg-black/45"
             onPress={onRequestClose}
             accessibilityLabel="关闭抽屉"
           />
         </Animated.View>
         <Animated.View
-          className="flex-1 bg-background"
-          style={[
-            contentStyle,
-            {
-              opacity: anim,
-              transform: [{ translateY }],
-            },
-          ]}
+          style={{
+            width: '100%',
+            height: '100%',
+            opacity: anim,
+            transform: [{ translateY }],
+          }}
         >
-          {visible ? children : lastChildrenRef.current}
+          <View
+            className="flex-1 bg-background"
+            style={[
+              { width: '100%', height: '100%', backgroundColor: sheetBg, overflow: 'hidden' },
+              contentStyle,
+            ]}
+          >
+            {visible ? children : lastChildrenRef.current}
+          </View>
         </Animated.View>
       </View>
     </Modal>

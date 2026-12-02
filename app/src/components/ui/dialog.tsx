@@ -99,30 +99,48 @@ function DialogContent({
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         className="flex-1 justify-center items-center p-4"
       >
-        <Animated.View style={{ opacity: anim }} className="absolute inset-0 bg-black/50">
+        <Animated.View
+          style={{
+            position: 'absolute',
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            opacity: anim,
+          }}
+        >
           <Pressable
-            className="flex-1"
+            className="flex-1 bg-black/50"
             onPress={() => onOpenChange(false)}
             accessibilityLabel="关闭弹窗"
           />
         </Animated.View>
         <Animated.View
-          style={{ opacity: anim, transform: [{ scale }] }}
-          className={cn(
-            'w-full max-w-lg max-h-[88%] rounded-2xl border border-border bg-card p-5 shadow-xl',
-            className
-          )}
+          style={{
+            width: '100%',
+            maxWidth: 512,
+            maxHeight: '88%',
+            opacity: anim,
+            transform: [{ scale }],
+          }}
         >
-          <Pressable
-            onPress={() => onOpenChange(false)}
-            className="absolute right-3.5 top-3.5 z-10 p-1.5 rounded-lg web:hover:bg-secondary"
-            accessibilityLabel="关闭"
+          <View
+            className={cn(
+              'w-full max-h-full rounded-2xl border border-border bg-card p-5 shadow-xl',
+              className
+            )}
           >
-            <X size={18} color="#64748b" />
-          </Pressable>
-          <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-            <View className="gap-4 pr-1">{open ? children : lastChildrenRef.current}</View>
-          </ScrollView>
+            <Pressable
+              onPress={() => onOpenChange(false)}
+              className="absolute right-3.5 top-3.5 z-10 p-1.5 rounded-lg web:hover:bg-secondary"
+              accessibilityLabel="关闭"
+            >
+              <X size={18} color="#64748b" />
+            </Pressable>
+            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+              <View className="gap-4 pr-1">{open ? children : lastChildrenRef.current}</View>
+            </ScrollView>
+          </View>
         </Animated.View>
       </KeyboardAvoidingView>
     </Modal>

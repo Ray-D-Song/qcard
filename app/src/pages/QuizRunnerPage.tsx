@@ -316,10 +316,12 @@ export function QuizRunnerPage() {
 
   if (loading) {
     return (
-      <View className="flex-1 bg-background p-6 max-w-2xl self-center w-full gap-4">
-        <Skeleton className="h-5 w-28" />
-        <Skeleton className="h-24 w-full rounded-xl" />
-        <Skeleton className="h-56 w-full rounded-xl" />
+      <View className="flex-1 bg-background">
+        <View className="p-6 max-w-2xl self-center w-full gap-4">
+          <Skeleton className="h-5 w-28" />
+          <Skeleton className="h-24 w-full rounded-xl" />
+          <Skeleton className="h-56 w-full rounded-xl" />
+        </View>
       </View>
     );
   }

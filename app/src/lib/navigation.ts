@@ -3,6 +3,7 @@ import type { LinkingOptions, NavigatorScreenParams } from '@react-navigation/na
 export type MainTabParamList = {
   Projects: undefined;
   Review: { projectId?: string; scope?: 'due' | 'all' | 'mixed' } | undefined;
+  Chat: { threadId?: string } | undefined;
   Settings: undefined;
 };
 
@@ -28,6 +29,7 @@ export const WEB_LINKING: LinkingOptions<RootStackParamList> = {
         screens: {
           Projects: '',
           Review: 'review',
+          Chat: 'chat',
           Settings: 'settings',
         },
       },

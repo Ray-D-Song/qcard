@@ -2988,4 +2988,230 @@ describe('QCard POC End-to-End', () => {
     expect(prefOff.capabilities.followUpSuggestionsEnabled).toBe(false)
     expect(prefOff.capabilities.systemFollowUpSuggestionsEnabled).toBe(true)
   })
+
+  it('supports standalone Chat across global/project knowledge bases and dynamic Anki flashcard creation', async () => {
+    const baseRunner = createMockToolRunner()
+    const capturedScopes: Array<{ sectionResult: string; toolNames: string[] }> = []
+
+    const runner: AiToolRunner = {
+      async runTurn(target, messages, tools, options) {
+        const sys = contentToString(messages[0]?.content as string | AgentContentPart[] | undefined)
+        const last = messages[messages.length - 1]
+        if (sys.includes('推荐提问生成器')) {
+          return {
+            assistantText: '对比这两门课的核心概念\n制作两张 Anki 记忆卡\n总结最容易出错的条件',
+            reasoningSnippet: '',
+            toolCalls: [],
+          }
+        }
+        if (sys.includes('学习问答与制卡助手')) {
+          const toolNames = (tools ?? []).map((t) => t.name)
+          if (last?.role === 'user') {
+            const uText = contentToString(last.content)
+            if (uText.includes('制卡') || uText.includes('卡片')) {
+              return {
+                assistantText: '',
+                reasoningSnippet: '',
+                toolCalls: [
+                  {
+                    id: 'tc-list-k',
+                    name: 'list_knowledge_sections',
+                    arguments: {},
+                  },
+                ],
+              }
+            }
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [{ id: 'tc-list-only', name: 'list_knowledge_sections', arguments: {} }],
+            }
+          }
+          if (last?.role === 'tool' && last.name === 'list_knowledge_sections') {
+            const sectionText = contentToString(last.content)
+            capturedScopes.push({ sectionResult: sectionText, toolNames })
+            // Check whether user asked to make flashcards
+            const userAsk = contentToString(messages.find((m) => m.role === 'user')?.content)
+            if (userAsk.includes('制卡') || userAsk.includes('卡片')) {
+              const targetProjMatch = sectionText.match(/项目：高数/)
+              return {
+                assistantText: '',
+                reasoningSnippet: '',
+                toolCalls: [
+                  {
+                    id: 'tc-mk-card',
+                    name: 'create_flashcard',
+                    arguments: {
+                      ...(targetProjMatch ? { projectTitle: '高数' } : {}),
+                      conceptName: '泰勒展开余项',
+                      cardType: 'cloze',
+                      front: '函数在 $x_0$ 处的泰勒展开皮亚诺余项为 {{c1::o((x-x_0)^n)}}。',
+                      back: '皮亚诺余项表示比 $(x-x_0)^n$ 更高阶的无穷小。',
+                      tags: ['高数', '微积分'],
+                    },
+                  },
+                ],
+              }
+            }
+            return {
+              assistantText: '已完成全局知识库检索（覆盖数电与高数）。',
+              reasoningSnippet: '检索跨项目资料完成',
+              toolCalls: [],
+            }
+          }
+          if (last?.role === 'tool' && last.name === 'create_flashcard') {
+            return {
+              assistantText: '已为你制作 1 张关于「泰勒展开余项」的 Anki 填空卡并存入项目。',
+              reasoningSnippet: '调用制卡工具完成',
+              toolCalls: [],
+            }
+          }
+          return { assistantText: '好的', reasoningSnippet: '', toolCalls: [] }
+        }
+        return baseRunner.runTurn(target, messages, tools, options)
+      },
+      async runTurnStream(target, messages, tools, cfAiBinding, options) {
+        const res = await this.runTurn(target, messages, tools, cfAiBinding, options)
+        if (res.assistantText) {
+          await options?.onProgress?.({
+            content: res.assistantText,
+            reasoning: res.reasoningSnippet,
+          })
+        }
+        return res
+      },
+    }
+
+    const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
+    const app = createApp(deps, { aiRunner: runner })
+
+    const reg1 = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'chat1@example.com', name: 'ChatUser1', password: 'password123' }),
+    })
+    const cookie1 = extractCookie(reg1)
+
+    const reg2 = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'chat2@example.com', name: 'ChatUser2', password: 'password123' }),
+    })
+    const cookie2 = extractCookie(reg2)
+
+    // Create 2 projects with docs under user 1
+    const p1 = (
+      (await (
+        await app.request('/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+          body: JSON.stringify({ title: '数电' }),
+        })
+      ).json()) as { project: { id: string } }
+    ).project
+    const f1 = new FormData()
+    f1.append('files', new File(['# 卡诺图\n卡诺图用于化简逻辑函数。'], 'digital.md', { type: 'text/markdown' }))
+    await app.request(`/api/projects/${p1.id}/documents`, { method: 'POST', headers: { Cookie: cookie1 }, body: f1 })
+
+    const p2 = (
+      (await (
+        await app.request('/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+          body: JSON.stringify({ title: '高数' }),
+        })
+      ).json()) as { project: { id: string } }
+    ).project
+    const f2 = new FormData()
+    f2.append('files', new File(['# 泰勒展开\n皮亚诺余项为 o((x-x0)^n)。'], 'calculus.md', { type: 'text/markdown' }))
+    await app.request(`/api/projects/${p2.id}/documents`, { method: 'POST', headers: { Cookie: cookie1 }, body: f2 })
+
+    // Create default global thread (projectId: null)
+    const tCreateRes = await app.request('/api/chat/threads', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({}),
+    })
+    expect(tCreateRes.status).toBe(201)
+    const { thread } = (await tCreateRes.json()) as { thread: { id: string; projectId: string | null } }
+    expect(thread.projectId).toBeNull()
+
+    // Upload image via standalone chat asset route & verify tenant isolation
+    const imgForm = new FormData()
+    imgForm.append('file', new File([new Uint8Array([137, 80, 78, 71])], 'note.png', { type: 'image/png' }))
+    const assetUp = await app.request('/api/chat/assets', { method: 'POST', headers: { Cookie: cookie1 }, body: imgForm })
+    expect(assetUp.status).toBe(201)
+    const { asset } = (await assetUp.json()) as { asset: { url: string } }
+    expect((await app.request(asset.url, { headers: { Cookie: cookie2 } })).status).toBe(404)
+
+    // Tenant isolation on thread messages
+    expect(
+      (await app.request(`/api/chat/threads/${thread.id}/messages`, { headers: { Cookie: cookie2 } })).status
+    ).toBe(404)
+
+    // Global chat message -> sees BOTH projects + creates Anki card into 高数
+    const sendGlobal = await app.request(`/api/chat/threads/${thread.id}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({
+        projectId: null,
+        messages: [{ role: 'user', content: '请帮我根据泰勒展开制作卡片' }],
+      }),
+    })
+    expect(sendGlobal.status).toBe(202)
+    const sendGlobalBody = (await sendGlobal.json()) as { assistantMessage: { id: string } }
+
+    let globalDone:
+      | { status: string; content: string; createdCards: Array<{ id: string; projectId: string; projectTitle: string; conceptName: string }> }
+      | undefined
+    for (let i = 0; i < 40; i++) {
+      const mRes = await app.request(`/api/chat/threads/${thread.id}/messages`, { headers: { Cookie: cookie1 } })
+      const body = (await mRes.json()) as { messages: Array<typeof globalDone & { id: string }> }
+      const hit = body.messages.find((m) => m.id === sendGlobalBody.assistantMessage.id)
+      if (hit?.status === 'completed') {
+        globalDone = hit
+        break
+      }
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    expect(globalDone?.status).toBe('completed')
+    expect(globalDone?.createdCards).toHaveLength(1)
+    expect(globalDone?.createdCards[0]?.projectId).toBe(p2.id)
+    expect(globalDone?.createdCards[0]?.projectTitle).toBe('高数')
+    expect(globalDone?.createdCards[0]?.conceptName).toBe('泰勒展开余项')
+    expect(capturedScopes[0]?.toolNames).toContain('create_flashcard')
+    expect(capturedScopes[0]?.sectionResult).toContain('项目：数电')
+    expect(capturedScopes[0]?.sectionResult).toContain('项目：高数')
+
+    // Newly created card appears immediately in /api/cards/due and p2 dueCount
+    const dueRes = (await (await app.request('/api/cards/due', { headers: { Cookie: cookie1 } })).json()) as {
+      cards: Array<{ id: string; projectId: string }>
+    }
+    expect(dueRes.cards.some((c) => c.id === globalDone?.createdCards[0]?.id)).toBe(true)
+
+    // Switch scope to 数电 (p1) -> next turn only sees 数电 chunks
+    const sendScoped = await app.request(`/api/chat/threads/${thread.id}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({
+        projectId: p1.id,
+        messages: [{ role: 'user', content: '卡诺图是什么？' }],
+      }),
+    })
+    expect(sendScoped.status).toBe(202)
+    const sendScopedBody = (await sendScoped.json()) as { assistantMessage: { id: string } }
+    for (let i = 0; i < 40; i++) {
+      const mRes = await app.request(`/api/chat/threads/${thread.id}/messages`, { headers: { Cookie: cookie1 } })
+      const body = (await mRes.json()) as { messages: Array<{ id: string; status: string }> }
+      if (body.messages.find((m) => m.id === sendScopedBody.assistantMessage.id)?.status === 'completed') break
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    expect(capturedScopes[1]?.sectionResult).toContain('项目：数电')
+    expect(capturedScopes[1]?.sectionResult).not.toContain('项目：高数')
+
+    // Starter suggestions
+    const sugRes = await app.request('/api/chat/suggestions', { headers: { Cookie: cookie1 } })
+    expect(sugRes.status).toBe(200)
+    expect(((await sugRes.json()) as { suggestions: string[] }).suggestions).toHaveLength(3)
+  })
 })

@@ -96,18 +96,20 @@ function getQuestionFallbackSuggestions(question: QuizQuestionItem): string[] {
   return ['背后的底层原理再讲深一点', '这道题常见的命题陷阱有哪些？', '如果题干条件改一下结论会怎么变？'];
 }
 
-function MessageBubble({
+export function MessageBubble({
   msg,
   isLastError,
   onRetry,
   onOpenLightbox,
   elapsedSec,
+  extraContent,
 }: {
   msg: QuestionChatMessageItem;
   isLastError: boolean;
   onRetry: (id: string) => void;
   onOpenLightbox: (url: string) => void;
   elapsedSec: number;
+  extraContent?: React.ReactNode;
 }) {
   const isUser = msg.role === 'user';
   const [showReasoning, setShowReasoning] = useState(false);
@@ -183,11 +185,15 @@ function MessageBubble({
         )}
 
         {msg.status === 'generating' ? (
-          <View className="flex-row items-center gap-2 py-1">
-            <ActivityIndicator size="small" color="#0284c7" />
-            <Text className="text-xs text-muted-foreground">
-              助教思考中...{elapsedSec > 0 ? ` (${elapsedSec}s)` : ''}
-            </Text>
+          <View className="gap-2 py-1">
+            {Boolean(msg.content) && <RichContent text={msg.content} />}
+            <View className="flex-row items-center gap-2">
+              <ActivityIndicator size="small" color="#0284c7" />
+              <Text className="text-xs text-muted-foreground">
+                助教思考中...{elapsedSec > 0 ? ` (${elapsedSec}s)` : ''}
+              </Text>
+            </View>
+            {extraContent}
           </View>
         ) : msg.status === 'failed' ? (
           <View className="gap-1.5">
@@ -205,8 +211,9 @@ function MessageBubble({
             )}
           </View>
         ) : (
-          <View className="gap-1.5">
+          <View className="gap-2">
             <RichContent text={msg.content} />
+            {extraContent}
             <View className="flex-row justify-end">
               <Pressable
                 onPress={() => void handleCopy()}

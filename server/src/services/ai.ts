@@ -862,6 +862,8 @@ export interface KnowledgeChunkItem {
   heading: string
   content: string
   filename?: string
+  projectId?: string
+  projectTitle?: string
 }
 
 function buildKnowledgeTools(): AgentToolDefinition[] {
@@ -913,7 +915,8 @@ function executeKnowledgeTool(
       const isCovered = coveredChunkIndices?.has(idx) ?? false
       if (!isCovered) uncoveredIndices.push(idx)
       const tag = hasCoverage ? (isCovered ? ' [已摸底]' : ' [未摸底 ★ 优先]') : ''
-      return `[${idx}] ${c.filename ? `${c.filename} / ` : ''}${c.heading || '正文'}${tag} (${c.content.length}字)`
+      const projLabel = c.projectTitle ? `[项目：${c.projectTitle}] ` : ''
+      return `[${idx}] ${projLabel}${c.filename ? `${c.filename} / ` : ''}${c.heading || '正文'}${tag} (${c.content.length}字)`
     })
     return {
       handled: true,
@@ -942,6 +945,8 @@ function executeKnowledgeTool(
       .slice(0, 4)
     const items = indices.map((idx) => ({
       index: idx,
+      ...(chunks[idx]!.projectId ? { projectId: chunks[idx]!.projectId, projectTitle: chunks[idx]!.projectTitle } : {}),
+      ...(chunks[idx]!.filename ? { filename: chunks[idx]!.filename } : {}),
       heading: chunks[idx]!.heading,
       content: chunks[idx]!.content,
     }))
@@ -956,11 +961,13 @@ function executeKnowledgeTool(
   if (name === 'search_knowledge') {
     const keyword = String(args.keyword ?? '').trim().toLowerCase()
     const matches = chunks
-      .map((c, idx) => ({ idx, heading: c.heading, content: c.content }))
-      .filter((c) => !keyword || c.heading.toLowerCase().includes(keyword) || c.content.toLowerCase().includes(keyword))
+      .map((c, idx) => ({ idx, c }))
+      .filter(({ c }) => !keyword || c.heading.toLowerCase().includes(keyword) || c.content.toLowerCase().includes(keyword))
       .slice(0, 8)
-      .map((c) => ({
-        index: c.idx,
+      .map(({ idx, c }) => ({
+        index: idx,
+        ...(c.projectId ? { projectId: c.projectId, projectTitle: c.projectTitle } : {}),
+        ...(c.filename ? { filename: c.filename } : {}),
         heading: c.heading,
         snippet: c.content.slice(0, 220),
       }))
@@ -2735,10 +2742,45 @@ FSRS 评分参考：
   }
 }
 
+function buildInteractiveFlashcardTool(): AgentToolDefinition {
+  return {
+    name: 'create_flashcard',
+    description:
+      '创建并保存一张 Anki 记忆卡到指定项目卡组中。可在单轮或连续多轮调用多次；正面支持 Markdown 与 LaTeX（$...$ / $$...$$），cloze 卡使用 {{c1::答案}} 语法。',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: {
+          type: 'string',
+          description: '目标知识库项目 ID（全局模式下优先根据所检索资料所属项目或用户指定的项目填写）',
+        },
+        projectTitle: {
+          type: 'string',
+          description: '可选目标项目名称，作为 projectId 的辅助匹配',
+        },
+        conceptName: { type: 'string', description: '核心知识点名称' },
+        cardType: {
+          type: 'string',
+          enum: ['basic', 'cloze'],
+          description: 'basic 为问答记忆卡，cloze 为填空卡（使用 {{c1::...}}）',
+        },
+        front: { type: 'string', description: '卡片正面问题或含 {{c1::...}} 的挖空句' },
+        back: { type: 'string', description: '卡片背面参考答案与简要解析' },
+        tags: { type: 'array', items: { type: 'string' }, description: '知识点标签列表' },
+      },
+      required: ['conceptName', 'cardType', 'front', 'back'],
+    },
+  }
+}
+
 function formatKnowledgeExcerpt(contextChunks: KnowledgeChunkItem[]): string {
   return contextChunks
     .slice(0, 4)
-    .map((c) => `【${c.heading || `片段 ${c.chunkIndex + 1}`}】\n${c.content.slice(0, 1200)}`)
+    .map((c) => {
+      const sourcePrefix = [c.projectTitle, c.filename].filter(Boolean).join(' · ')
+      const title = c.heading || `片段 ${c.chunkIndex + 1}`
+      return `【${sourcePrefix ? `${sourcePrefix} / ` : ''}${title}】\n${c.content.slice(0, 1200)}`
+    })
     .join('\n\n')
 }
 
@@ -2749,6 +2791,12 @@ async function runFollowUpChatStream(options: {
   systemPrompt: string
   history: Array<{ role: 'user' | 'assistant'; content: string; imageDataUris?: string[] }>
   knowledgeChunks?: KnowledgeChunkItem[]
+  extraTools?: AgentToolDefinition[]
+  onToolCall?: (
+    name: string,
+    args: Record<string, unknown>
+  ) => Promise<{ handled: boolean; resultText: string; logSummary?: string }>
+  maxToolRounds?: number
   initialUserImageUris?: string[]
   initialUserImageLabel?: string
   onProgress?: (progress: AiStreamProgress) => void | Promise<void>
@@ -2792,6 +2840,7 @@ async function runFollowUpChatStream(options: {
   const workMessages: AgentChatMessage[] = [{ role: 'system', content: options.systemPrompt }, ...chatMessages]
   const allKnowledgeChunks = options.knowledgeChunks ?? []
   const knowledgeTools = allKnowledgeChunks.length > 0 ? buildKnowledgeTools() : []
+  const allTools = [...knowledgeTools, ...(options.extraTools ?? [])]
 
   const runFollowUpTurn = (
     turnMessages: AgentChatMessage[],
@@ -2812,38 +2861,52 @@ async function runFollowUpChatStream(options: {
 
   let reply = ''
   let reasoning = ''
-  let retrievalLog = ''
+  let toolLog = ''
   let didToolCall = false
 
-  if (knowledgeTools.length > 0) {
-    for (let round = 0; round < 3; round++) {
-      const turn = await runFollowUpTurn(workMessages, 4096, knowledgeTools, retrievalLog || undefined)
+  if (allTools.length > 0) {
+    const maxRounds = options.maxToolRounds ?? (options.extraTools?.length ? 5 : 3)
+    for (let round = 0; round < maxRounds; round++) {
+      const turn = await runFollowUpTurn(workMessages, 4096, allTools, toolLog || undefined)
       const turnReasoning = (turn.reasoningText ?? turn.reasoningSnippet ?? '').trim()
 
       if (turn.toolCalls.length > 0) {
         didToolCall = true
         const outputs: Array<{ id: string; name: string; output: string }> = []
-        const summaries: string[] = []
+        const knowledgeSummaries: string[] = []
+        const customSummaries: string[] = []
         for (const tc of turn.toolCalls) {
           const parsedArgs = parseToolArgs(tc.arguments)
+          if (options.onToolCall) {
+            const customRes = await options.onToolCall(tc.name, parsedArgs)
+            if (customRes.handled) {
+              outputs.push({ id: tc.id, name: tc.name, output: customRes.resultText })
+              if (customRes.logSummary) customSummaries.push(customRes.logSummary)
+              continue
+            }
+          }
           const res = executeKnowledgeTool(tc.name, parsedArgs, allKnowledgeChunks)
           outputs.push({
             id: tc.id,
             name: tc.name,
             output: res.handled ? res.resultText : JSON.stringify({ error: '未知工具' }),
           })
-          if (res.logSummary) summaries.push(res.logSummary)
+          if (res.logSummary) knowledgeSummaries.push(res.logSummary)
         }
-        if (summaries.length > 0) {
-          retrievalLog = [retrievalLog, `检索参考资料：${summaries.join('；')}`].filter(Boolean).join('\n')
-          await options.onProgress?.({ reasoning: retrievalLog, content: '' })
+        const batchLogs = [
+          knowledgeSummaries.length > 0 ? `检索参考资料：${knowledgeSummaries.join('；')}` : '',
+          customSummaries.length > 0 ? customSummaries.join('；') : '',
+        ].filter(Boolean)
+        if (batchLogs.length > 0) {
+          toolLog = [toolLog, ...batchLogs].filter(Boolean).join('\n')
+          await options.onProgress?.({ reasoning: toolLog, content: '' })
         }
         appendAssistantAndToolMessages(workMessages, turn, outputs)
         continue
       }
 
       reply = turn.assistantText.trim()
-      reasoning = [retrievalLog, turnReasoning].filter(Boolean).join('\n').trim()
+      reasoning = [toolLog, turnReasoning].filter(Boolean).join('\n').trim()
       break
     }
 
@@ -2851,13 +2914,13 @@ async function runFollowUpChatStream(options: {
       if (didToolCall) {
         workMessages.push({
           role: 'user',
-          content: '请严格基于以上检索到的参考资料原文，用清晰简洁的简体中文给出最终解答正文，不要再调用工具。',
+          content: '请严格基于以上检索结果与工具执行结果，用清晰简洁的简体中文给出最终回答或制卡结果，不要再调用工具。',
         })
       }
-      const finalTurn = await runFollowUpTurn(workMessages, 4096, [], retrievalLog || undefined)
+      const finalTurn = await runFollowUpTurn(workMessages, 4096, [], toolLog || undefined)
       reply = finalTurn.assistantText.trim()
       const finalReasoning = (finalTurn.reasoningText ?? finalTurn.reasoningSnippet ?? '').trim()
-      reasoning = [retrievalLog, finalReasoning].filter(Boolean).join('\n').trim()
+      reasoning = [toolLog, finalReasoning].filter(Boolean).join('\n').trim()
     }
   } else {
     const result = await runFollowUpTurn(workMessages, 8192, [])
@@ -3123,6 +3186,138 @@ export async function aiGenerateQuestionSuggestions(options: {
 
   return {
     suggestions: parseSuggestionLines(result.assistantText, fallback),
+  }
+}
+
+export interface InteractiveCreateFlashcardInput {
+  projectId?: string
+  projectTitle?: string
+  conceptName: string
+  cardType: 'basic' | 'cloze'
+  front: string
+  back: string
+  tags: string[]
+}
+
+/**
+ * Multi-turn global or project-scoped Chat tutor with knowledge retrieval and live Anki flashcard creation.
+ */
+export async function aiGeneralKnowledgeChat(options: {
+  target: ResolvedAiTarget
+  cfAiBinding?: SystemAiConfig['cfAiBinding']
+  runner?: AiToolRunner
+  scopeProject: { id: string; title: string } | null
+  projects: Array<{ id: string; title: string; documentCount: number; cardCount: number }>
+  contextChunks: KnowledgeChunkItem[]
+  knowledgeChunks?: KnowledgeChunkItem[]
+  history: Array<{ role: 'user' | 'assistant'; content: string; imageDataUris?: string[] }>
+  onCreateFlashcard: (
+    input: InteractiveCreateFlashcardInput
+  ) => Promise<{ ok: boolean; resultText: string; logSummary?: string }>
+  onProgress?: (progress: AiStreamProgress) => void | Promise<void>
+}): Promise<{ reply: string; reasoning?: string }> {
+  const runner = options.runner ?? defaultAiToolRunner
+  const excerpt = formatKnowledgeExcerpt(options.contextChunks)
+  const hasKnowledge = (options.knowledgeChunks?.length ?? 0) > 0
+  const projectListText =
+    options.projects.length > 0
+      ? options.projects
+          .slice(0, 30)
+          .map((p) => `- ${p.title} (id: ${p.id}, 资料 ${p.documentCount} 份, 卡片 ${p.cardCount} 张)`)
+          .join('\n')
+      : '（当前暂无知识库项目）'
+
+  const scopeDesc = options.scopeProject
+    ? `当前知识库范围：已限定为项目「${options.scopeProject.title}」(id: ${options.scopeProject.id})。`
+    : '当前知识库范围：全局知识库（覆盖用户全部项目资料）。'
+
+  const systemPrompt = `你是 QCard 学习问答与制卡助手。你可以查阅当前选定范围内的学习资料回答问题，也可以在用户需要时调用工具动态制作 Anki 记忆卡。
+
+${scopeDesc}
+可用知识库项目列表：
+${projectListText}
+
+${excerpt ? `与当前问题最相关的知识库摘录：\n${excerpt}\n` : ''}核心规范：
+1. **严格依据参考资料**：优先对照知识库原文中的定义、结论与推导逻辑回答；${hasKnowledge ? '若上方摘录不足或涉及新概念/跨章节细节，请主动调用 search_knowledge、read_knowledge_chunks 或 list_knowledge_sections 查阅原文后再回答；若资料未提及则如实注明。' : '当前范围内暂无上传文档，若资料未涵盖请明确说明。'}
+2. **动态制作 Anki 记忆卡**：当用户要求制作记忆卡/Anki 卡/抽认卡、整理知识点成卡或对错题做卡时，请直接调用 create_flashcard 工具创建（支持同轮或连续创建多张）。
+   - ${options.scopeProject ? `默认写入当前项目「${options.scopeProject.title}」（projectId: ${options.scopeProject.id}）。` : '处于全局知识库模式时，请根据检索命中的参考资料所属 projectId 或用户指定的项目填写 projectId（若存在多个项目且无法判断归属，先向用户确认目标项目）。'}
+   - 概念卡片聚焦单点记忆；填空卡（cloze）使用 {{c1::答案}} 语法；数学公式或上下标统一使用 Markdown LaTeX（$...$ / $$...$$）。
+   - 调用 create_flashcard 完成后，向用户简要总结已生成的卡片数量、归属项目与知识点名称。
+3. 使用清晰简洁的简体中文 Markdown 排版。`
+
+  return runFollowUpChatStream({
+    target: options.target,
+    cfAiBinding: options.cfAiBinding,
+    runner,
+    systemPrompt,
+    history: options.history,
+    knowledgeChunks: options.knowledgeChunks,
+    extraTools: [buildInteractiveFlashcardTool()],
+    onToolCall: async (name, args) => {
+      if (name !== 'create_flashcard') return { handled: false, resultText: '' }
+      const parsed = CreateFlashcardArgsSchema.extend({
+        projectId: z.string().optional(),
+        projectTitle: z.string().optional(),
+      }).safeParse(args)
+      if (!parsed.success) {
+        return {
+          handled: true,
+          resultText: JSON.stringify({ error: '制卡参数不完整，请提供 conceptName、cardType、front、back' }),
+        }
+      }
+      const cardRes = await options.onCreateFlashcard({
+        projectId: parsed.data.projectId?.trim() || undefined,
+        projectTitle: parsed.data.projectTitle?.trim() || undefined,
+        conceptName: parsed.data.conceptName,
+        cardType: parsed.data.cardType,
+        front: parsed.data.front,
+        back: parsed.data.back,
+        tags: parsed.data.tags,
+      })
+      return { handled: true, resultText: cardRes.resultText, logSummary: cardRes.logSummary }
+    },
+    maxToolRounds: 5,
+    initialUserImageLabel: '[附带学习图片]：',
+    onProgress: options.onProgress,
+  })
+}
+
+/**
+ * Generates 3 starter prompt suggestions for standalone Chat using the auxiliary model.
+ */
+export async function aiGenerateChatSuggestions(options: {
+  target: ResolvedAiTarget
+  cfAiBinding?: SystemAiConfig['cfAiBinding']
+  runner?: AiToolRunner
+  scopeLabel: string
+  topicsSummary: string
+}): Promise<{ suggestions: string[] }> {
+  const runner = options.runner ?? defaultAiToolRunner
+  const result = await runner.runTurn(
+    options.target,
+    [
+      {
+        role: 'system',
+        content: `你是学习助手的推荐提问生成器（辅助模型）。请根据用户当前选定的知识库范围与主题，生成 3 个实用简短的中文开场提问或制卡指令。
+要求：
+1. 每条不超过 22 个字，口语自然，可包含提问知识点、对比区别或直接让助手生成 Anki 记忆卡。
+2. 每行输出 1 条，不要编号、不要引号、不要多余解释。`,
+      },
+      {
+        role: 'user',
+        content: `知识库范围：${options.scopeLabel}\n内容主题：\n${options.topicsSummary.slice(0, 600) || '暂无具体资料，可通用提问或让助手制卡'}`,
+      },
+    ],
+    [],
+    options.cfAiBinding
+  )
+
+  return {
+    suggestions: parseSuggestionLines(result.assistantText, [
+      '梳理当前知识库的核心考点框架',
+      '帮我对比几个最容易混淆的概念',
+      '根据重点内容制作 3 张 Anki 记忆卡',
+    ]),
   }
 }
 

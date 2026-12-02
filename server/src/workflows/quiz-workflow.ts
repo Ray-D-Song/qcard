@@ -1,4 +1,4 @@
-import type { AgentStepLog, MemoryProfileData, QuizMode } from '@qcard/shared'
+import type { AgentStepLog, ChatCreatedCardSummary, MemoryProfileData, QuizMode } from '@qcard/shared'
 import { and, asc, desc, eq, lte, ne } from 'drizzle-orm'
 import type {
   CardGenJobParams,
@@ -10,6 +10,8 @@ import type {
 import {
   cardChatMessages,
   cardGenerationJobs,
+  chatMessages,
+  chatThreads,
   documentChunks,
   documents,
   flashcards,
@@ -20,7 +22,7 @@ import {
   quizQuestions,
   quizSessions,
 } from '../db/schema.js'
-import { resolveProjectImagesToDataUris } from '../lib/assets.js'
+import { resolveChatImagesToDataUris, resolveProjectImagesToDataUris } from '../lib/assets.js'
 import { newId, nowIso } from '../lib/crypto.js'
 import {
   type AgentStepExecutor,
@@ -28,6 +30,7 @@ import {
   aiEvaluateAndReviseProfile,
   aiFollowUpCardChat,
   aiFollowUpQuestionChat,
+  aiGeneralKnowledgeChat,
   aiGenerateFlashcards,
   computeCoverageSignature,
   resolveUserAiTarget,
@@ -521,6 +524,65 @@ async function loadProjectKnowledgeForChat(
   return { contextChunks, knowledgeChunks }
 }
 
+async function loadChatKnowledgeScope(
+  db: RuntimeContextDeps['db'],
+  userId: string,
+  projectId: string | null,
+  latestUserText = ''
+) {
+  const userProjects = await db
+    .select({ id: projects.id, title: projects.title })
+    .from(projects)
+    .where(eq(projects.userId, userId))
+
+  const projectTitleMap = new Map(userProjects.map((p) => [p.id, p.title]))
+  const chunkRows = await db
+    .select({
+      chunkIndex: documentChunks.chunkIndex,
+      documentId: documentChunks.documentId,
+      projectId: documentChunks.projectId,
+      heading: documentChunks.heading,
+      content: documentChunks.content,
+      filename: documents.filename,
+    })
+    .from(documentChunks)
+    .leftJoin(documents, eq(documentChunks.documentId, documents.id))
+    .where(
+      projectId
+        ? and(eq(documentChunks.userId, userId), eq(documentChunks.projectId, projectId))
+        : eq(documentChunks.userId, userId)
+    )
+    .orderBy(asc(documentChunks.projectId), asc(documents.createdAt), asc(documentChunks.chunkIndex))
+    .limit(300)
+
+  const knowledgeChunks = chunkRows.map((ch, idx) => ({
+    chunkIndex: idx,
+    heading: ch.heading,
+    content: ch.content,
+    filename: ch.filename ?? undefined,
+    projectId: ch.projectId,
+    projectTitle: projectTitleMap.get(ch.projectId) ?? undefined,
+  }))
+
+  const keywords = extractSearchKeywords(latestUserText)
+  const scored = knowledgeChunks.map((ch) => {
+    const haystack = `${ch.projectTitle ?? ''} ${ch.filename ?? ''} ${ch.heading} ${ch.content}`.toLowerCase()
+    let score = 0
+    for (const kw of keywords) {
+      if (haystack.includes(kw)) score += 1
+    }
+    return { ch, score }
+  })
+  const matched = scored
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score || a.ch.chunkIndex - b.ch.chunkIndex)
+    .slice(0, 4)
+    .map((item) => item.ch)
+
+  const contextChunks = matched.length > 0 ? matched : knowledgeChunks.slice(0, 4)
+  return { contextChunks, knowledgeChunks }
+}
+
 async function resolveTargetForChat(
   db: RuntimeContextDeps['db'],
   userId: string,
@@ -612,10 +674,254 @@ export async function executeChatAgentJob(
   const stepExec: AgentStepExecutor = stepExecutor ?? {
     do: async (_name, fn) => fn(),
   }
-  const isCardChat = params.targetType === 'card' || (!params.questionId && Boolean(params.cardId))
-  const chatTable = isCardChat ? cardChatMessages : questionChatMessages
+  const isGlobalChat = params.targetType === 'global' || (!params.questionId && !params.cardId && Boolean(params.threadId))
+  const isCardChat = !isGlobalChat && (params.targetType === 'card' || (!params.questionId && Boolean(params.cardId)))
+  const chatTable = isGlobalChat ? chatMessages : isCardChat ? cardChatMessages : questionChatMessages
 
   try {
+    if (isGlobalChat) {
+      const threadId = params.threadId
+      if (!threadId) throw new Error('缺少对话 ID')
+
+      const [pendingMsg] = await db
+        .select()
+        .from(chatMessages)
+        .where(and(eq(chatMessages.id, params.assistantMessageId), eq(chatMessages.userId, params.userId)))
+        .limit(1)
+      if (!pendingMsg || pendingMsg.status !== 'generating') return
+
+      const [thread] = await db
+        .select()
+        .from(chatThreads)
+        .where(and(eq(chatThreads.id, threadId), eq(chatThreads.userId, params.userId)))
+        .limit(1)
+      if (!thread) throw new Error('对话不存在')
+
+      const userProjects = await db
+        .select({ id: projects.id, title: projects.title })
+        .from(projects)
+        .where(eq(projects.userId, params.userId))
+        .orderBy(desc(projects.updatedAt))
+
+      const [docRows, cardRows] = await Promise.all([
+        db.select({ projectId: documents.projectId }).from(documents).where(eq(documents.userId, params.userId)),
+        db.select({ id: flashcards.id, projectId: flashcards.projectId, front: flashcards.front }).from(flashcards).where(eq(flashcards.userId, params.userId)),
+      ])
+      const docCountByProject = new Map<string, number>()
+      for (const d of docRows) docCountByProject.set(d.projectId, (docCountByProject.get(d.projectId) ?? 0) + 1)
+      const cardCountByProject = new Map<string, number>()
+      const existingFrontsByProject = new Map<string, Set<string>>()
+      for (const c of cardRows) {
+        cardCountByProject.set(c.projectId, (cardCountByProject.get(c.projectId) ?? 0) + 1)
+        const set = existingFrontsByProject.get(c.projectId) ?? new Set<string>()
+        set.add(c.front.trim().toLowerCase())
+        existingFrontsByProject.set(c.projectId, set)
+      }
+
+      const effectiveProjectId = pendingMsg.projectId ?? thread.projectId ?? null
+      const scopeProjectRow = effectiveProjectId
+        ? userProjects.find((p) => p.id === effectiveProjectId) ?? null
+        : null
+      const scopeProject = scopeProjectRow ? { id: scopeProjectRow.id, title: scopeProjectRow.title } : null
+
+      const historyRows = await db
+        .select()
+        .from(chatMessages)
+        .where(
+          and(
+            eq(chatMessages.threadId, threadId),
+            eq(chatMessages.userId, params.userId),
+            lte(chatMessages.createdAt, pendingMsg.createdAt)
+          )
+        )
+        .orderBy(asc(chatMessages.createdAt))
+
+      const completedHistory = historyRows.filter(
+        (m) => m.id !== pendingMsg.id && (m.role === 'user' || m.status === 'completed')
+      )
+      const latestUserQuery =
+        [...completedHistory].reverse().find((m) => m.role === 'user')?.content ?? ''
+
+      const { contextChunks, knowledgeChunks } = await loadChatKnowledgeScope(
+        db,
+        params.userId,
+        scopeProject?.id ?? null,
+        latestUserQuery
+      )
+
+      const target = await resolveTargetForChat(db, params.userId, ai, aiToolRunner)
+      const resolvedHistory = await Promise.all(
+        completedHistory.map(async (m) => {
+          const urls = m.role === 'user' ? parseJsonStringArray(m.imagesJson) : []
+          const resolved =
+            target.supportsVision && urls.length > 0
+              ? await resolveChatImagesToDataUris({
+                  db,
+                  storage,
+                  userId: params.userId,
+                  imageUrls: urls,
+                })
+              : []
+          return {
+            role: m.role,
+            content: m.content,
+            imageDataUris: resolved.map((r) => r.dataUri),
+          }
+        })
+      )
+
+      const createdCards: ChatCreatedCardSummary[] = []
+      const result = await stepExec.do('global-chat-agent-turn', async () => {
+        const flusher = makeThrottledProgressFlusher(async (reasoning, content) => {
+          await db
+            .update(chatMessages)
+            .set({
+              reasoning,
+              content,
+              createdCardsJson: JSON.stringify(createdCards),
+              updatedAt: nowIso(),
+            })
+            .where(and(eq(chatMessages.id, pendingMsg.id), eq(chatMessages.status, 'generating')))
+        })
+        try {
+          return await aiGeneralKnowledgeChat({
+            target,
+            cfAiBinding: ai.cfAiBinding,
+            runner: aiToolRunner,
+            scopeProject,
+            projects: userProjects.map((p) => ({
+              id: p.id,
+              title: p.title,
+              documentCount: docCountByProject.get(p.id) ?? 0,
+              cardCount: cardCountByProject.get(p.id) ?? 0,
+            })),
+            contextChunks,
+            knowledgeChunks,
+            history: resolvedHistory,
+            onCreateFlashcard: async (cardInput) => {
+              if (userProjects.length === 0) {
+                return {
+                  ok: false,
+                  resultText: JSON.stringify({ error: '当前账号还没有任何知识库项目，请先创建一个项目再制卡。' }),
+                }
+              }
+              let resolvedProj = cardInput.projectId
+                ? userProjects.find((p) => p.id === cardInput.projectId)
+                : undefined
+              if (!resolvedProj && cardInput.projectTitle) {
+                const targetTitle = cardInput.projectTitle.trim().toLowerCase()
+                resolvedProj = userProjects.find((p) => p.title.trim().toLowerCase() === targetTitle)
+              }
+              if (!resolvedProj && scopeProject) {
+                resolvedProj = scopeProject
+              }
+              if (!resolvedProj && userProjects.length === 1) {
+                resolvedProj = userProjects[0]
+              }
+              if (!resolvedProj) {
+                const chunkProjects = Array.from(
+                  new Set(knowledgeChunks.map((c) => c.projectId).filter((id): id is string => Boolean(id)))
+                )
+                if (chunkProjects.length === 1) {
+                  resolvedProj = userProjects.find((p) => p.id === chunkProjects[0])
+                }
+              }
+              if (!resolvedProj) {
+                return {
+                  ok: false,
+                  resultText: JSON.stringify({
+                    error: '全局知识库模式下存在多个项目，请明确指定要保存卡片的目标 projectId（或在聊天框选择器切换项目）。',
+                    availableProjects: userProjects.map((p) => ({ id: p.id, title: p.title })),
+                  }),
+                }
+              }
+
+              const normalizedFront = cardInput.front.trim().toLowerCase()
+              const frontSet = existingFrontsByProject.get(resolvedProj.id) ?? new Set<string>()
+              if (frontSet.has(normalizedFront)) {
+                return {
+                  ok: true,
+                  resultText: JSON.stringify({
+                    skippedDuplicate: true,
+                    message: `项目「${resolvedProj.title}」中已存在相同正面的卡片，跳过重复创建`,
+                  }),
+                }
+              }
+
+              const now = nowIso()
+              const cardId = newId()
+              await db.insert(flashcards).values({
+                id: cardId,
+                projectId: resolvedProj.id,
+                userId: params.userId,
+                conceptName: cardInput.conceptName.trim(),
+                cardType: cardInput.cardType,
+                front: cardInput.front.trim(),
+                back: cardInput.back.trim(),
+                tagsJson: JSON.stringify(cardInput.tags ?? []),
+                dueAt: now,
+                stability: 0,
+                difficulty: 0,
+                elapsedDays: 0,
+                scheduledDays: 0,
+                reps: 0,
+                lapses: 0,
+                state: 0,
+                lastReviewAt: null,
+                suspended: false,
+                createdAt: now,
+                updatedAt: now,
+              })
+              frontSet.add(normalizedFront)
+              existingFrontsByProject.set(resolvedProj.id, frontSet)
+
+              const summary: ChatCreatedCardSummary = {
+                id: cardId,
+                projectId: resolvedProj.id,
+                projectTitle: resolvedProj.title,
+                conceptName: cardInput.conceptName.trim(),
+                cardType: cardInput.cardType,
+                front: cardInput.front.trim(),
+                back: cardInput.back.trim(),
+              }
+              createdCards.push(summary)
+              return {
+                ok: true,
+                resultText: JSON.stringify({ ok: true, card: summary }),
+                logSummary: `制作 Anki 卡片「${summary.conceptName}」→ ${resolvedProj.title}`,
+              }
+            },
+            onProgress: flusher.onProgress,
+          })
+        } finally {
+          await flusher.drain()
+        }
+      })
+
+      const finishedAt = nowIso()
+      await db
+        .update(chatMessages)
+        .set({
+          status: 'completed',
+          content: result.reply,
+          reasoning: result.reasoning ?? '',
+          createdCardsJson: JSON.stringify(createdCards),
+          errorMessage: '',
+          updatedAt: finishedAt,
+        })
+        .where(eq(chatMessages.id, pendingMsg.id))
+
+      const autoTitle =
+        thread.title === '新对话' && latestUserQuery.trim()
+          ? latestUserQuery.trim().replace(/\s+/g, ' ').slice(0, 28)
+          : thread.title
+      await db
+        .update(chatThreads)
+        .set({ title: autoTitle, updatedAt: finishedAt })
+        .where(eq(chatThreads.id, threadId))
+      return
+    }
+
     if (isCardChat) {
       const cardId = params.cardId
       if (!cardId) throw new Error('缺少卡片 ID')

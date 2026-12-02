@@ -4,6 +4,7 @@ import type { AppVariables, RuntimeContextDeps } from './adapters/types.js'
 import { createAdminRoutes } from './routes/admin.js'
 import { createAuthRoutes } from './routes/auth.js'
 import { createCardRoutes } from './routes/cards.js'
+import { createChatRoutes } from './routes/chat.js'
 import { projectRoutes } from './routes/projects.js'
 import { createQuizRoutes } from './routes/quizzes.js'
 import type { AiToolRunner } from './services/ai.js'
@@ -32,6 +33,7 @@ export function createApp(
   app.route('/api/auth', createAuthRoutes(options?.aiRunner))
   app.route('/api/admin', createAdminRoutes(options?.aiRunner))
   app.route('/api/projects', projectRoutes)
+  app.route('/api/chat', createChatRoutes(options?.aiRunner))
   app.route('/api', createQuizRoutes(options?.aiRunner))
   app.route('/api', createCardRoutes(options?.aiRunner))
 

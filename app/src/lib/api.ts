@@ -2,6 +2,7 @@ import type {
   AgentStepLog,
   CardAnswerEvaluationResult,
   CardGenerationJobItem,
+  ChatCreatedCardSummary,
   ConceptMastery,
   EvaluateCardAnswerInput,
   OpenAiConfigTestResult,
@@ -15,6 +16,25 @@ import type {
 } from '@qcard/shared';
 import { Platform } from 'react-native';
 import { getAuthToken, getServerUrl, hydrateClientConfig } from '~/lib/server-config';
+
+export interface UploadedAssetResponse {
+  asset: { id: string; url: string; mimeType: string; byteSize: number };
+}
+
+function uploadImageAsset(path: string, file: UploadableFile): Promise<UploadedAssetResponse> {
+  const form = new FormData();
+  if (typeof File !== 'undefined' && file instanceof File) {
+    form.append('file', file);
+  } else {
+    const nativeFile = file as { uri: string; name: string; type?: string };
+    form.append('file', {
+      uri: nativeFile.uri,
+      name: nativeFile.name,
+      type: nativeFile.type || 'image/jpeg',
+    } as unknown as Blob);
+  }
+  return request<UploadedAssetResponse>(path, { method: 'POST', body: form });
+}
 
 export interface UserInfo {
   id: string;
@@ -378,26 +398,8 @@ export const api = {
     return res;
   },
 
-  uploadProjectAsset: async (
-    projectId: string,
-    file: UploadableFile
-  ): Promise<{ asset: { id: string; url: string; mimeType: string; byteSize: number } }> => {
-    const form = new FormData();
-    if (typeof File !== 'undefined' && file instanceof File) {
-      form.append('file', file);
-    } else {
-      const nativeFile = file as { uri: string; name: string; type?: string };
-      form.append('file', {
-        uri: nativeFile.uri,
-        name: nativeFile.name,
-        type: nativeFile.type || 'image/jpeg',
-      } as unknown as Blob);
-    }
-    return request(`/projects/${projectId}/assets`, {
-      method: 'POST',
-      body: form,
-    });
-  },
+  uploadProjectAsset: (projectId: string, file: UploadableFile) =>
+    uploadImageAsset(`/projects/${projectId}/assets`, file),
 
   deleteDocument: (projectId: string, docId: string) =>
     request<{ ok: boolean }>(`/projects/${projectId}/documents/${docId}`, { method: 'DELETE' }),
@@ -575,4 +577,64 @@ export const api = {
     ),
   getCardSuggestions: (cardId: string, signal?: AbortSignal) =>
     request<{ suggestions: string[]; model: string }>(`/cards/${cardId}/suggestions`, { signal }),
+
+  listChatThreads: (signal?: AbortSignal) =>
+    request<{ threads: ChatThreadItem[] }>('/chat/threads', { signal }),
+  createChatThread: (data?: { title?: string; projectId?: string | null }) =>
+    request<{ thread: ChatThreadItem }>('/chat/threads', {
+      method: 'POST',
+      body: JSON.stringify(data ?? {}),
+    }),
+  updateChatThread: (threadId: string, data: { title?: string; projectId?: string | null }) =>
+    request<{ thread: ChatThreadItem }>(`/chat/threads/${threadId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
+  deleteChatThread: (threadId: string) =>
+    request<{ ok: boolean }>(`/chat/threads/${threadId}`, { method: 'DELETE' }),
+  listChatMessages: (threadId: string, signal?: AbortSignal) =>
+    request<{
+      thread: { id: string; title: string; projectId: string | null; projectTitle: string | null };
+      messages: GlobalChatMessageItem[];
+    }>(`/chat/threads/${threadId}/messages`, { signal }),
+  sendChatMessage: (
+    threadId: string,
+    data: { projectId?: string | null; messages: QuestionFollowUpMessage[] },
+    signal?: AbortSignal
+  ) =>
+    request<{ userMessage: GlobalChatMessageItem; assistantMessage: GlobalChatMessageItem }>(
+      `/chat/threads/${threadId}/messages`,
+      { method: 'POST', body: JSON.stringify(data), signal }
+    ),
+  retryChatMessage: (threadId: string, messageId: string) =>
+    request<{ message: GlobalChatMessageItem }>(
+      `/chat/threads/${threadId}/messages/${messageId}/retry`,
+      { method: 'POST' }
+    ),
+  getChatSuggestions: (projectId?: string | null, signal?: AbortSignal) => {
+    const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+    return request<{ suggestions: string[]; model: string; disabled?: boolean }>(
+      `/chat/suggestions${qs}`,
+      { signal }
+    );
+  },
+  uploadChatAsset: (file: UploadableFile) => uploadImageAsset('/chat/assets', file),
 };
+
+export interface ChatThreadItem {
+  id: string;
+  title: string;
+  projectId: string | null;
+  projectTitle: string | null;
+  messageCount?: number;
+  lastMessagePreview?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GlobalChatMessageItem extends QuestionChatMessageItem {
+  threadId: string;
+  projectId: string | null;
+  projectTitle: string | null;
+  createdCards: ChatCreatedCardSummary[];
+}

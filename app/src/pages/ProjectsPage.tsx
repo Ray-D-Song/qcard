@@ -186,6 +186,7 @@ export function ProjectsPage() {
                 className={cn(isTwoCol ? 'w-[48.8%]' : 'w-full')}
               >
                 <Pressable
+                  className="flex-1"
                   onPress={() => navigation.navigate('ProjectDetail', { projectId: project.id })}
                 >
                   <CardHeader className="pb-3">
@@ -206,53 +207,55 @@ export function ProjectsPage() {
                     </View>
                   </CardHeader>
 
-                  <CardContent className="gap-4">
-                    <View className="flex-row flex-wrap gap-2">
-                      <Badge variant="secondary">
-                        <View className="flex-row items-center gap-1">
-                          <FileText size={12} color="#64748b" />
-                          <Text className="text-xs font-medium text-secondary-foreground">
-                            {project.documentCount} 份资料
-                          </Text>
-                        </View>
-                      </Badge>
-                      <Badge variant="secondary">
-                        <View className="flex-row items-center gap-1">
-                          <Layers size={12} color="#64748b" />
-                          <Text className="text-xs font-medium text-secondary-foreground">
-                            {project.cardCount} 张卡片
-                          </Text>
-                        </View>
-                      </Badge>
-                      {project.dueCount > 0 && (
-                        <Badge variant="warning">{`待复习 ${project.dueCount}`}</Badge>
-                      )}
-                    </View>
-
-                    {project.memoryProfile ? (
-                      <View className="gap-2.5">
-                        <View className="gap-1">
-                          <View className="flex-row justify-between items-center">
-                            <Text className="text-xs text-muted-foreground">知识掌握度</Text>
-                            <Text className="text-xs font-semibold text-primary">
-                              {project.memoryProfile.overallMastery}%
+                  <CardContent className="flex-1 justify-between gap-4">
+                    <View className="gap-4">
+                      <View className="flex-row flex-wrap gap-2">
+                        <Badge variant="secondary">
+                          <View className="flex-row items-center gap-1">
+                            <FileText size={12} color="#64748b" />
+                            <Text className="text-xs font-medium text-secondary-foreground">
+                              {project.documentCount} 份资料
                             </Text>
                           </View>
-                          <Progress value={project.memoryProfile.overallMastery} />
+                        </Badge>
+                        <Badge variant="secondary">
+                          <View className="flex-row items-center gap-1">
+                            <Layers size={12} color="#64748b" />
+                            <Text className="text-xs font-medium text-secondary-foreground">
+                              {project.cardCount} 张卡片
+                            </Text>
+                          </View>
+                        </Badge>
+                        {project.dueCount > 0 && (
+                          <Badge variant="warning">{`待复习 ${project.dueCount}`}</Badge>
+                        )}
+                      </View>
+
+                      {project.memoryProfile ? (
+                        <View className="gap-2.5">
+                          <View className="gap-1">
+                            <View className="flex-row justify-between items-center">
+                              <Text className="text-xs text-muted-foreground">知识掌握度</Text>
+                              <Text className="text-xs font-semibold text-primary">
+                                {project.memoryProfile.overallMastery}%
+                              </Text>
+                            </View>
+                            <Progress value={project.memoryProfile.overallMastery} />
+                          </View>
+                          <DiagnosticCoverageBar
+                            compact
+                            coverage={project.memoryProfile.diagnosticCoverage}
+                          />
                         </View>
-                        <DiagnosticCoverageBar
-                          compact
-                          coverage={project.memoryProfile.diagnosticCoverage}
-                        />
-                      </View>
-                    ) : (
-                      <View className="rounded-xl bg-secondary/55 px-3 py-2.5 flex-row items-center gap-2">
-                        <BrainCircuit size={15} color="#0284c7" />
-                        <Text className="text-xs text-muted-foreground flex-1">
-                          待摸底：上传资料后即可生成记忆档案
-                        </Text>
-                      </View>
-                    )}
+                      ) : (
+                        <View className="rounded-xl bg-secondary/55 px-3 py-2.5 flex-row items-center gap-2">
+                          <BrainCircuit size={15} color="#0284c7" />
+                          <Text className="text-xs text-muted-foreground flex-1">
+                            待摸底：上传资料后即可生成记忆档案
+                          </Text>
+                        </View>
+                      )}
+                    </View>
 
                     <View className="flex-row items-center justify-between gap-2 pt-2 border-t border-border">
                       {project.cardCount > 0 ? (

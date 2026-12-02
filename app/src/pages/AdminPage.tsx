@@ -170,10 +170,12 @@ export function AdminPage() {
 
   if (loading) {
     return (
-      <View className="flex-1 bg-background p-4 gap-4 max-w-3xl self-center w-full">
-        <Skeleton className="h-8 w-44" />
-        <Skeleton className="h-24 w-full rounded-xl" />
-        <Skeleton className="h-56 w-full rounded-xl" />
+      <View className="flex-1 bg-background">
+        <View className="p-4 gap-4 max-w-3xl self-center w-full">
+          <Skeleton className="h-8 w-44" />
+          <Skeleton className="h-24 w-full rounded-xl" />
+          <Skeleton className="h-56 w-full rounded-xl" />
+        </View>
       </View>
     );
   }

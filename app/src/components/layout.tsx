@@ -24,6 +24,7 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import {
   BookOpen,
   Layers,
+  MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
   Settings,
@@ -31,7 +32,7 @@ import {
 import { BrandLogoMark } from '~/components/BrandLogo';
 import { Text } from '~/components/ui/text';
 import { useAuth } from '~/hooks/useAuth';
-import { useColorScheme } from '~/hooks/useColorScheme';
+import { useColorScheme, useHydrateColorScheme } from '~/hooks/useColorScheme';
 import { useDueCount } from '~/hooks/useDueCount';
 import { NAV_THEME } from '~/lib/constants';
 import {
@@ -42,6 +43,7 @@ import {
 import { cn } from '~/lib/utils';
 import { AdminPage } from '~/pages/AdminPage';
 import { AuthPage } from '~/pages/AuthPage';
+import { ChatPage } from '~/pages/ChatPage';
 import { ProjectDetailPage } from '~/pages/ProjectDetailPage';
 import { ProjectsPage } from '~/pages/ProjectsPage';
 import { QuizRunnerPage } from '~/pages/QuizRunnerPage';
@@ -140,6 +142,12 @@ function DesktopSidebar({
         badge: dueCount,
       },
       {
+        key: 'Chat' as const,
+        label: 'Chat',
+        icon: MessageSquare,
+        active: currentRoute === 'Chat',
+      },
+      {
         key: 'Settings' as const,
         label: '设置',
         icon: Settings,
@@ -155,102 +163,129 @@ function DesktopSidebar({
   };
 
   return (
-    <Animated.View
-      style={{ width: widthAnim, overflow: 'hidden' }}
-      className="border-r border-border bg-card flex-col justify-between shrink-0"
-    >
-      <View>
+    <View className="border-r border-border bg-card h-full shrink-0">
+      <Animated.View
+        style={{ width: widthAnim, height: '100%', overflow: 'hidden' }}
+      >
         <View
-          className={cn(
-            'flex-row items-center h-16 border-b border-border',
-            collapsed ? 'justify-center px-2' : 'justify-between px-4'
-          )}
+          style={{ width: '100%', height: '100%' }}
+          className="flex-1 flex-col justify-between"
         >
-          {!collapsed && (
-            <Animated.View style={{ opacity: labelOpacity }} className="min-w-0">
-              <Pressable
-                onPress={() => handleNavigate('Projects')}
-                className="flex-row items-center gap-2.5 min-w-0"
-              >
-                <BrandLogoMark size="md" />
-                <Text
-                  className="font-bold text-base text-foreground tracking-tight"
-                  numberOfLines={1}
-                >
-                  QCard
-                </Text>
-              </Pressable>
-            </Animated.View>
-          )}
-          <Pressable
-            onPress={toggleCollapsed}
-            accessibilityLabel={collapsed ? '展开侧边栏' : '收起侧边栏'}
-            className="p-2 rounded-lg active:bg-accent shrink-0"
-          >
-            {collapsed ? (
-              <PanelLeftOpen size={18} color="#64748b" />
-            ) : (
-              <PanelLeftClose size={18} color="#64748b" />
+        <View>
+          <View
+            className={cn(
+              'flex-row items-center h-16 border-b border-border',
+              collapsed ? 'justify-center px-2' : 'justify-between px-4'
             )}
-          </Pressable>
-        </View>
+          >
+            {!collapsed && (
+              <Animated.View style={{ opacity: labelOpacity, minWidth: 0 }}>
+                <Pressable
+                  onPress={() => handleNavigate('Projects')}
+                  className="flex-row items-center gap-2.5 min-w-0"
+                >
+                  <BrandLogoMark size="md" />
+                  <Text
+                    className="font-bold text-base text-foreground tracking-tight"
+                    numberOfLines={1}
+                  >
+                    QCard
+                  </Text>
+                </Pressable>
+              </Animated.View>
+            )}
+            <Pressable
+              onPress={toggleCollapsed}
+              accessibilityLabel={collapsed ? '展开侧边栏' : '收起侧边栏'}
+              className="p-2 rounded-lg active:bg-accent shrink-0"
+            >
+              {collapsed ? (
+                <PanelLeftOpen size={18} color="#64748b" />
+              ) : (
+                <PanelLeftClose size={18} color="#64748b" />
+              )}
+            </Pressable>
+          </View>
 
-        <View className={cn('gap-1', collapsed ? 'p-2' : 'p-3')}>
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <Pressable
-                key={item.key}
-                onPress={() => handleNavigate(item.key)}
-                className={cn(
-                  'relative flex-row items-center rounded-lg',
-                  collapsed ? 'justify-center p-2.5' : 'justify-between px-3.5 py-2.5',
-                  item.active ? 'bg-primary' : 'active:bg-accent'
-                )}
-              >
-                <View className="flex-row items-center min-w-0 flex-1">
-                  <Icon size={17} color={item.active ? '#ffffff' : '#64748b'} />
-                  {!collapsed && (
-                    <Animated.View style={{ opacity: labelOpacity }} className="ml-2.5 min-w-0">
-                      <Text
-                        numberOfLines={1}
-                        className={cn(
-                          'text-sm font-medium',
-                          item.active ? 'text-primary-foreground' : 'text-muted-foreground'
-                        )}
-                      >
-                        {item.label}
-                      </Text>
-                    </Animated.View>
+          <View className={cn('gap-1', collapsed ? 'p-2' : 'p-3')}>
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              return (
+                <Pressable
+                  key={item.key}
+                  onPress={() => handleNavigate(item.key)}
+                  className={cn(
+                    'relative flex-row items-center rounded-lg',
+                    collapsed ? 'justify-center py-2.5 px-2' : 'justify-between px-3.5 py-2.5',
+                    item.active ? 'bg-primary' : 'active:bg-accent'
                   )}
-                </View>
-                {typeof item.badge === 'number' &&
-                  item.badge > 0 &&
-                  (collapsed ? (
-                    <View className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-primary" />
-                  ) : (
-                    <View
-                      className={cn(
-                        'px-2 py-0.5 rounded-full',
-                        item.active ? 'bg-white/20' : 'bg-primary/10'
-                      )}
-                    >
-                      <Text
+                >
+                  <View
+                    className={cn(
+                      'flex-row items-center',
+                      collapsed ? 'justify-center' : 'min-w-0 flex-1'
+                    )}
+                  >
+                    <Icon size={17} color={item.active ? '#ffffff' : '#64748b'} />
+                    {!collapsed && (
+                      <Animated.View
+                        style={{ opacity: labelOpacity, marginLeft: 10, minWidth: 0 }}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          className={cn(
+                            'text-sm font-medium',
+                            item.active ? 'text-primary-foreground' : 'text-muted-foreground'
+                          )}
+                        >
+                          {item.label}
+                        </Text>
+                      </Animated.View>
+                    )}
+                  </View>
+                  {typeof item.badge === 'number' &&
+                    item.badge > 0 &&
+                    (collapsed ? (
+                      <View
                         className={cn(
-                          'text-xs font-semibold',
-                          item.active ? 'text-primary-foreground' : 'text-primary'
+                          'absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full items-center justify-center',
+                          item.active ? 'bg-white' : 'bg-primary'
                         )}
                       >
-                        {item.badge > 99 ? '99+' : item.badge}
-                      </Text>
-                    </View>
-                  ))}
-              </Pressable>
-            );
-          })}
+                        <Text
+                          className={cn(
+                            'text-[9px] font-bold leading-none',
+                            item.active ? 'text-primary' : 'text-primary-foreground'
+                          )}
+                        >
+                          {item.badge > 99 ? '99+' : item.badge}
+                        </Text>
+                      </View>
+                    ) : (
+                      <View
+                        className={cn(
+                          'px-2 py-0.5 rounded-full',
+                          item.active ? 'bg-white/20' : 'bg-primary/10'
+                        )}
+                      >
+                        <Text
+                          className={cn(
+                            'text-xs font-semibold',
+                            item.active ? 'text-primary-foreground' : 'text-primary'
+                          )}
+                        >
+                          {item.badge > 99 ? '99+' : item.badge}
+                        </Text>
+                      </View>
+                    ))}
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
-      </View>
-    </Animated.View>
+        </View>
+      </Animated.View>
+    </View>
   );
 }
 
@@ -411,6 +446,14 @@ function MainTabsNavigator({
         }}
       />
       <Tab.Screen
+        name="Chat"
+        component={ChatPage}
+        options={{
+          title: 'Chat',
+          tabBarIcon: ({ color, size }) => <MessageSquare size={size ?? 20} color={color} />,
+        }}
+      />
+      <Tab.Screen
         name="Settings"
         component={SettingsPage}
         options={{
@@ -425,6 +468,7 @@ function MainTabsNavigator({
 function AuthenticatedNavigator() {
   const { width } = useWindowDimensions();
   const isDesktopWeb = Platform.OS === 'web' && width >= 768;
+  const { isDarkColorScheme } = useColorScheme();
   const { dueCount } = useDueCount();
   const [currentRoute, setCurrentRoute] = useState<string>('Projects');
 
@@ -458,7 +502,12 @@ function AuthenticatedNavigator() {
           <Stack.Navigator
             screenOptions={{
               headerShown: false,
-              contentStyle: { flex: 1 },
+              contentStyle: {
+                flex: 1,
+                backgroundColor: isDarkColorScheme
+                  ? NAV_THEME.dark.background
+                  : NAV_THEME.light.background,
+              },
             }}
           >
             <Stack.Screen name="MainTabs">
@@ -475,6 +524,7 @@ function AuthenticatedNavigator() {
 }
 
 export default function RootLayout() {
+  useHydrateColorScheme();
   const { isDarkColorScheme } = useColorScheme();
   const { isLoading, isAuthenticated } = useAuth();
 

@@ -330,11 +330,13 @@ export function ProjectDetailPage() {
 
   if (loading) {
     return (
-      <View className="flex-1 bg-background p-6 max-w-4xl self-center w-full gap-4">
-        <Skeleton className="h-5 w-28" />
-        <Skeleton className="h-8 w-56" />
-        <Skeleton className="h-10 w-full rounded-xl" />
-        <Skeleton className="h-64 w-full rounded-2xl" />
+      <View className="flex-1 bg-background">
+        <View className="p-6 max-w-4xl self-center w-full gap-4">
+          <Skeleton className="h-5 w-28" />
+          <Skeleton className="h-8 w-56" />
+          <Skeleton className="h-10 w-full rounded-xl" />
+          <Skeleton className="h-64 w-full rounded-2xl" />
+        </View>
       </View>
     );
   }
@@ -1048,7 +1050,15 @@ export function ProjectDetailPage() {
             <X size={18} color="#64748b" />
           </Pressable>
         </View>
-        <ScrollView contentContainerStyle={{ padding: 16 }}>
+        <ScrollView
+          className="flex-1"
+          contentContainerStyle={{
+            padding: 16,
+            maxWidth: 860,
+            width: '100%',
+            alignSelf: 'center',
+          }}
+        >
           {previewDoc && <RichContent text={previewDoc.markdownContent} />}
         </ScrollView>
       </SlideSheetModal>
