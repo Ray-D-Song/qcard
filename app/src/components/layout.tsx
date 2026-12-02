@@ -14,9 +14,11 @@ import {
   ThemeProvider,
   type Theme,
 } from '@react-navigation/native';
-import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import {
+  createBottomTabNavigator,
+  type BottomTabBarProps,
+} from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   BookOpen,
   Layers,
@@ -116,12 +118,6 @@ function DesktopSidebar({
         active: currentRoute === 'Review',
         badge: dueCount,
       },
-      {
-        key: 'Settings' as const,
-        label: '设置',
-        icon: Settings,
-        active: currentRoute === 'Settings',
-      },
       ...(user?.role === 'admin'
         ? [
             {
@@ -132,6 +128,12 @@ function DesktopSidebar({
             },
           ]
         : []),
+      {
+        key: 'Settings' as const,
+        label: '设置',
+        icon: Settings,
+        active: currentRoute === 'Settings',
+      },
     ],
     [currentRoute, dueCount, user?.role]
   );
@@ -261,6 +263,114 @@ function DesktopSidebar({
   );
 }
 
+function MobileBottomTabBar({
+  state,
+  descriptors,
+  navigation,
+  insets,
+  isDesktopWeb,
+  isDarkColorScheme,
+}: BottomTabBarProps & {
+  isDesktopWeb: boolean;
+  isDarkColorScheme: boolean;
+}) {
+  if (isDesktopWeb) return null;
+
+  const activeColor = isDarkColorScheme ? '#38bdf8' : '#0284c7';
+  const inactiveColor = isDarkColorScheme ? '#94a3b8' : '#64748b';
+  const bgColor = isDarkColorScheme ? 'hsl(240 6% 10%)' : 'hsl(0 0% 100%)';
+  const borderColor = isDarkColorScheme ? 'hsl(240 3.7% 20%)' : 'hsl(240 5.9% 90%)';
+
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: bgColor,
+        borderTopWidth: 1,
+        borderTopColor: borderColor,
+        paddingTop: 8,
+        paddingBottom: Math.max(insets.bottom, 8),
+        paddingHorizontal: 8,
+        flexShrink: 0,
+      }}
+    >
+      {state.routes.map((route, index) => {
+        const focused = state.index === index;
+        const { options } = descriptors[route.key]!;
+        const label =
+          typeof options.tabBarLabel === 'string'
+            ? options.tabBarLabel
+            : options.title ?? route.name;
+        const color = focused ? activeColor : inactiveColor;
+        const badge = options.tabBarBadge;
+
+        const onPress = () => {
+          const event = navigation.emit({
+            type: 'tabPress',
+            target: route.key,
+            canPreventDefault: true,
+          });
+          if (!focused && !event.defaultPrevented) {
+            navigation.navigate(route.name, route.params);
+          }
+        };
+
+        return (
+          <Pressable
+            key={route.key}
+            onPress={onPress}
+            accessibilityRole="button"
+            accessibilityState={{ selected: focused }}
+            style={{
+              flex: 1,
+              alignItems: 'center',
+              justifyContent: 'center',
+              paddingVertical: 2,
+              gap: 3,
+            }}
+          >
+            <View style={{ position: 'relative' }}>
+              {options.tabBarIcon?.({ focused, color, size: 20 })}
+              {badge !== undefined && badge !== null && (
+                <View
+                  style={{
+                    position: 'absolute',
+                    top: -5,
+                    right: -12,
+                    minWidth: 18,
+                    height: 18,
+                    paddingHorizontal: 4,
+                    borderRadius: 9,
+                    backgroundColor: '#0284c7',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Text style={{ color: '#ffffff', fontSize: 10, fontWeight: '700', lineHeight: 12 }}>
+                    {badge}
+                  </Text>
+                </View>
+              )}
+            </View>
+            <Text
+              numberOfLines={1}
+              style={{
+                fontSize: 11,
+                lineHeight: 15,
+                fontWeight: focused ? '600' : '500',
+                color,
+              }}
+            >
+              {label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 function MainTabsNavigator({
   isDesktopWeb,
   dueCount,
@@ -270,38 +380,27 @@ function MainTabsNavigator({
 }) {
   const { user } = useAuth();
   const { isDarkColorScheme } = useColorScheme();
-  const insets = useSafeAreaInsets();
+
+  const renderTabBar = useCallback(
+    (props: BottomTabBarProps) => (
+      <MobileBottomTabBar
+        {...props}
+        isDesktopWeb={isDesktopWeb}
+        isDarkColorScheme={isDarkColorScheme}
+      />
+    ),
+    [isDesktopWeb, isDarkColorScheme]
+  );
 
   return (
     <Tab.Navigator
+      tabBar={renderTabBar}
       screenOptions={{
         headerShown: false,
         sceneStyle: {
           flex: 1,
           backgroundColor: isDarkColorScheme ? NAV_THEME.dark.background : NAV_THEME.light.background,
         },
-        tabBarLabelPosition: 'below-icon',
-        tabBarActiveTintColor: isDarkColorScheme ? '#38bdf8' : '#0284c7',
-        tabBarInactiveTintColor: isDarkColorScheme ? '#94a3b8' : '#64748b',
-        tabBarItemStyle: {
-          paddingVertical: 2,
-          justifyContent: 'center',
-        },
-        tabBarLabelStyle: {
-          fontSize: 11,
-          lineHeight: 15,
-          fontWeight: '600',
-          marginTop: 2,
-        },
-        tabBarStyle: isDesktopWeb
-          ? { display: 'none' }
-          : {
-              height: 64 + insets.bottom,
-              paddingTop: 4,
-              paddingBottom: Math.max(insets.bottom, 6),
-              backgroundColor: isDarkColorScheme ? 'hsl(240 6% 10%)' : 'hsl(0 0% 100%)',
-              borderTopColor: isDarkColorScheme ? 'hsl(240 3.7% 20%)' : 'hsl(240 5.9% 90%)',
-            },
       }}
     >
       <Tab.Screen
@@ -318,20 +417,7 @@ function MainTabsNavigator({
         options={{
           title: '今日复习',
           tabBarBadge: dueCount > 0 ? (dueCount > 99 ? '99+' : dueCount) : undefined,
-          tabBarBadgeStyle: {
-            backgroundColor: '#0284c7',
-            color: '#ffffff',
-            fontSize: 10,
-          },
           tabBarIcon: ({ color, size }) => <Layers size={size ?? 20} color={color} />,
-        }}
-      />
-      <Tab.Screen
-        name="Settings"
-        component={SettingsPage}
-        options={{
-          title: '设置',
-          tabBarIcon: ({ color, size }) => <Settings size={size ?? 20} color={color} />,
         }}
       />
       {user?.role === 'admin' && (
@@ -344,6 +430,14 @@ function MainTabsNavigator({
           }}
         />
       )}
+      <Tab.Screen
+        name="Settings"
+        component={SettingsPage}
+        options={{
+          title: '设置',
+          tabBarIcon: ({ color, size }) => <Settings size={size ?? 20} color={color} />,
+        }}
+      />
     </Tab.Navigator>
   );
 }
