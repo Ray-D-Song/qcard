@@ -261,11 +261,16 @@ export function createCardRoutes(aiRunner?: AiToolRunner) {
     const { db } = c.get('deps')
     const user = c.get('user')
     const now = nowIso()
+    const includeAll = c.req.query('scope') === 'all'
+
+    const cond = includeAll
+      ? and(eq(flashcards.userId, user.id), eq(flashcards.suspended, false))
+      : and(eq(flashcards.userId, user.id), eq(flashcards.suspended, false), lte(flashcards.dueAt, now))
 
     const rows = await db
       .select()
       .from(flashcards)
-      .where(and(eq(flashcards.userId, user.id), eq(flashcards.suspended, false), lte(flashcards.dueAt, now)))
+      .where(cond)
       .orderBy(asc(flashcards.dueAt))
       .limit(100)
 
@@ -291,18 +296,21 @@ export function createCardRoutes(aiRunner?: AiToolRunner) {
     const user = c.get('user')
     const projectId = c.req.param('projectId')
     const now = nowIso()
+    const includeAll = c.req.query('scope') === 'all'
 
-    const rows = await db
-      .select()
-      .from(flashcards)
-      .where(
-        and(
+    const cond = includeAll
+      ? and(eq(flashcards.projectId, projectId), eq(flashcards.userId, user.id), eq(flashcards.suspended, false))
+      : and(
           eq(flashcards.projectId, projectId),
           eq(flashcards.userId, user.id),
           eq(flashcards.suspended, false),
           lte(flashcards.dueAt, now)
         )
-      )
+
+    const rows = await db
+      .select()
+      .from(flashcards)
+      .where(cond)
       .orderBy(asc(flashcards.dueAt))
       .limit(100)
 

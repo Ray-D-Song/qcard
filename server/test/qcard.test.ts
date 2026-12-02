@@ -2665,6 +2665,14 @@ describe('QCard POC End-to-End', () => {
     expect(filteredData.logs[0]?.rating).toBe(4)
     expect(filteredData.summary.totalReviews).toBe(2)
 
+    // After rating=4, due list is empty while ?scope=all returns all non-suspended project cards for free practice
+    const dueNow = await app.request(`/api/projects/${project.id}/cards/due`, { headers: { Cookie: cookie1 } })
+    expect(((await dueNow.json()) as { cards: unknown[] }).cards).toHaveLength(0)
+    const projAll = await app.request(`/api/projects/${project.id}/cards/due?scope=all`, { headers: { Cookie: cookie1 } })
+    expect(((await projAll.json()) as { cards: unknown[] }).cards).toHaveLength(1)
+    const globalAll = await app.request('/api/cards/due?scope=all', { headers: { Cookie: cookie1 } })
+    expect(((await globalAll.json()) as { cards: unknown[] }).cards).toHaveLength(1)
+
     // Tenant isolation
     const evilProjHist = await app.request(`/api/projects/${project.id}/cards/reviews`, {
       headers: { Cookie: cookie2 },

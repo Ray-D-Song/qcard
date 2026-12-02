@@ -412,9 +412,12 @@ export const api = {
     }),
 
   listProjectCards: (projectId: string) => request<{ cards: FlashcardItem[] }>(`/projects/${projectId}/cards`),
-  listProjectDueCards: (projectId: string) =>
-    request<{ cards: FlashcardItem[] }>(`/projects/${projectId}/cards/due`),
-  listAllDueCards: () => request<{ cards: FlashcardItem[] }>('/cards/due'),
+  listProjectDueCards: (projectId: string, scope?: 'due' | 'all') =>
+    request<{ cards: FlashcardItem[] }>(
+      `/projects/${projectId}/cards/due${scope === 'all' ? '?scope=all' : ''}`
+    ),
+  listAllDueCards: (scope?: 'due' | 'all') =>
+    request<{ cards: FlashcardItem[] }>(`/cards/due${scope === 'all' ? '?scope=all' : ''}`),
   getCardGenJob: (projectId: string) =>
     request<{ job: CardGenerationJobItem | null }>(`/projects/${projectId}/cards/jobs`),
   generateCards: (

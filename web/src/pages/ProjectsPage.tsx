@@ -229,6 +229,40 @@ export function ProjectsPage({ onDueCountChange }: { onDueCountChange?: () => vo
                     <ArrowRight className="h-3.5 w-3.5" />
                   </div>
                 )}
+
+                <div
+                  className="border-t pt-3 flex flex-wrap items-center justify-between gap-2"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {project.dueCount > 0 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => navigate(`/review?projectId=${project.id}`)}
+                    >
+                      <Layers className="h-3.5 w-3.5" /> 复习卡片 ({project.dueCount})
+                    </Button>
+                  ) : project.cardCount > 0 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => navigate(`/review?projectId=${project.id}&scope=all`)}
+                    >
+                      <Layers className="h-3.5 w-3.5" /> 练习卡片 ({project.cardCount})
+                    </Button>
+                  ) : (
+                    <span className="text-[11px] text-muted-foreground">暂无 Anki 卡片</span>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={project.dueCount > 0 ? 'outline' : 'secondary'}
+                    onClick={() => navigate(`/projects/${project.id}`)}
+                  >
+                    进入学习 <ArrowRight className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
               </CardContent>
             </Card>
           ))}

@@ -1,5 +1,19 @@
 import type { CardAnswerEvaluationResult, ReviewRating } from '@qcard/shared'
-import { CheckCircle2, Eye, History, Layers, Loader2, MessageSquare, RotateCcw, Sparkles, XCircle } from 'lucide-react'
+import {
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  Eye,
+  History,
+  Layers,
+  Loader2,
+  MessageSquare,
+  Play,
+  RotateCcw,
+  Sparkles,
+  XCircle,
+} from 'lucide-react'
 import * as React from 'react'
 import { AnkiReviewHistory } from '@/components/AnkiReviewHistory'
 import { QuestionImageUploader } from '@/components/ImageUploadZone'
@@ -7,12 +21,12 @@ import { CardFollowUpChat } from '@/components/QuestionFollowUpChat'
 import { RichContent } from '@/components/RichContent'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Textarea } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAuth } from '@/contexts/AuthContext'
-import { type FlashcardItem, api } from '@/lib/api'
+import { type FlashcardItem, type ProjectSummary, api } from '@/lib/api'
 import { getCached, invalidateCached, setCached } from '@/lib/cache'
 import { extractImageFilesFromDataTransfer, uploadPreparedImage } from '@/lib/image-upload'
 import { useRouter } from '@/lib/router'
@@ -40,16 +54,22 @@ function loadSavedDesktopChatOpen(): boolean {
 }
 
 export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void }) {
-  const { navigate } = useRouter()
+  const { search, navigate } = useRouter()
   const { capabilities } = useAuth()
   const supportsVision = capabilities.supportsVision
-  const searchParams = new URLSearchParams(window.location.search)
+  const searchParams = new URLSearchParams(search)
   const projectId = searchParams.get('projectId')
-  const cacheKey = `review:${projectId ?? 'all'}`
+  const rawScope = searchParams.get('scope')
+  const isHub = !projectId && rawScope !== 'mixed'
+  const fetchAllInScope = rawScope === 'all'
+  const cacheKey = `review:${projectId ?? 'all'}:${fetchAllInScope ? 'all' : 'due'}`
   const cachedQueue = getCached<FlashcardItem[]>(cacheKey)
+  const cachedProjects = getCached<ProjectSummary[]>('projects')
 
   const [view, setView] = React.useState<'review' | 'history'>('review')
   const [historyRefreshTick, setHistoryRefreshTick] = React.useState(0)
+  const [projects, setProjects] = React.useState<ProjectSummary[]>(() => cachedProjects ?? [])
+  const [projectsLoading, setProjectsLoading] = React.useState(() => cachedProjects === undefined)
   const [mode, setMode] = React.useState<ReviewMode>(loadSavedReviewMode)
   const [desktopChatOpen, setDesktopChatOpen] = React.useState<boolean>(loadSavedDesktopChatOpen)
   const [mobileChatOpen, setMobileChatOpen] = React.useState(false)
@@ -93,9 +113,27 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
     }
   }
 
-  const loadQueue = React.useCallback(async () => {
+  const loadProjects = React.useCallback(async () => {
     try {
-      const res = projectId ? await api.listProjectDueCards(projectId) : await api.listAllDueCards()
+      const res = await api.listProjects()
+      setProjects(res.projects)
+      setCached('projects', res.projects)
+      onDueCountChange?.()
+    } finally {
+      setProjectsLoading(false)
+    }
+  }, [onDueCountChange])
+
+  const loadQueue = React.useCallback(async () => {
+    if (isHub) {
+      setLoading(false)
+      return
+    }
+    try {
+      const scopeParam = fetchAllInScope ? 'all' : 'due'
+      const res = projectId
+        ? await api.listProjectDueCards(projectId, scopeParam)
+        : await api.listAllDueCards(scopeParam)
       const topCardChanged = currentCardIdRef.current !== res.cards[0]?.id
       setQueue(res.cards)
       setTotalInitial(res.cards.length)
@@ -107,19 +145,40 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
     } finally {
       setLoading(false)
     }
-  }, [projectId, cacheKey, onDueCountChange, resetCardInteraction])
+  }, [isHub, projectId, fetchAllInScope, cacheKey, onDueCountChange, resetCardInteraction])
 
   React.useEffect(() => {
+    setView('review')
+  }, [projectId, rawScope])
+
+  React.useEffect(() => {
+    const existingProj = getCached<ProjectSummary[]>('projects')
+    if (existingProj) {
+      setProjects(existingProj)
+      setProjectsLoading(false)
+    } else {
+      setProjectsLoading(true)
+    }
+    void loadProjects()
+  }, [loadProjects, isHub])
+
+  React.useEffect(() => {
+    if (isHub) {
+      setLoading(false)
+      return
+    }
     const existing = getCached<FlashcardItem[]>(cacheKey)
     if (existing) {
       setQueue(existing)
       setTotalInitial(existing.length)
       setLoading(false)
     } else {
+      setQueue([])
+      setTotalInitial(0)
       setLoading(true)
     }
     void loadQueue()
-  }, [cacheKey, loadQueue])
+  }, [isHub, cacheKey, loadQueue])
 
   const current = queue[0]
   const doneCount = Math.max(0, totalInitial - queue.length)
@@ -231,16 +290,21 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
     [cacheKey]
   )
 
+  const activeProject = projectId ? projects.find((p) => p.id === projectId) : undefined
+  const currentCardProject = current ? projects.find((p) => p.id === current.projectId) : undefined
+
   if (view === 'history') {
     return (
       <div className="max-w-4xl mx-auto space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <History className="h-5 w-5 text-primary" />
-            <h1 className="text-lg font-bold">Anki 复习历史记录</h1>
+            <h1 className="text-lg font-bold">
+              {activeProject ? `${activeProject.title} · 复习历史` : 'Anki 复习历史记录'}
+            </h1>
           </div>
           <Button type="button" variant="outline" size="sm" onClick={() => setView('review')}>
-            <Layers className="h-4 w-4" /> 返回复习队列 ({queue.length})
+            <Layers className="h-4 w-4" /> {isHub ? '返回按项目复习' : `返回复习队列 (${queue.length})`}
           </Button>
         </div>
 
@@ -249,6 +313,166 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
           refreshSignal={historyRefreshTick}
           onNavigateProject={(pid) => navigate(`/projects/${pid}`)}
         />
+      </div>
+    )
+  }
+
+  if (isHub) {
+    const totalDue = projects.reduce((acc, p) => acc + p.dueCount, 0)
+    const totalCards = projects.reduce((acc, p) => acc + p.cardCount, 0)
+    const sortedProjects = [...projects].sort((a, b) => {
+      if (b.dueCount !== a.dueCount) return b.dueCount - a.dueCount
+      if (b.cardCount !== a.cardCount) return b.cardCount - a.cardCount
+      return a.title.localeCompare(b.title)
+    })
+
+    return (
+      <div className="max-w-4xl mx-auto space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2">
+              <Layers className="h-6 w-6 text-primary" /> 今日复习 · 按项目分科
+            </h1>
+            <p className="text-sm text-muted-foreground mt-0.5">
+              {totalDue > 0
+                ? `当前共有 ${totalDue} 张卡片到期（总计 ${totalCards} 张），请选择项目进入专注复习`
+                : totalCards > 0
+                  ? `今日到期卡片已全部清零（总计 ${totalCards} 张），可选择项目提前练习或查看历史`
+                  : '还没有 Anki 卡片，进入项目上传资料并完成摸底测验后即可自动生成'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setView('history')}>
+              <History className="h-4 w-4" /> 复习历史
+            </Button>
+            {totalDue > 0 && (
+              <Button type="button" size="sm" variant="secondary" onClick={() => navigate('/review?scope=mixed')}>
+                <Play className="h-4 w-4" /> 全部混合复习 ({totalDue})
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {projectsLoading ? (
+          <div className="grid gap-4 sm:grid-cols-2" aria-hidden="true">
+            {[1, 2].map((i) => (
+              <Card key={i} className="p-5 space-y-3">
+                <Skeleton className="h-5 w-40" />
+                <Skeleton className="h-4 w-56" />
+                <Skeleton className="h-9 w-full rounded-lg" />
+              </Card>
+            ))}
+          </div>
+        ) : sortedProjects.length === 0 ? (
+          <Card className="border-dashed">
+            <CardContent className="py-12 text-center space-y-3">
+              <BookOpen className="h-8 w-8 mx-auto text-muted-foreground/60" />
+              <div className="font-semibold">暂无知识库项目</div>
+              <p className="text-xs text-muted-foreground">先在项目库中创建项目并制作 Anki 卡片</p>
+              <Button onClick={() => navigate('/')}>前往项目库</Button>
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2">
+            {sortedProjects.map((project) => (
+              <Card
+                key={project.id}
+                className={cn(
+                  'transition-all',
+                  project.dueCount > 0 ? 'border-primary/30 shadow-xs' : 'opacity-90'
+                )}
+              >
+                <CardHeader className="pb-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <CardTitle className="text-base truncate">{project.title}</CardTitle>
+                      <CardDescription className="line-clamp-1 mt-0.5 text-xs">
+                        {project.description || '暂无项目描述'}
+                      </CardDescription>
+                    </div>
+                    {project.dueCount > 0 ? (
+                      <Badge variant="warning" className="shrink-0">
+                        待复习 {project.dueCount}
+                      </Badge>
+                    ) : project.cardCount > 0 ? (
+                      <Badge variant="success" className="shrink-0">
+                        今日已完成
+                      </Badge>
+                    ) : (
+                      <Badge variant="secondary" className="shrink-0">
+                        暂无卡片
+                      </Badge>
+                    )}
+                  </div>
+                </CardHeader>
+
+                <CardContent className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                    <span>卡片总数：{project.cardCount} 张</span>
+                    {project.memoryProfile && (
+                      <span>掌握度：{Math.round(project.memoryProfile.overallMastery)}%</span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {project.dueCount > 0 ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="flex-1"
+                        onClick={() => navigate(`/review?projectId=${project.id}`)}
+                      >
+                        <Play className="h-3.5 w-3.5" /> 开始复习 ({project.dueCount})
+                      </Button>
+                    ) : project.cardCount > 0 ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="flex-1"
+                        onClick={() => navigate(`/review?projectId=${project.id}&scope=all`)}
+                      >
+                        <Layers className="h-3.5 w-3.5" /> 提前练习全部 ({project.cardCount})
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="flex-1"
+                        onClick={() => navigate(`/projects/${project.id}`)}
+                      >
+                        前往制作卡片 <ArrowRight className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+
+                    {project.dueCount > 0 && project.cardCount > project.dueCount && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => navigate(`/review?projectId=${project.id}&scope=all`)}
+                        title="练习该项目全部非暂停卡片"
+                      >
+                        全部 ({project.cardCount})
+                      </Button>
+                    )}
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => navigate(`/projects/${project.id}`)}
+                    >
+                      项目详情
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        )}
       </div>
     )
   }
@@ -278,11 +502,23 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
           <div className="mx-auto h-14 w-14 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
             <CheckCircle2 className="h-8 w-8" />
           </div>
-          <div className="text-xl font-bold">今日待复习卡片已全部完成！</div>
+          <div className="text-xl font-bold">
+            {activeProject
+              ? `「${activeProject.title}」${fetchAllInScope ? '本轮卡片已复习完成！' : '今日待复习卡片已完成！'}`
+              : '本轮待复习卡片已全部完成！'}
+          </div>
           <p className="text-sm text-muted-foreground">
-            FSRS 调度器已根据你的记忆表现自动安排下次复习时间。你也可以进入做题模式巩固薄弱知识点。
+            FSRS 调度器已根据你的记忆表现自动安排下次复习时间。你可以切换其他项目复习或进入项目做题巩固。
           </p>
           <div className="flex flex-wrap justify-center gap-2">
+            <Button variant="outline" onClick={() => navigate('/review')}>
+              <ArrowLeft className="h-4 w-4" /> 按项目选择复习
+            </Button>
+            {projectId && !fetchAllInScope && (activeProject?.cardCount ?? 0) > 0 && (
+              <Button variant="outline" onClick={() => navigate(`/review?projectId=${projectId}&scope=all`)}>
+                <Layers className="h-4 w-4" /> 提前练习全部卡片 ({activeProject?.cardCount})
+              </Button>
+            )}
             <Button variant="outline" onClick={() => setView('history')}>
               <History className="h-4 w-4" /> 复习历史
             </Button>
@@ -290,7 +526,7 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
               <RotateCcw className="h-4 w-4" /> 刷新队列
             </Button>
             <Button onClick={() => navigate(projectId ? `/projects/${projectId}` : '/')}>
-              返回项目库
+              {projectId ? '进入项目' : '返回项目库'}
             </Button>
           </div>
         </CardContent>
@@ -311,6 +547,35 @@ export function ReviewPage({ onDueCountChange }: { onDueCountChange?: () => void
   return (
     <div className="mx-auto flex justify-center items-start w-full max-w-[1060px]">
       <div className="w-full max-w-xl space-y-4 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => navigate('/review')}
+              className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> 按项目选择
+            </button>
+            <Badge variant="outline" className="max-w-[200px] truncate">
+              {activeProject?.title ?? currentCardProject?.title ?? '全部项目混合'}
+            </Badge>
+            {fetchAllInScope && (
+              <Badge variant="secondary" className="text-[11px]">
+                自由练习模式
+              </Badge>
+            )}
+          </div>
+          {projectId && (
+            <button
+              type="button"
+              onClick={() => navigate(`/projects/${projectId}`)}
+              className="text-primary hover:underline cursor-pointer shrink-0"
+            >
+              进入项目
+            </button>
+          )}
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
           <div className="flex items-center gap-2">
             <span className="font-medium flex items-center gap-1.5">

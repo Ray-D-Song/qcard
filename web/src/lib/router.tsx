@@ -2,19 +2,28 @@ import * as React from 'react'
 
 interface RouterContextValue {
   path: string
+  search: string
   navigate: (to: string) => void
 }
 
 const RouterContext = React.createContext<RouterContextValue>({
   path: '/',
+  search: '',
   navigate: () => {},
 })
 
 export function RouterProvider({ children }: { children: React.ReactNode }) {
-  const [path, setPath] = React.useState(() => window.location.pathname || '/')
+  const [locationState, setLocationState] = React.useState(() => ({
+    path: window.location.pathname || '/',
+    search: window.location.search || '',
+  }))
 
   React.useEffect(() => {
-    const onPopState = () => setPath(window.location.pathname || '/')
+    const onPopState = () =>
+      setLocationState({
+        path: window.location.pathname || '/',
+        search: window.location.search || '',
+      })
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
   }, [])
@@ -23,11 +32,18 @@ export function RouterProvider({ children }: { children: React.ReactNode }) {
     const currentFull = `${window.location.pathname}${window.location.search}`
     if (to === currentFull) return
     window.history.pushState(null, '', to)
-    setPath(window.location.pathname || '/')
+    setLocationState({
+      path: window.location.pathname || '/',
+      search: window.location.search || '',
+    })
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
   }, [])
 
-  return <RouterContext.Provider value={{ path, navigate }}>{children}</RouterContext.Provider>
+  return (
+    <RouterContext.Provider value={{ path: locationState.path, search: locationState.search, navigate }}>
+      {children}
+    </RouterContext.Provider>
+  )
 }
 
 export function useRouter() {

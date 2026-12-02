@@ -103,6 +103,7 @@ export function ProjectDetailPage({
   const [chatDrawerVisible, setChatDrawerVisible] = React.useState(false)
   const [previewDoc, setPreviewDoc] = React.useState<{ filename: string; markdownContent: string } | null>(null)
   const [cardsSubView, setCardsSubView] = React.useState<'cards' | 'history'>('cards')
+  const [cardConceptFilter, setCardConceptFilter] = React.useState<string>('all')
   const [error, setError] = React.useState('')
 
   const handleTabChange = React.useCallback(
@@ -385,9 +386,23 @@ export function ProjectDetailPage({
         </div>
 
         <div className="flex flex-wrap gap-2">
-          {stats.dueCount > 0 && (
+          {stats.dueCount > 0 ? (
             <Button onClick={() => navigate(`/review?projectId=${projectId}`)}>
               <Layers className="h-4 w-4" /> 复习到期卡片 ({stats.dueCount})
+            </Button>
+          ) : stats.cardCount > 0 ? (
+            <Button onClick={() => navigate(`/review?projectId=${projectId}&scope=all`)}>
+              <Layers className="h-4 w-4" /> 学习项目卡片 ({stats.cardCount})
+            </Button>
+          ) : null}
+          {stats.dueCount > 0 && stats.cardCount > stats.dueCount && (
+            <Button variant="outline" onClick={() => navigate(`/review?projectId=${projectId}&scope=all`)}>
+              <Play className="h-4 w-4" /> 自由练习全部 ({stats.cardCount})
+            </Button>
+          )}
+          {documents.length > 0 && (
+            <Button variant="outline" onClick={() => handleTabChange('quiz')}>
+              <BrainCircuit className="h-4 w-4" /> 做题测验
             </Button>
           )}
           {stats.cardCount > 0 && (
@@ -872,6 +887,23 @@ export function ProjectDetailPage({
                 <History className="h-3.5 w-3.5" /> 复习历史
               </button>
             </div>
+
+            {cards.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {stats.dueCount > 0 && (
+                  <Button size="sm" onClick={() => navigate(`/review?projectId=${projectId}`)}>
+                    <Play className="h-3.5 w-3.5" /> 开始复习到期 ({stats.dueCount})
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant={stats.dueCount > 0 ? 'outline' : 'default'}
+                  onClick={() => navigate(`/review?projectId=${projectId}&scope=all`)}
+                >
+                  <Layers className="h-3.5 w-3.5" /> 自由练习全部 ({cards.length})
+                </Button>
+              </div>
+            )}
           </div>
 
           {cardsSubView === 'history' ? (
@@ -987,40 +1019,93 @@ export function ProjectDetailPage({
               </CardContent>
             </Card>
           ) : (
-            <div className="space-y-3">
-              {cards.map((card) => (
-                <Card key={card.id} className={card.suspended ? 'opacity-60' : ''}>
-                  <CardContent className="p-4 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <Badge variant="secondary">{card.cardType === 'cloze' ? 'Cloze 挖空' : '问答'}</Badge>
-                        <Badge variant="outline">{card.conceptName}</Badge>
-                        {card.suspended && <Badge variant="warning">已暂停</Badge>}
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <Button size="sm" variant="ghost" onClick={() => void handleToggleSuspend(card)}>
-                          {card.suspended ? '恢复' : '暂停'}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="text-red-600"
-                          onClick={() => void handleDeleteCard(card.id)}
+            (() => {
+              const conceptCounts = new Map<string, number>()
+              for (const card of cards) {
+                conceptCounts.set(card.conceptName, (conceptCounts.get(card.conceptName) ?? 0) + 1)
+              }
+              const concepts = Array.from(conceptCounts.entries())
+              const activeConcept =
+                cardConceptFilter === 'all' || conceptCounts.has(cardConceptFilter)
+                  ? cardConceptFilter
+                  : 'all'
+              const visibleCards =
+                activeConcept === 'all' ? cards : cards.filter((c) => c.conceptName === activeConcept)
+              const nowIsoStr = new Date().toISOString()
+
+              return (
+                <div className="space-y-3">
+                  {concepts.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setCardConceptFilter('all')}
+                        className={cn(
+                          'px-2.5 py-1 rounded-full border text-xs font-medium cursor-pointer transition-colors',
+                          activeConcept === 'all'
+                            ? 'bg-primary text-primary-foreground border-primary'
+                            : 'bg-card text-muted-foreground hover:text-foreground'
+                        )}
+                      >
+                        全部知识点 ({cards.length})
+                      </button>
+                      {concepts.map(([cName, cnt]) => (
+                        <button
+                          key={cName}
+                          type="button"
+                          onClick={() => setCardConceptFilter(cName)}
+                          className={cn(
+                            'px-2.5 py-1 rounded-full border text-xs font-medium cursor-pointer transition-colors',
+                            activeConcept === cName
+                              ? 'bg-primary text-primary-foreground border-primary'
+                              : 'bg-card text-muted-foreground hover:text-foreground'
+                          )}
                         >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                      </div>
+                          {cName} ({cnt})
+                        </button>
+                      ))}
                     </div>
-                    <RichContent text={card.front} className="text-sm font-medium" imageClassName="max-h-44" />
-                    <RichContent
-                      text={card.back}
-                      className="text-xs text-muted-foreground border-t pt-2"
-                      imageClassName="max-h-44"
-                    />
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
+                  )}
+
+                  {visibleCards.map((card) => {
+                    const isDue = !card.suspended && card.dueAt <= nowIsoStr
+                    return (
+                      <Card key={card.id} className={card.suspended ? 'opacity-60' : ''}>
+                        <CardContent className="p-4 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <Badge variant="secondary">{card.cardType === 'cloze' ? 'Cloze 挖空' : '问答'}</Badge>
+                              <Badge variant="outline">{card.conceptName}</Badge>
+                              {isDue && <Badge variant="warning">待复习</Badge>}
+                              {card.suspended && <Badge variant="warning">已暂停</Badge>}
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <Button size="sm" variant="ghost" onClick={() => void handleToggleSuspend(card)}>
+                                {card.suspended ? '恢复' : '暂停'}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="text-red-600"
+                                onClick={() => void handleDeleteCard(card.id)}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </div>
+                          </div>
+                          <RichContent text={card.front} className="text-sm font-medium" imageClassName="max-h-44" />
+                          <RichContent
+                            text={card.back}
+                            className="text-xs text-muted-foreground border-t pt-2"
+                            imageClassName="max-h-44"
+                          />
+                        </CardContent>
+                      </Card>
+                    )
+                  })}
+                </div>
+              )
+            })()
           )}
             </>
           )}
