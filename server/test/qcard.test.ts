@@ -1576,6 +1576,25 @@ describe('QCard POC End-to-End', () => {
     expect(histJson.histories[0]!.lastAssistantPreview.length).toBeGreaterThan(0)
     expect(histJson.histories[0]!.question.conceptName).toBe(q1.conceptName)
 
+    // Global /api/chat/question-histories lists cross-project question follow-ups with projectTitle
+    const globalHistRes = await app.request('/api/chat/question-histories', {
+      headers: { Cookie: ownerCookie },
+    })
+    expect(globalHistRes.status).toBe(200)
+    const globalHistJson = (await globalHistRes.json()) as {
+      histories: Array<{ projectId: string; projectTitle: string; questionId: string; messageCount: number }>
+    }
+    expect(globalHistJson.histories).toHaveLength(1)
+    expect(globalHistJson.histories[0]!.questionId).toBe(q1.id)
+    expect(globalHistJson.histories[0]!.projectId).toBe(project.id)
+    expect(globalHistJson.histories[0]!.projectTitle.length).toBeGreaterThan(0)
+
+    const otherGlobalHistRes = await app.request('/api/chat/question-histories', {
+      headers: { Cookie: otherCookie },
+    })
+    expect(otherGlobalHistRes.status).toBe(200)
+    expect(((await otherGlobalHistRes.json()) as { histories: unknown[] }).histories).toHaveLength(0)
+
     // Another tenant cannot view histories
     const otherRes = await app.request(`/api/projects/${project.id}/chat-histories`, {
       headers: { Cookie: otherCookie },
@@ -3008,6 +3027,29 @@ describe('QCard POC End-to-End', () => {
           const toolNames = (tools ?? []).map((t) => t.name)
           if (last?.role === 'user') {
             const uText = contentToString(last.content)
+            if (uText.includes('精简')) {
+              const allAssistantText = messages
+                .filter((m) => m.role === 'assistant')
+                .map((m) => contentToString(m.content))
+                .join('\n')
+              const cidMatch = allAssistantText.match(/cardId="([^"]+)"/)
+              if (cidMatch?.[1]) {
+                return {
+                  assistantText: '',
+                  reasoningSnippet: '定位已有卡片并调用修改工具',
+                  toolCalls: [
+                    {
+                      id: 'tc-upd-card',
+                      name: 'update_flashcard',
+                      arguments: {
+                        cardId: cidMatch[1],
+                        front: '泰勒展开中，皮亚诺余项的形式是 {{c1::o((x-x_0)^n)}}。',
+                      },
+                    },
+                  ],
+                }
+              }
+            }
             if (uText.includes('制卡') || uText.includes('卡片')) {
               return {
                 assistantText: '',
@@ -3063,6 +3105,13 @@ describe('QCard POC End-to-End', () => {
             return {
               assistantText: '已为你制作 1 张关于「泰勒展开余项」的 Anki 填空卡并存入项目。',
               reasoningSnippet: '调用制卡工具完成',
+              toolCalls: [],
+            }
+          }
+          if (last?.role === 'tool' && last.name === 'update_flashcard') {
+            return {
+              assistantText: '已为你精简该张卡片的正面表达。',
+              reasoningSnippet: '已更新原 Anki 卡片内容',
               toolCalls: [],
             }
           }
@@ -3208,6 +3257,41 @@ describe('QCard POC End-to-End', () => {
     }
     expect(capturedScopes[1]?.sectionResult).toContain('项目：数电')
     expect(capturedScopes[1]?.sectionResult).not.toContain('项目：高数')
+
+    // Follow-up modification updates the existing card via update_flashcard
+    const cardId = globalDone?.createdCards[0]?.id!
+    const followUpUpdate = await app.request(`/api/chat/threads/${thread.id}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({
+        projectId: p2.id,
+        messages: [{ role: 'user', content: '把刚刚那张卡片正面精简一下' }],
+      }),
+    })
+    expect(followUpUpdate.status).toBe(202)
+    const followUpBody = (await followUpUpdate.json()) as { assistantMessage: { id: string } }
+    let updateDone:
+      | { status: string; createdCards: Array<{ id: string; front: string; action?: string }> }
+      | undefined
+    for (let i = 0; i < 40; i++) {
+      const mRes = await app.request(`/api/chat/threads/${thread.id}/messages`, { headers: { Cookie: cookie1 } })
+      const body = (await mRes.json()) as { messages: Array<typeof updateDone & { id: string }> }
+      const hit = body.messages.find((m) => m.id === followUpBody.assistantMessage.id)
+      if (hit?.status === 'completed') {
+        updateDone = hit
+        break
+      }
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    expect(updateDone?.createdCards).toHaveLength(1)
+    expect(updateDone?.createdCards[0]?.id).toBe(cardId)
+    expect(updateDone?.createdCards[0]?.action).toBe('updated')
+    expect(updateDone?.createdCards[0]?.front).toContain('泰勒展开中，皮亚诺余项的形式是')
+
+    const dueAfterUpdate = (await (await app.request('/api/cards/due', { headers: { Cookie: cookie1 } })).json()) as {
+      cards: Array<{ id: string; front: string }>
+    }
+    expect(dueAfterUpdate.cards.find((c) => c.id === cardId)?.front).toContain('泰勒展开中，皮亚诺余项的形式是')
 
     // Starter suggestions
     const sugRes = await app.request('/api/chat/suggestions', { headers: { Cookie: cookie1 } })

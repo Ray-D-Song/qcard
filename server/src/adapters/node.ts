@@ -7,9 +7,9 @@ import { drizzle } from 'drizzle-orm/sqlite-proxy'
 import initSqlJs, { type SqlJsStatic } from 'sql.js'
 import * as schema from '../db/schema.js'
 import { ensureSqliteSchema } from '../db/migrate.js'
+import { executeChatAgentJob } from '../workflows/chat-workflow.js'
 import {
   executeCardGenAgentJob,
-  executeChatAgentJob,
   executeGradeAgentJob,
   executeQuizAgentJob,
 } from '../workflows/quiz-workflow.js'

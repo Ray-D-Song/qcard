@@ -3,30 +3,21 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Image,
-  Platform,
   Pressable,
   ScrollView,
-  Share,
   View,
 } from 'react-native';
 import {
-  Brain,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  ImagePlus,
-  RefreshCw,
   RotateCcw,
-  Send,
   Sparkles,
   X,
 } from 'lucide-react-native';
+import { ChatComposer, useChatImageAttachments } from '~/components/ChatComposer';
+import { MessageBubble } from '~/components/ChatMessageBubble';
 import { ImageLightbox } from '~/components/ImageLightbox';
 import { RichContent } from '~/components/RichContent';
 import { Badge, type BadgeVariant } from '~/components/ui/badge';
 import { Text } from '~/components/ui/text';
-import { Textarea } from '~/components/ui/textarea';
 import { useAuth } from '~/hooks/useAuth';
 import {
   api,
@@ -35,23 +26,10 @@ import {
   type FlashcardItem,
   type QuestionChatMessageItem,
   type QuizQuestionItem,
-  type UploadableFile,
 } from '~/lib/api';
 import { getCached, invalidateCached, setCached } from '~/lib/cache';
-import {
-  extractImageFilesFromDataTransfer,
-  pickImages,
-  prepareImageForUpload,
-} from '~/lib/media-adapter';
-import { cn } from '~/lib/utils';
 
-interface PendingChatImage {
-  id: string;
-  previewUri: string;
-  uploadedUrl?: string;
-  uploading: boolean;
-  error?: string;
-}
+export { MessageBubble };
 
 export interface FollowUpChatAdapter {
   subjectId: string;
@@ -81,155 +59,11 @@ export interface FollowUpChatAdapter {
 
 const suggestionsCache = new Map<string, string[]>();
 
-async function copyText(text: string): Promise<void> {
-  if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-  await Share.share({ message: text });
-}
-
 function getQuestionFallbackSuggestions(question: QuizQuestionItem): string[] {
   if (!question.isCorrect) {
     return ['为什么我选/写错了？本质区别在哪', '如何记忆才能不再混淆？', '给我出一道类似的变式题练练'];
   }
   return ['背后的底层原理再讲深一点', '这道题常见的命题陷阱有哪些？', '如果题干条件改一下结论会怎么变？'];
-}
-
-export function MessageBubble({
-  msg,
-  isLastError,
-  onRetry,
-  onOpenLightbox,
-  elapsedSec,
-  extraContent,
-}: {
-  msg: QuestionChatMessageItem;
-  isLastError: boolean;
-  onRetry: (id: string) => void;
-  onOpenLightbox: (url: string) => void;
-  elapsedSec: number;
-  extraContent?: React.ReactNode;
-}) {
-  const isUser = msg.role === 'user';
-  const [showReasoning, setShowReasoning] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const authHeaders = useMemo(() => getAuthHeaders(), []);
-
-  const handleCopy = async () => {
-    try {
-      await copyText(msg.content);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // user cancelled share
-    }
-  };
-
-  if (isUser) {
-    return (
-      <View className="items-end">
-        <View className="max-w-[85%] rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2.5 gap-2">
-          {Boolean(msg.images?.length) && (
-            <View className="flex-row flex-wrap gap-1.5">
-              {msg.images!.map((url) => (
-                <Pressable
-                  key={url}
-                  onPress={() => onOpenLightbox(url)}
-                  className="h-16 w-16 rounded-lg overflow-hidden bg-white"
-                >
-                  <Image
-                    source={{ uri: resolveAssetUrl(url), headers: authHeaders }}
-                    className="w-full h-full"
-                    resizeMode="cover"
-                  />
-                </Pressable>
-              ))}
-            </View>
-          )}
-          {Boolean(msg.content) && (
-            <Text className="text-sm text-primary-foreground leading-relaxed">{msg.content}</Text>
-          )}
-        </View>
-      </View>
-    );
-  }
-
-  return (
-    <View className="items-start">
-      <View className="max-w-[92%] rounded-2xl rounded-tl-sm border border-border bg-card px-3.5 py-2.5 gap-2">
-        {Boolean(msg.reasoning) && (
-          <View>
-            <Pressable
-              onPress={() => setShowReasoning((v) => !v)}
-              className="flex-row items-center gap-1 py-0.5"
-            >
-              <Brain size={12} color="#64748b" />
-              <Text className="text-[11px] text-muted-foreground">
-                {showReasoning ? '收起思考过程' : '查看思考过程'}
-              </Text>
-              {showReasoning ? (
-                <ChevronUp size={12} color="#64748b" />
-              ) : (
-                <ChevronDown size={12} color="#64748b" />
-              )}
-            </Pressable>
-            {showReasoning && (
-              <View className="mt-1 rounded-lg bg-secondary/50 p-2">
-                <Text className="text-xs text-muted-foreground leading-relaxed">
-                  {msg.reasoning}
-                </Text>
-              </View>
-            )}
-          </View>
-        )}
-
-        {msg.status === 'generating' ? (
-          <View className="gap-2 py-1">
-            {Boolean(msg.content) && <RichContent text={msg.content} />}
-            <View className="flex-row items-center gap-2">
-              <ActivityIndicator size="small" color="#0284c7" />
-              <Text className="text-xs text-muted-foreground">
-                助教思考中...{elapsedSec > 0 ? ` (${elapsedSec}s)` : ''}
-              </Text>
-            </View>
-            {extraContent}
-          </View>
-        ) : msg.status === 'failed' ? (
-          <View className="gap-1.5">
-            <Text className="text-xs text-destructive">
-              {msg.errorMessage || '回复生成失败，请重试'}
-            </Text>
-            {isLastError && !msg.id.startsWith('temp-') && (
-              <Pressable
-                onPress={() => onRetry(msg.id)}
-                className="self-start flex-row items-center gap-1 rounded-md border border-border px-2.5 py-1 active:bg-accent"
-              >
-                <RefreshCw size={12} color="#0284c7" />
-                <Text className="text-xs font-medium text-primary">重新生成</Text>
-              </Pressable>
-            )}
-          </View>
-        ) : (
-          <View className="gap-2">
-            <RichContent text={msg.content} />
-            {extraContent}
-            <View className="flex-row justify-end">
-              <Pressable
-                onPress={() => void handleCopy()}
-                className="flex-row items-center gap-1 px-1.5 py-0.5 rounded active:bg-accent"
-              >
-                {copied ? <Check size={12} color="#059669" /> : <Copy size={12} color="#64748b" />}
-                <Text className="text-[11px] text-muted-foreground">
-                  {copied ? '已复制' : '复制'}
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-        )}
-      </View>
-    </View>
-  );
 }
 
 function FollowUpChatThread({
@@ -243,7 +77,6 @@ function FollowUpChatThread({
   const supportsVision = capabilities.supportsVision;
   const suggestionsEnabled = capabilities.followUpSuggestionsEnabled;
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
-  const authHeaders = useMemo(() => getAuthHeaders(), []);
 
   const initialCached = getCached<QuestionChatMessageItem[]>(adapter.cacheKey);
   const [chatMessages, setChatMessages] = useState<QuestionChatMessageItem[]>(
@@ -255,7 +88,6 @@ function FollowUpChatThread({
   const [loadingHistory, setLoadingHistory] = useState(() => initialCached === undefined);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [draft, setDraft] = useState('');
-  const [pendingImages, setPendingImages] = useState<PendingChatImage[]>([]);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
 
   const [suggestions, setSuggestions] = useState<string[]>(
@@ -267,6 +99,16 @@ function FollowUpChatThread({
 
   const adapterRef = useRef(adapter);
   adapterRef.current = adapter;
+
+  const {
+    pendingImages,
+    setPendingImages,
+    addImageFiles,
+    pickAndAddImages,
+    removeImage,
+  } = useChatImageAttachments(supportsVision, (file) =>
+    api.uploadProjectAsset(adapterRef.current.projectId, file)
+  );
 
   const refreshMessages = useCallback(
     async (signal?: AbortSignal) => {
@@ -350,47 +192,6 @@ function FollowUpChatThread({
   useEffect(() => {
     scrollRef.current?.scrollToEnd({ animated: true });
   }, [chatMessages.length]);
-
-  const addImageFiles = useCallback(
-    async (files: Array<{ file: UploadableFile; previewUri?: string }>) => {
-      if (!supportsVision || files.length === 0) return;
-      for (const item of files.slice(0, 3)) {
-        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        const fallbackPreview =
-          item.previewUri ??
-          (typeof File !== 'undefined' && item.file instanceof File
-            ? URL.createObjectURL(item.file)
-            : (item.file as { uri: string }).uri);
-
-        setPendingImages((prev) => [
-          ...prev,
-          { id, previewUri: fallbackPreview, uploading: true },
-        ]);
-        try {
-          const prepared = await prepareImageForUpload(item.file);
-          const res = await api.uploadProjectAsset(adapterRef.current.projectId, prepared);
-          setPendingImages((prev) =>
-            prev.map((img) =>
-              img.id === id ? { ...img, uploadedUrl: res.asset.url, uploading: false } : img
-            )
-          );
-        } catch (err) {
-          setPendingImages((prev) =>
-            prev.map((img) =>
-              img.id === id
-                ? {
-                    ...img,
-                    uploading: false,
-                    error: err instanceof Error ? err.message : '上传失败',
-                  }
-                : img
-            )
-          );
-        }
-      }
-    },
-    [supportsVision]
-  );
 
   const sendText = useCallback(
     async (rawText: string, attachedUrls: string[] = []) => {
@@ -496,15 +297,6 @@ function FollowUpChatThread({
     adapterRef.current.onCleared?.();
   };
 
-  const handlePickImage = async () => {
-    try {
-      const picked = await pickImages('library');
-      await addImageFiles(picked.map((p) => ({ file: p.file })));
-    } catch {
-      // cancelled
-    }
-  };
-
   const lastMessage = chatMessages[chatMessages.length - 1];
   const lastErrorId = lastMessage?.status === 'failed' ? lastMessage.id : undefined;
 
@@ -592,108 +384,21 @@ function FollowUpChatThread({
         )}
       </ScrollView>
 
-      <View className="p-3 border-t border-border bg-card gap-2">
-        {pendingImages.length > 0 && (
-          <View className="flex-row flex-wrap gap-2">
-            {pendingImages.map((img) => (
-              <View
-                key={img.id}
-                className="relative h-14 w-14 rounded-lg border border-border overflow-hidden bg-white"
-              >
-                <Image
-                  source={{ uri: img.previewUri, headers: authHeaders }}
-                  className="w-full h-full"
-                  resizeMode="cover"
-                />
-                {img.uploading && (
-                  <View className="absolute inset-0 bg-black/45 items-center justify-center">
-                    <ActivityIndicator size="small" color="#ffffff" />
-                  </View>
-                )}
-                <Pressable
-                  onPress={() =>
-                    setPendingImages((prev) => prev.filter((item) => item.id !== img.id))
-                  }
-                  className="absolute top-0.5 right-0.5 h-4 w-4 rounded-full bg-black/70 items-center justify-center"
-                >
-                  <X size={10} color="#ffffff" />
-                </Pressable>
-              </View>
-            ))}
-          </View>
-        )}
-
-        <View
-          className="flex-row items-end gap-2 rounded-xl border border-input bg-background px-2.5 py-1.5"
-          {...(Platform.OS === 'web'
-            ? ({
-                onPaste: (e: unknown) => {
-                  const ev = e as {
-                    clipboardData?: DataTransfer;
-                    preventDefault?: () => void;
-                    stopPropagation?: () => void;
-                  };
-                  const files = extractImageFilesFromDataTransfer(ev.clipboardData);
-                  if (files.length === 0) return;
-                  ev.preventDefault?.();
-                  ev.stopPropagation?.();
-                  void addImageFiles(files.map((file) => ({ file })));
-                },
-              } as Record<string, unknown>)
-            : {})}
-        >
-          {supportsVision && (
-            <Pressable
-              onPress={() => void handlePickImage()}
-              accessibilityLabel="添加图片"
-              className="p-1.5 rounded-lg active:bg-accent mb-0.5"
-            >
-              <ImagePlus size={18} color="#0284c7" />
-            </Pressable>
-          )}
-          <Textarea
-            value={draft}
-            onChangeText={setDraft}
-            placeholder={
-              supportsVision ? adapter.placeholderWithVision : adapter.placeholderNoVision
-            }
-            className="flex-1 min-h-[38px] max-h-24 border-0 bg-transparent px-1 py-1.5 text-sm"
-            onKeyPress={
-              Platform.OS === 'web'
-                ? (e) => {
-                    const nativeEvent = e.nativeEvent as unknown as {
-                      key?: string;
-                      shiftKey?: boolean;
-                    };
-                    if (nativeEvent.key === 'Enter' && !nativeEvent.shiftKey) {
-                      (e as unknown as { preventDefault?: () => void }).preventDefault?.();
-                      handleSend();
-                    }
-                  }
-                : undefined
-            }
-          />
-          <Pressable
-            disabled={
-              isGenerating ||
-              pendingImages.some((i) => i.uploading) ||
-              (!draft.trim() && pendingImages.every((i) => !i.uploadedUrl))
-            }
-            onPress={handleSend}
-            className={cn(
-              'h-8 w-8 rounded-lg bg-primary items-center justify-center mb-0.5',
-              (isGenerating ||
-                (!draft.trim() && pendingImages.every((i) => !i.uploadedUrl))) &&
-                'opacity-40'
-            )}
-          >
-            {isGenerating ? (
-              <ActivityIndicator size="small" color="#ffffff" />
-            ) : (
-              <Send size={15} color="#ffffff" />
-            )}
-          </Pressable>
-        </View>
+      <View className="p-3 border-t border-border bg-card">
+        <ChatComposer
+          draft={draft}
+          onChangeDraft={setDraft}
+          onSend={handleSend}
+          placeholder={
+            supportsVision ? adapter.placeholderWithVision : adapter.placeholderNoVision
+          }
+          isGenerating={isGenerating}
+          supportsVision={supportsVision}
+          pendingImages={pendingImages}
+          onPickImage={() => void pickAndAddImages()}
+          onPasteImageFiles={(files) => void addImageFiles(files.map((file) => ({ file })))}
+          onRemoveImage={removeImage}
+        />
       </View>
 
       <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} title="对话图片预览" />
@@ -705,12 +410,16 @@ export function QuestionFollowUpChat({
   projectId,
   question,
   questionIndex,
+  badgeLabel,
   onClose,
+  onCleared,
 }: {
   projectId: string;
   question: QuizQuestionItem;
   questionIndex: number;
+  badgeLabel?: string;
   onClose: () => void;
+  onCleared?: () => void;
 }) {
   const authHeaders = useMemo(() => getAuthHeaders(), []);
   const adapter: FollowUpChatAdapter = {
@@ -718,7 +427,7 @@ export function QuestionFollowUpChat({
     projectId,
     cacheKey: `qchat:${question.id}`,
     conceptName: question.conceptName,
-    badgeLabel: `第 ${questionIndex} 题`,
+    badgeLabel: badgeLabel ?? `第 ${questionIndex} 题`,
     badgeVariant: question.isCorrect ? 'success' : 'destructive',
     clearTitle: '清空此题对话',
     placeholderWithVision: '继续提问，或粘贴手写图片...',
@@ -759,6 +468,7 @@ export function QuestionFollowUpChat({
     sendChat: (messages) => api.chatQuestionFollowUp(question.id, messages),
     retryMessage: (messageId) => api.retryQuestionChatMessage(question.id, messageId),
     clearMessages: () => api.clearQuestionMessages(question.id),
+    onCleared,
   };
 
   return <FollowUpChatThread key={question.id} adapter={adapter} onClose={onClose} />;

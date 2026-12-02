@@ -1,6 +1,8 @@
 import * as React from 'react';
 import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
+import rehypeRaw from 'rehype-raw';
+import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import type { RichContentProps } from '~/components/RichContent.types';
@@ -14,8 +16,42 @@ import {
 } from '~/lib/markdown-math';
 import { cn } from '~/lib/utils';
 
+type SanitizeSchema = NonNullable<Parameters<typeof rehypeSanitize>[0]>;
+
+const SAFE_MARKDOWN_SCHEMA: SanitizeSchema = {
+  ...defaultSchema,
+  clobberPrefix: '',
+  tagNames: Array.from(
+    new Set([
+      ...(defaultSchema.tagNames ?? []),
+      'sub',
+      'sup',
+      'u',
+      'mark',
+      'kbd',
+      'br',
+      'hr',
+      'details',
+      'summary',
+      'div',
+      'span',
+    ])
+  ),
+  attributes: {
+    ...defaultSchema.attributes,
+    '*': Array.from(new Set([...(defaultSchema.attributes?.['*'] ?? []), 'id', 'title'])),
+    a: ['href', 'id', 'name', 'title'],
+    code: Array.from(new Set([...(defaultSchema.attributes?.code ?? []), 'className'])),
+    span: Array.from(new Set([...(defaultSchema.attributes?.span ?? []), 'className', 'id'])),
+    div: Array.from(new Set([...(defaultSchema.attributes?.div ?? []), 'className', 'id'])),
+    img: ['src', 'alt', 'title', 'width', 'height'],
+  },
+};
+
 const REMARK_PLUGINS = [remarkGfm, remarkMath];
 const REHYPE_PLUGINS: React.ComponentProps<typeof ReactMarkdown>['rehypePlugins'] = [
+  rehypeRaw,
+  [rehypeSanitize, SAFE_MARKDOWN_SCHEMA],
   [rehypeKatex, { throwOnError: false, strict: false }],
 ];
 const SAFE_IMG_SRC_RE = /^(\/api\/|https?:\/\/|data:image\/)/i;
@@ -56,21 +92,52 @@ function buildMarkdownComponents(options: {
         </span>
       );
     },
-    a: ({ href, children }) => (
-      <a
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="text-primary underline underline-offset-2 hover:opacity-80"
-      >
-        {children}
-      </a>
-    ),
+    a: ({ href, id, children, ...rest }) => {
+      if (!href) {
+        return <a id={id} {...rest} className="scroll-mt-4">{children}</a>;
+      }
+      if (href.startsWith('#')) {
+        return (
+          <a
+            href={href}
+            id={id}
+            onClick={(e) => {
+              e.preventDefault();
+              const targetId = decodeURIComponent(href.slice(1));
+              if (!targetId || typeof document === 'undefined') return;
+              const container = e.currentTarget.closest('[data-rich-content-root]');
+              const escaped =
+                typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+                  ? CSS.escape(targetId)
+                  : targetId.replace(/["\\]/g, '\\$&');
+              const target =
+                container?.querySelector(`[id="${escaped}"], [name="${escaped}"]`) ??
+                document.getElementById(targetId);
+              target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }}
+            className="text-primary underline underline-offset-2 hover:opacity-80 cursor-pointer"
+          >
+            {children}
+          </a>
+        );
+      }
+      return (
+        <a
+          href={href}
+          id={id}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-primary underline underline-offset-2 hover:opacity-80"
+        >
+          {children}
+        </a>
+      );
+    },
   };
 }
 
 const PROSE_MARKDOWN_CLASSES =
-  'break-words text-sm leading-relaxed text-foreground [&>p]:my-1.5 [&>p:first-child]:mt-0 [&>p:last-child]:mb-0 [&>ul]:my-1.5 [&>ul]:list-disc [&>ul]:pl-5 [&>ol]:my-1.5 [&>ol]:list-decimal [&>ol]:pl-5 [&>blockquote]:border-l-2 [&>blockquote]:border-border [&>blockquote]:pl-3 [&>blockquote]:text-muted-foreground [&>pre]:my-2 [&>pre]:rounded-lg [&>pre]:bg-muted [&>pre]:p-2.5 [&>pre]:text-xs [&>pre]:overflow-x-auto [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-[0.85em] [&>table]:my-2 [&>table]:w-full [&>table]:border-collapse [&>table]:text-xs [&_th]:border [&_th]:px-2 [&_th]:py-1 [&_th]:bg-muted/60 [&_td]:border [&_td]:px-2 [&_td]:py-1';
+  'select-text break-words text-sm leading-relaxed text-foreground [&>h1]:text-xl [&>h1]:font-bold [&>h1]:text-foreground [&>h1]:mt-5 [&>h1]:mb-2.5 [&>h1]:pb-1.5 [&>h1]:border-b [&>h1]:border-border [&>h2]:text-lg [&>h2]:font-bold [&>h2]:text-foreground [&>h2]:mt-4 [&>h2]:mb-2 [&>h2]:pb-1 [&>h2]:border-b [&>h2]:border-border/70 [&>h3]:text-base [&>h3]:font-semibold [&>h3]:text-foreground [&>h3]:mt-3.5 [&>h3]:mb-1.5 [&>h4]:text-sm [&>h4]:font-semibold [&>h4]:text-foreground [&>h4]:mt-3 [&>h4]:mb-1 [&>hr]:my-4 [&>hr]:border-border [&>p]:my-1.5 [&>p:first-child]:mt-0 [&>p:last-child]:mb-0 [&>ul]:my-1.5 [&>ul]:list-disc [&>ul]:pl-5 [&>ol]:my-1.5 [&>ol]:list-decimal [&>ol]:pl-5 [&>blockquote]:my-2 [&>blockquote]:border-l-2 [&>blockquote]:border-border [&>blockquote]:pl-3 [&>blockquote]:text-muted-foreground [&>pre]:my-2 [&>pre]:rounded-lg [&>pre]:bg-muted [&>pre]:p-2.5 [&>pre]:text-xs [&>pre]:overflow-x-auto [&>pre_code]:bg-transparent [&>pre_code]:p-0 [&>pre_code]:text-inherit [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-[0.85em] [&_sub]:text-[0.75em] [&_sub]:align-sub [&_sup]:text-[0.75em] [&_sup]:align-super [&>table]:my-2.5 [&>table]:w-full [&>table]:border-collapse [&>table]:text-xs [&_th]:border [&_th]:border-border [&_th]:px-2 [&_th]:py-1.5 [&_th]:bg-muted/60 [&_th]:font-semibold [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1.5';
 
 export function RichContent({
   text,
@@ -96,8 +163,9 @@ export function RichContent({
     const Wrapper = inlineMode ? 'span' : 'div';
     return (
       <Wrapper
+        data-rich-content-root={inlineMode ? undefined : 'true'}
         onCopy={handleMathAwareCopy}
-        className={cn(inlineMode ? 'break-words' : PROSE_MARKDOWN_CLASSES, className)}
+        className={cn(inlineMode ? 'select-text break-words' : PROSE_MARKDOWN_CLASSES, className)}
       >
         <ReactMarkdown
           remarkPlugins={REMARK_PLUGINS}

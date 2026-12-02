@@ -321,6 +321,7 @@ export const ChatCreatedCardSchema = z.object({
   cardType: CardTypeSchema,
   front: z.string(),
   back: z.string(),
+  action: z.enum(['created', 'updated']).optional(),
 })
 export type ChatCreatedCardSummary = z.infer<typeof ChatCreatedCardSchema>
 

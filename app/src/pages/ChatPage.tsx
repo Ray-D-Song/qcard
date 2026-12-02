@@ -1,11 +1,16 @@
-import type { ChatCreatedCardSummary, QuestionFollowUpMessage } from '@qcard/shared';
-import { useNavigation, useRoute, type CompositeNavigationProp, type RouteProp } from '@react-navigation/native';
+import type { QuestionFollowUpMessage } from '@qcard/shared';
+import {
+  useFocusEffect,
+  useNavigation,
+  useRoute,
+  type CompositeNavigationProp,
+  type RouteProp,
+} from '@react-navigation/native';
 import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -17,43 +22,32 @@ import {
   BookOpen,
   Check,
   ChevronDown,
-  ChevronRight,
   Globe,
   History,
-  ImagePlus,
-  Layers,
   MessageSquarePlus,
-  Play,
-  Send,
-  Trash2,
   X,
 } from 'lucide-react-native';
-import { MessageBubble } from '~/components/FollowUpChat';
+import { ChatComposer, useChatImageAttachments } from '~/components/ChatComposer';
+import { MessageBubble } from '~/components/ChatMessageBubble';
+import { ChatThreadSidebar } from '~/components/ChatThreadSidebar';
+import { QuestionFollowUpChat } from '~/components/FollowUpChat';
 import { ImageLightbox } from '~/components/ImageLightbox';
-import { RichContent } from '~/components/RichContent';
+import { InlineCreatedCards } from '~/components/InlineCreatedCards';
 import { SlideSheetModal } from '~/components/ui/animated-panels';
-import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '~/components/ui/dialog';
 import { Text } from '~/components/ui/text';
-import { Textarea } from '~/components/ui/textarea';
 import { useAuth } from '~/hooks/useAuth';
 import { useColorScheme } from '~/hooks/useColorScheme';
 import { useDueCount } from '~/hooks/useDueCount';
 import {
   api,
-  getAuthHeaders,
   type ChatThreadItem,
   type GlobalChatMessageItem,
+  type ProjectChatHistoryItem,
   type ProjectSummary,
-  type UploadableFile,
 } from '~/lib/api';
 import { getCached, invalidateCached, setCached } from '~/lib/cache';
-import {
-  extractImageFilesFromDataTransfer,
-  pickImages,
-  prepareImageForUpload,
-} from '~/lib/media-adapter';
 import type { MainTabParamList, RootStackParamList } from '~/lib/navigation';
 import { cn } from '~/lib/utils';
 
@@ -62,188 +56,7 @@ type ChatNavProp = CompositeNavigationProp<
   NativeStackNavigationProp<RootStackParamList>
 >;
 
-interface PendingChatImage {
-  id: string;
-  previewUri: string;
-  uploadedUrl?: string;
-  uploading: boolean;
-}
-
 const STARTER_SUGGESTION_CACHE = new Map<string, string[]>();
-
-function InlineCreatedCards({
-  cards,
-  onOpenProjectCards,
-  onStartReview,
-}: {
-  cards: ChatCreatedCardSummary[];
-  onOpenProjectCards: (projectId: string) => void;
-  onStartReview: (projectId: string) => void;
-}) {
-  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
-  if (cards.length === 0) return null;
-
-  return (
-    <View className="mt-1 rounded-xl border border-emerald-200 bg-emerald-50/50 dark:border-emerald-800/70 dark:bg-emerald-950/30 p-3 gap-2.5">
-      <View className="flex-row items-center justify-between gap-2">
-        <View className="flex-row items-center gap-1.5">
-          <Layers size={14} color="#059669" />
-          <Text className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-            已制作 {cards.length} 张 Anki 记忆卡
-          </Text>
-        </View>
-      </View>
-
-      <View className="gap-2">
-        {cards.map((card) => {
-          const revealed = Boolean(revealedIds[card.id]);
-          return (
-            <View
-              key={card.id}
-              className="rounded-lg border border-border bg-card p-2.5 gap-2"
-            >
-              <View className="flex-row flex-wrap items-center justify-between gap-1.5">
-                <View className="flex-row flex-wrap items-center gap-1.5 flex-1 min-w-0">
-                  <Badge variant="secondary">
-                    {card.cardType === 'cloze' ? 'Cloze 填空' : '问答卡'}
-                  </Badge>
-                  <Text className="text-xs font-semibold text-foreground" numberOfLines={1}>
-                    {card.conceptName}
-                  </Text>
-                </View>
-                <Pressable
-                  onPress={() => onOpenProjectCards(card.projectId)}
-                  className="flex-row items-center gap-0.5 rounded-md bg-secondary/70 px-2 py-0.5 active:opacity-80"
-                >
-                  <Text className="text-[11px] text-primary font-medium">{card.projectTitle}</Text>
-                  <ChevronRight size={11} color="#0284c7" />
-                </Pressable>
-              </View>
-
-              <RichContent
-                text={card.front}
-                clozeMode={card.cardType === 'cloze' ? (revealed ? 'revealed' : 'hidden') : 'none'}
-              />
-
-              {revealed && card.back ? (
-                <View className="rounded-md bg-secondary/45 px-2.5 py-2 gap-0.5">
-                  <Text className="text-[11px] font-medium text-muted-foreground">参考答案</Text>
-                  <RichContent text={card.back} />
-                </View>
-              ) : null}
-
-              <View className="flex-row items-center justify-between gap-2 pt-1 border-t border-border/60">
-                <Pressable
-                  onPress={() =>
-                    setRevealedIds((prev) => ({ ...prev, [card.id]: !prev[card.id] }))
-                  }
-                  className="py-0.5"
-                >
-                  <Text className="text-[11px] font-medium text-primary">
-                    {revealed ? '收起答案' : '查看背面答案'}
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => onStartReview(card.projectId)}
-                  className="flex-row items-center gap-1 rounded-md bg-primary/10 px-2 py-1 active:opacity-80"
-                >
-                  <Play size={11} color="#0284c7" />
-                  <Text className="text-[11px] font-medium text-primary">去复习</Text>
-                </Pressable>
-              </View>
-            </View>
-          );
-        })}
-      </View>
-    </View>
-  );
-}
-
-function ThreadListContent({
-  threads,
-  activeThreadId,
-  onSelect,
-  onCreateNew,
-  onDelete,
-}: {
-  threads: ChatThreadItem[];
-  activeThreadId: string | null;
-  onSelect: (thread: ChatThreadItem) => void;
-  onCreateNew: () => void;
-  onDelete: (threadId: string) => void;
-}) {
-  return (
-    <View className="flex-1 flex-col">
-      <View className="p-3 border-b border-border flex-row items-center justify-between gap-2">
-        <Text className="text-sm font-semibold text-foreground">对话记录</Text>
-        <Button size="sm" onPress={onCreateNew}>
-          <View className="flex-row items-center gap-1">
-            <MessageSquarePlus size={14} color="#ffffff" />
-            <Text className="text-xs font-semibold text-primary-foreground">新对话</Text>
-          </View>
-        </Button>
-      </View>
-
-      <ScrollView className="flex-1" contentContainerStyle={{ padding: 10, gap: 6 }}>
-        {threads.length === 0 ? (
-          <View className="py-8 items-center">
-            <Text className="text-xs text-muted-foreground">暂无历史对话</Text>
-          </View>
-        ) : (
-          threads.map((item) => {
-            const active = item.id === activeThreadId;
-            return (
-              <View
-                key={item.id}
-                className={cn(
-                  'rounded-xl border px-3 py-2.5 flex-row items-center justify-between gap-2',
-                  active
-                    ? 'border-primary/40 bg-primary/10'
-                    : 'border-border bg-card'
-                )}
-              >
-                <Pressable
-                  onPress={() => onSelect(item)}
-                  className="flex-1 min-w-0 gap-1"
-                >
-                  <Text
-                    className={cn(
-                      'text-xs font-semibold',
-                      active ? 'text-primary' : 'text-foreground'
-                    )}
-                    numberOfLines={1}
-                  >
-                    {item.title}
-                  </Text>
-                  <View className="flex-row items-center gap-1.5">
-                    <Badge variant="outline" className="px-1.5 py-0">
-                      <Text className="text-[10px] text-muted-foreground">
-                        {item.projectTitle || '全局知识库'}
-                      </Text>
-                    </Badge>
-                    {Boolean(item.lastMessagePreview) && (
-                      <Text className="text-[11px] text-muted-foreground flex-1" numberOfLines={1}>
-                        {item.lastMessagePreview}
-                      </Text>
-                    )}
-                  </View>
-                </Pressable>
-
-                <Pressable
-                  onPress={() => onDelete(item.id)}
-                  accessibilityLabel="删除对话"
-                  className="p-1.5 rounded-lg active:bg-red-50 dark:active:bg-red-950/40 shrink-0"
-                >
-                  <Trash2 size={14} color="#94a3b8" />
-                </Pressable>
-              </View>
-            );
-          })
-        )}
-      </ScrollView>
-    </View>
-  );
-}
 
 export function ChatPage() {
   const navigation = useNavigation<ChatNavProp>();
@@ -259,7 +72,6 @@ export function ChatPage() {
   const iconFg = isDarkColorScheme ? '#f8fafc' : '#0f172a';
 
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
-  const authHeaders = useMemo(() => getAuthHeaders(), []);
   const seenCreatedCardIdsRef = useRef<Set<string>>(new Set());
 
   const [projects, setProjects] = useState<ProjectSummary[]>(
@@ -268,9 +80,14 @@ export function ChatPage() {
   const [threads, setThreads] = useState<ChatThreadItem[]>(
     () => getCached<ChatThreadItem[]>('chat:threads') ?? []
   );
+  const [questionHistories, setQuestionHistories] = useState<ProjectChatHistoryItem[]>(
+    () => getCached<ProjectChatHistoryItem[]>('chat:questionHistories') ?? []
+  );
   const [activeThreadId, setActiveThreadId] = useState<string | null>(
     () => route.params?.threadId ?? getCached<ChatThreadItem[]>('chat:threads')?.[0]?.id ?? null
   );
+  const [activeQuestionHistory, setActiveQuestionHistory] =
+    useState<ProjectChatHistoryItem | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [messages, setMessages] = useState<GlobalChatMessageItem[]>([]);
   const [loadingThreads, setLoadingThreads] = useState(
@@ -279,12 +96,19 @@ export function ChatPage() {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [draft, setDraft] = useState('');
-  const [pendingImages, setPendingImages] = useState<PendingChatImage[]>([]);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [scopePickerOpen, setScopePickerOpen] = useState(false);
   const [historySheetOpen, setHistorySheetOpen] = useState(false);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [loadingSuggestions, setLoadingSuggestions] = useState(false);
+
+  const {
+    pendingImages,
+    setPendingImages,
+    addImageFiles,
+    pickAndAddImages,
+    removeImage,
+  } = useChatImageAttachments(supportsVision, api.uploadChatAsset);
 
   const activeThread = useMemo(
     () => threads.find((t) => t.id === activeThreadId) ?? null,
@@ -333,11 +157,17 @@ export function ChatPage() {
 
   const loadThreadsAndProjects = useCallback(async () => {
     try {
-      const [projRes, threadRes] = await Promise.all([api.listProjects(), api.listChatThreads()]);
+      const [projRes, threadRes, qHistRes] = await Promise.all([
+        api.listProjects(),
+        api.listChatThreads(),
+        api.listAllQuestionChatHistories().catch(() => ({ histories: [] })),
+      ]);
       setProjects(projRes.projects);
       setCached('projects', projRes.projects);
       setThreads(threadRes.threads);
       setCached('chat:threads', threadRes.threads);
+      setQuestionHistories(qHistRes.histories);
+      setCached('chat:questionHistories', qHistRes.histories);
 
       setActiveThreadId((curr) => {
         if (route.params?.threadId && threadRes.threads.some((t) => t.id === route.params?.threadId)) {
@@ -354,6 +184,12 @@ export function ChatPage() {
   useEffect(() => {
     void loadThreadsAndProjects();
   }, [loadThreadsAndProjects]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadThreadsAndProjects();
+    }, [loadThreadsAndProjects])
+  );
 
   const activeThreadIdVal = activeThread?.id;
   const activeThreadProjectId = activeThread?.projectId;
@@ -492,6 +328,7 @@ export function ChatPage() {
       setCached('chat:threads', next);
       return next;
     });
+    setActiveQuestionHistory(null);
     setActiveThreadId(res.thread.id);
     setSelectedProjectId(res.thread.projectId);
     setMessages([]);
@@ -527,43 +364,6 @@ export function ChatPage() {
       return next;
     });
     await api.updateChatThread(activeThreadId, { projectId }).catch(() => {});
-  };
-
-  const addImageFiles = useCallback(
-    async (files: Array<{ file: UploadableFile; previewUri?: string }>) => {
-      if (!supportsVision || files.length === 0) return;
-      for (const item of files.slice(0, 3)) {
-        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        const fallbackPreview =
-          item.previewUri ??
-          (typeof File !== 'undefined' && item.file instanceof File
-            ? URL.createObjectURL(item.file)
-            : (item.file as { uri: string }).uri);
-
-        setPendingImages((prev) => [...prev, { id, previewUri: fallbackPreview, uploading: true }]);
-        try {
-          const prepared = await prepareImageForUpload(item.file);
-          const res = await api.uploadChatAsset(prepared);
-          setPendingImages((prev) =>
-            prev.map((img) =>
-              img.id === id ? { ...img, uploadedUrl: res.asset.url, uploading: false } : img
-            )
-          );
-        } catch {
-          setPendingImages((prev) => prev.filter((img) => img.id !== id));
-        }
-      }
-    },
-    [supportsVision]
-  );
-
-  const handlePickImage = async () => {
-    try {
-      const picked = await pickImages('library');
-      await addImageFiles(picked.map((p) => ({ file: p.file })));
-    } catch {
-      // cancelled
-    }
   };
 
   const sendText = useCallback(
@@ -667,6 +467,7 @@ export function ChatPage() {
       messages,
       activeScopeProject?.title,
       handleCreateThread,
+      setPendingImages,
     ]
   );
 
@@ -713,267 +514,192 @@ export function ChatPage() {
         paddingTop: Platform.OS === 'web' ? 0 : Math.max(insets.top, 0),
       }}
     >
-      {/* Desktop Left Thread Sidebar */}
-      {isWideDesktop && (
-        <View className="w-64 border-r border-border bg-card h-full shrink-0">
-          <ThreadListContent
-            threads={threads}
-            activeThreadId={activeThreadId}
-            onSelect={(t) => {
-              setActiveThreadId(t.id);
-              setSelectedProjectId(t.projectId ?? null);
-            }}
-            onCreateNew={() => void handleCreateThread(selectedProjectId)}
-            onDelete={(id) => void handleDeleteThread(id)}
-          />
-        </View>
-      )}
-
       {/* Main Conversation Column */}
       <View className="flex-1 min-w-0 flex-col">
-        {/* Top Bar */}
-        <View className="px-4 py-3 border-b border-border bg-card flex-row items-center justify-between gap-2">
-          <View className="flex-row items-center gap-2 flex-1 min-w-0">
-            {!isWideDesktop && (
-              <Pressable
-                onPress={() => setHistorySheetOpen(true)}
-                accessibilityLabel="对话记录"
-                className="p-1.5 rounded-lg border border-border bg-background active:bg-accent"
-              >
-                <History size={16} color={iconFg} />
-              </Pressable>
-            )}
-            <Text className="text-sm font-semibold text-foreground" numberOfLines={1}>
-              {activeThread?.title || 'AI 知识库对话'}
-            </Text>
-            <Badge variant={activeScopeProject ? 'secondary' : 'default'}>
-              {activeScopeProject ? activeScopeProject.title : '全局知识库'}
-            </Badge>
-          </View>
+        {/* Narrow / Mobile Header Actions */}
+        {!isWideDesktop && (
+          <View className="px-4 py-2.5 border-b border-border bg-card flex-row items-center justify-between gap-2">
+            <Pressable
+              onPress={() => setHistorySheetOpen(true)}
+              accessibilityLabel="对话记录"
+              className="flex-row items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border bg-background active:bg-accent"
+            >
+              <History size={15} color={iconFg} />
+              <Text className="text-xs font-medium text-foreground">对话记录</Text>
+            </Pressable>
 
-          {!isWideDesktop && (
             <Button size="sm" variant="outline" onPress={() => void handleCreateThread(selectedProjectId)}>
               <View className="flex-row items-center gap-1">
                 <MessageSquarePlus size={14} color={iconFg} />
                 <Text className="text-xs font-medium text-foreground">新对话</Text>
               </View>
             </Button>
-          )}
-        </View>
-
-        {/* Message List */}
-        <ScrollView
-          ref={scrollRef}
-          className="flex-1"
-          contentContainerStyle={{ padding: 16, gap: 12, maxWidth: 820, width: '100%', alignSelf: 'center' }}
-        >
-          {loadingThreads || loadingMessages ? (
-            <View className="py-12 items-center gap-2">
-              <ActivityIndicator size="small" color="#0284c7" />
-              <Text className="text-xs text-muted-foreground">正在加载对话记录...</Text>
-            </View>
-          ) : messages.length === 0 ? (
-            <View className="py-10 gap-5">
-              <View className="items-center gap-2">
-                <View className="h-12 w-12 rounded-2xl bg-primary/10 items-center justify-center">
-                  {activeScopeProject ? (
-                    <BookOpen size={22} color="#0284c7" />
-                  ) : (
-                    <Globe size={22} color="#0284c7" />
-                  )}
-                </View>
-                <Text className="text-base font-semibold text-foreground text-center">
-                  {activeScopeProject
-                    ? `围绕「${activeScopeProject.title}」提问或制卡`
-                    : '跨全部知识库自由提问与制卡'}
-                </Text>
-                <Text className="text-xs text-muted-foreground text-center max-w-md leading-relaxed">
-                  支持检索全部项目资料，也可以直接让助手为你动态制作 Anki 记忆卡并加入复习队列。
-                </Text>
-              </View>
-
-              {suggestionsEnabled && (loadingSuggestions || suggestions.length > 0) && (
-                <View className="gap-2 max-w-lg w-full self-center">
-                  <Text className="text-xs text-muted-foreground text-center">可以这样开始：</Text>
-                  {loadingSuggestions ? (
-                    <Text className="text-xs text-muted-foreground text-center">
-                      正在生成推荐提问...
-                    </Text>
-                  ) : (
-                    suggestions.map((q) => (
-                      <Pressable
-                        key={q}
-                        onPress={() => void sendText(q)}
-                        className="rounded-xl border border-border bg-card px-3.5 py-2.5 active:bg-accent"
-                      >
-                        <Text className="text-xs text-foreground leading-relaxed">{q}</Text>
-                      </Pressable>
-                    ))
-                  )}
-                </View>
-              )}
-            </View>
-          ) : (
-            messages.map((msg) => (
-              <MessageBubble
-                key={msg.id}
-                msg={msg}
-                isLastError={msg.id === lastErrorId}
-                onRetry={(id) => void handleRetry(id)}
-                onOpenLightbox={(url) => setLightboxSrc(url)}
-                elapsedSec={elapsedSec}
-                extraContent={
-                  msg.role === 'assistant' && msg.createdCards?.length > 0 ? (
-                    <InlineCreatedCards
-                      cards={msg.createdCards}
-                      onOpenProjectCards={(pid) =>
-                        navigation.navigate('ProjectDetail', { projectId: pid, tab: 'cards' })
-                      }
-                      onStartReview={(pid) =>
-                        navigation.navigate('MainTabs', {
-                          screen: 'Review',
-                          params: { projectId: pid, scope: 'due' },
-                        })
-                      }
-                    />
-                  ) : undefined
-                }
-              />
-            ))
-          )}
-        </ScrollView>
-
-        {/* Bottom Composer with Built-in KB Selector */}
-        <View className="border-t border-border bg-card px-3 py-2.5">
-          <View className="w-full max-w-[820px] self-center gap-2">
-            {/* Knowledge Base Scope Selector inside Chat Box */}
-            <View className="flex-row flex-wrap items-center justify-between gap-2">
-              <Pressable
-                onPress={() => setScopePickerOpen(true)}
-                className="flex-row items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 active:bg-accent"
-              >
-                {activeScopeProject ? (
-                  <BookOpen size={13} color="#0284c7" />
-                ) : (
-                  <Globe size={13} color="#0284c7" />
-                )}
-                <Text className="text-xs font-medium text-foreground">
-                  知识库：{activeScopeProject ? activeScopeProject.title : '全部知识库（全局）'}
-                </Text>
-                <ChevronDown size={13} color="#64748b" />
-              </Pressable>
-
-              <Text className="text-[11px] text-muted-foreground">
-                可在对话中随时切换知识库或让助手制卡
-              </Text>
-            </View>
-
-            {pendingImages.length > 0 && (
-              <View className="flex-row flex-wrap gap-2">
-                {pendingImages.map((img) => (
-                  <View
-                    key={img.id}
-                    className="relative h-14 w-14 rounded-lg border border-border overflow-hidden bg-white"
-                  >
-                    <Image
-                      source={{ uri: img.previewUri, headers: authHeaders }}
-                      className="w-full h-full"
-                      resizeMode="cover"
-                    />
-                    {img.uploading && (
-                      <View className="absolute inset-0 bg-black/45 items-center justify-center">
-                        <ActivityIndicator size="small" color="#ffffff" />
-                      </View>
-                    )}
-                    <Pressable
-                      onPress={() =>
-                        setPendingImages((prev) => prev.filter((item) => item.id !== img.id))
-                      }
-                      className="absolute top-0.5 right-0.5 h-4 w-4 rounded-full bg-black/70 items-center justify-center"
-                    >
-                      <X size={10} color="#ffffff" />
-                    </Pressable>
-                  </View>
-                ))}
-              </View>
-            )}
-
-            <View
-              className="flex-row items-end gap-2 rounded-xl border border-input bg-background px-2.5 py-1.5"
-              {...(Platform.OS === 'web'
-                ? ({
-                    onPaste: (e: unknown) => {
-                      const ev = e as {
-                        clipboardData?: DataTransfer;
-                        preventDefault?: () => void;
-                        stopPropagation?: () => void;
-                      };
-                      const files = extractImageFilesFromDataTransfer(ev.clipboardData);
-                      if (files.length === 0) return;
-                      ev.preventDefault?.();
-                      ev.stopPropagation?.();
-                      void addImageFiles(files.map((file) => ({ file })));
-                    },
-                  } as Record<string, unknown>)
-                : {})}
-            >
-              {supportsVision && (
-                <Pressable
-                  onPress={() => void handlePickImage()}
-                  accessibilityLabel="添加图片"
-                  className="p-1.5 rounded-lg active:bg-accent mb-0.5"
-                >
-                  <ImagePlus size={18} color="#0284c7" />
-                </Pressable>
-              )}
-              <Textarea
-                value={draft}
-                onChangeText={setDraft}
-                placeholder={
-                  supportsVision
-                    ? '向知识库提问、粘贴图片，或要求「把重点做成 Anki 卡」...'
-                    : '向知识库提问，或要求「帮我把某个概念做成 Anki 卡」...'
-                }
-                className="flex-1 min-h-[38px] max-h-24 border-0 bg-transparent px-1 py-1.5 text-sm"
-                onKeyPress={
-                  Platform.OS === 'web'
-                    ? (e) => {
-                        const nativeEvent = e.nativeEvent as unknown as {
-                          key?: string;
-                          shiftKey?: boolean;
-                        };
-                        if (nativeEvent.key === 'Enter' && !nativeEvent.shiftKey) {
-                          (e as unknown as { preventDefault?: () => void }).preventDefault?.();
-                          handleSend();
-                        }
-                      }
-                    : undefined
-                }
-              />
-              <Pressable
-                disabled={
-                  isGenerating ||
-                  pendingImages.some((i) => i.uploading) ||
-                  (!draft.trim() && pendingImages.every((i) => !i.uploadedUrl))
-                }
-                onPress={handleSend}
-                className={cn(
-                  'h-8 w-8 rounded-lg bg-primary items-center justify-center mb-0.5',
-                  (isGenerating ||
-                    (!draft.trim() && pendingImages.every((i) => !i.uploadedUrl))) &&
-                    'opacity-40'
-                )}
-              >
-                {isGenerating ? (
-                  <ActivityIndicator size="small" color="#ffffff" />
-                ) : (
-                  <Send size={15} color="#ffffff" />
-                )}
-              </Pressable>
-            </View>
           </View>
-        </View>
+        )}
+
+        {/* Main Pane: Question Follow-up OR Chat Thread */}
+        {activeQuestionHistory ? (
+          <QuestionFollowUpChat
+            key={activeQuestionHistory.questionId}
+            projectId={activeQuestionHistory.projectId}
+            question={activeQuestionHistory.question}
+            questionIndex={1}
+            badgeLabel={activeQuestionHistory.projectTitle}
+            onClose={() => {
+              setActiveQuestionHistory(null);
+              void loadThreadsAndProjects();
+            }}
+            onCleared={() => {
+              setActiveQuestionHistory(null);
+              void loadThreadsAndProjects();
+            }}
+          />
+        ) : (
+          <>
+            {/* Message List */}
+            <ScrollView
+              ref={scrollRef}
+              className="flex-1"
+              contentContainerStyle={{
+                padding: 16,
+                gap: 12,
+                maxWidth: 820,
+                width: '100%',
+                alignSelf: 'center',
+                flexGrow: 1,
+                justifyContent: messages.length === 0 ? 'center' : 'flex-start',
+              }}
+            >
+              {loadingThreads || loadingMessages ? (
+                <View className="py-12 items-center gap-2">
+                  <ActivityIndicator size="small" color="#0284c7" />
+                  <Text className="text-xs text-muted-foreground">正在加载对话记录...</Text>
+                </View>
+              ) : messages.length === 0 ? (
+                suggestionsEnabled && (loadingSuggestions || suggestions.length > 0) ? (
+                  <View className="gap-2 max-w-lg w-full self-center py-6">
+                    <Text className="text-xs text-muted-foreground text-center">可以这样开始：</Text>
+                    {loadingSuggestions ? (
+                      <Text className="text-xs text-muted-foreground text-center">
+                        正在生成推荐提问...
+                      </Text>
+                    ) : (
+                      suggestions.map((q) => (
+                        <Pressable
+                          key={q}
+                          onPress={() => void sendText(q)}
+                          className="rounded-xl border border-border bg-card px-3.5 py-2.5 active:bg-accent"
+                        >
+                          <Text className="text-xs text-foreground leading-relaxed">{q}</Text>
+                        </Pressable>
+                      ))
+                    )}
+                  </View>
+                ) : (
+                  <View className="py-10 items-center">
+                    <Text className="text-xs text-muted-foreground text-center">
+                      请输入你的问题开始对话
+                    </Text>
+                  </View>
+                )
+              ) : (
+                messages.map((msg) => (
+                  <MessageBubble
+                    key={msg.id}
+                    msg={msg}
+                    isLastError={msg.id === lastErrorId}
+                    onRetry={(id) => void handleRetry(id)}
+                    onOpenLightbox={(url) => setLightboxSrc(url)}
+                    elapsedSec={elapsedSec}
+                    extraContent={
+                      msg.role === 'assistant' && msg.createdCards?.length > 0 ? (
+                        <InlineCreatedCards
+                          cards={msg.createdCards}
+                          onOpenProjectCards={(pid) =>
+                            navigation.navigate('ProjectDetail', { projectId: pid, tab: 'cards' })
+                          }
+                          onStartReview={(pid) =>
+                            navigation.navigate('MainTabs', {
+                              screen: 'Review',
+                              params: { projectId: pid, scope: 'due' },
+                            })
+                          }
+                        />
+                      ) : undefined
+                    }
+                  />
+                ))
+              )}
+            </ScrollView>
+
+            {/* Bottom Composer with Built-in KB Selector */}
+            <View className="border-t border-border bg-card px-3 py-2.5">
+              <View className="w-full max-w-[820px] self-center gap-2">
+                {/* Knowledge Base Scope Selector inside Chat Box */}
+                <View className="flex-row flex-wrap items-center justify-between gap-2">
+                  <Pressable
+                    onPress={() => setScopePickerOpen(true)}
+                    className="flex-row items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 active:bg-accent"
+                  >
+                    {activeScopeProject ? (
+                      <BookOpen size={13} color="#0284c7" />
+                    ) : (
+                      <Globe size={13} color="#0284c7" />
+                    )}
+                    <Text className="text-xs font-medium text-foreground">
+                      知识库：{activeScopeProject ? activeScopeProject.title : '全部知识库（全局）'}
+                    </Text>
+                    <ChevronDown size={13} color="#64748b" />
+                  </Pressable>
+
+                  <Text className="text-[11px] text-muted-foreground">
+                    可在对话中随时切换知识库或让助手制卡
+                  </Text>
+                </View>
+
+                <ChatComposer
+                  draft={draft}
+                  onChangeDraft={setDraft}
+                  onSend={handleSend}
+                  placeholder={
+                    supportsVision
+                      ? '向知识库提问、粘贴图片，或要求「把重点做成 Anki 卡」...'
+                      : '向知识库提问，或要求「帮我把某个概念做成 Anki 卡」...'
+                  }
+                  isGenerating={isGenerating}
+                  supportsVision={supportsVision}
+                  pendingImages={pendingImages}
+                  onPickImage={() => void pickAndAddImages()}
+                  onPasteImageFiles={(files) =>
+                    void addImageFiles(files.map((file) => ({ file })))
+                  }
+                  onRemoveImage={removeImage}
+                />
+              </View>
+            </View>
+          </>
+        )}
       </View>
+
+      {/* Desktop Right Thread Sidebar */}
+      {isWideDesktop && (
+        <View className="w-64 border-l border-border bg-card h-full shrink-0">
+          <ChatThreadSidebar
+            threads={threads}
+            activeThreadId={activeThreadId}
+            questionHistories={questionHistories}
+            activeQuestionId={activeQuestionHistory?.questionId ?? null}
+            onSelectThread={(t) => {
+              setActiveQuestionHistory(null);
+              setActiveThreadId(t.id);
+              setSelectedProjectId(t.projectId ?? null);
+            }}
+            onSelectQuestionHistory={(item) => setActiveQuestionHistory(item)}
+            onCreateNew={() => void handleCreateThread(selectedProjectId)}
+            onDeleteThread={(id) => void handleDeleteThread(id)}
+          />
+        </View>
+      )}
 
       {/* Knowledge Base Scope Picker Dialog */}
       <Dialog open={scopePickerOpen} onOpenChange={setScopePickerOpen}>
@@ -1046,16 +772,23 @@ export function ChatPage() {
             <X size={18} color="#64748b" />
           </Pressable>
         </View>
-        <ThreadListContent
+        <ChatThreadSidebar
           threads={threads}
           activeThreadId={activeThreadId}
-          onSelect={(t) => {
+          questionHistories={questionHistories}
+          activeQuestionId={activeQuestionHistory?.questionId ?? null}
+          onSelectThread={(t) => {
+            setActiveQuestionHistory(null);
             setActiveThreadId(t.id);
             setSelectedProjectId(t.projectId ?? null);
             setHistorySheetOpen(false);
           }}
+          onSelectQuestionHistory={(item) => {
+            setActiveQuestionHistory(item);
+            setHistorySheetOpen(false);
+          }}
           onCreateNew={() => void handleCreateThread(selectedProjectId)}
-          onDelete={(id) => void handleDeleteThread(id)}
+          onDeleteThread={(id) => void handleDeleteThread(id)}
         />
       </SlideSheetModal>
 

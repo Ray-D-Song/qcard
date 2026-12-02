@@ -17,7 +17,6 @@ import {
   Bot,
   BrainCircuit,
   Download,
-  Eye,
   FileText,
   History,
   Layers,
@@ -26,11 +25,11 @@ import {
   Search,
   Sparkles,
   Trash2,
-  X,
 } from 'lucide-react-native';
 import { AgentTimeline } from '~/components/AgentTimeline';
 import { AnkiReviewHistory } from '~/components/AnkiReviewHistory';
 import { DiagnosticCoverageBar } from '~/components/DiagnosticCoverageBar';
+import { DocumentPreviewModal, type PreviewDocumentData } from '~/components/DocumentPreviewModal';
 import { QuestionFollowUpChat } from '~/components/FollowUpChat';
 import { MaterialUploader } from '~/components/MaterialUploader';
 import { RichContent } from '~/components/RichContent';
@@ -134,9 +133,7 @@ export function ProjectDetailPage() {
   const [cardsSubView, setCardsSubView] = useState<'list' | 'history'>('list');
   const [cardSearch, setCardSearch] = useState('');
 
-  const [previewDoc, setPreviewDoc] = useState<{ filename: string; markdownContent: string } | null>(
-    null
-  );
+  const [previewDoc, setPreviewDoc] = useState<PreviewDocumentData | null>(null);
   const [activeChatHistory, setActiveChatHistory] = useState<ProjectChatHistoryItem | null>(null);
   const [error, setError] = useState('');
 
@@ -673,6 +670,7 @@ export function ProjectDetailPage() {
                             onPress={() =>
                               void api.previewDocument(projectId, doc.id).then((res) =>
                                 setPreviewDoc({
+                                  id: res.id,
                                   filename: res.filename,
                                   markdownContent: res.markdownContent,
                                 })
@@ -1030,38 +1028,27 @@ export function ProjectDetailPage() {
         </View>
       </ScrollView>
 
-      {/* Document Preview Modal */}
-      <SlideSheetModal
+      {/* Document Preview + Selection-to-Card Modal */}
+      <DocumentPreviewModal
         visible={Boolean(previewDoc)}
-        onRequestClose={() => setPreviewDoc(null)}
-        contentStyle={{
-          paddingTop: Platform.OS === 'android' ? insets.top : 0,
-          paddingBottom: insets.bottom,
+        doc={previewDoc}
+        projectId={projectId}
+        projectTitle={project?.title}
+        onClose={() => setPreviewDoc(null)}
+        onCardsMutated={() => {
+          invalidateCached('projects');
+          invalidateCached(`project:${projectId}`);
+          void loadAll();
+          void refreshDueCount();
         }}
-      >
-        <View className="px-4 py-3 border-b border-border flex-row items-center justify-between bg-card">
-          <View className="flex-row items-center gap-2 flex-1 min-w-0">
-            <Eye size={16} color="#0284c7" />
-            <Text className="text-sm font-semibold text-foreground" numberOfLines={1}>
-              {previewDoc?.filename}
-            </Text>
-          </View>
-          <Pressable onPress={() => setPreviewDoc(null)} className="p-1.5 rounded-lg">
-            <X size={18} color="#64748b" />
-          </Pressable>
-        </View>
-        <ScrollView
-          className="flex-1"
-          contentContainerStyle={{
-            padding: 16,
-            maxWidth: 860,
-            width: '100%',
-            alignSelf: 'center',
-          }}
-        >
-          {previewDoc && <RichContent text={previewDoc.markdownContent} />}
-        </ScrollView>
-      </SlideSheetModal>
+        onOpenProjectCards={() => handleTabChange('cards')}
+        onStartReview={() =>
+          navigation.navigate('MainTabs', {
+            screen: 'Review',
+            params: { projectId, scope: 'due' },
+          })
+        }
+      />
 
       {/* Follow-up Chat Modal / Drawer */}
       <SlideSheetModal

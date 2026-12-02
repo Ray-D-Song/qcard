@@ -38,7 +38,8 @@ const HAS_MATH_TRIGGER_RE = new RegExp(
     ')'
 );
 
-const MARKDOWN_BLOCK_LINE_RE = /^\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s|\||```|~~~|\$\$)/;
+const MARKDOWN_BLOCK_LINE_RE = /^\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s|\||```|~~~|\$\$|<a\b[^>]*>\s*<\/a>\s*$)/;
+const INDENTED_LINK_LINE_RE = /^[ \t]{4,}(\[[^\]\n]+\]\([^)\n]+\)\s*)$/;
 
 export const CLOZE_SPLIT_RE = /(\{\{c\d+::[\s\S]*?\}\}(?!\}))/g;
 export const CLOZE_MATCH_RE = /^\{\{c\d+::([\s\S]*?)\}\}$/;
@@ -104,7 +105,10 @@ export function preprocessMarkdownText(
     .split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|\$\$[\s\S]*?\$\$)/g)
     .map((seg, idx) => {
       if (idx % 2 === 1) return seg;
-      const lines = seg.split('\n');
+      const lines = seg.split('\n').map((line) => {
+        const m = line.match(INDENTED_LINK_LINE_RE);
+        return m ? m[1]! : line;
+      });
       for (let i = 0; i < lines.length - 1; i++) {
         const cur = lines[i]!;
         const next = lines[i + 1]!;

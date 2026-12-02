@@ -3,9 +3,9 @@ import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloud
 import { type WorkerBindings, createCloudflareDeps } from '../adapters/cloudflare.js'
 import type { CardGenJobParams, ChatJobParams, GradeJobParams, QuizJobParams } from '../adapters/types.js'
 import { createApp } from '../app.js'
+import { executeChatAgentJob } from '../workflows/chat-workflow.js'
 import {
   executeCardGenAgentJob,
-  executeChatAgentJob,
   executeGradeAgentJob,
   executeQuizAgentJob,
 } from '../workflows/quiz-workflow.js'

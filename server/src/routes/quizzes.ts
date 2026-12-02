@@ -24,13 +24,14 @@ import { requireAuth } from '../middleware/auth.js'
 import {
   type AiToolRunner,
   aiEvaluateDiagnosticCoverage,
-  aiGenerateQuestionSuggestions,
   computeCoverageSignature,
   computeDeterministicChunkCoverage,
   resolveEffectiveUserCapabilities,
   resolveUserAiTarget,
 } from '../services/ai.js'
-import { executeChatAgentJob, executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
+import { aiGenerateQuestionSuggestions } from '../services/ai-chat.js'
+import { executeChatAgentJob } from '../workflows/chat-workflow.js'
+import { executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
 
 const STALE_TASK_MS = 10 * 60 * 1000
 

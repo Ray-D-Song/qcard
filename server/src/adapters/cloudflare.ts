@@ -4,9 +4,9 @@ import initSqlJs, { type SqlJsStatic } from 'sql.js'
 import sqlWasmModule from 'sql.js/dist/sql-wasm.wasm'
 import { SCHEMA_STATEMENTS } from '../db/migrate.js'
 import * as schema from '../db/schema.js'
+import { executeChatAgentJob } from '../workflows/chat-workflow.js'
 import {
   executeCardGenAgentJob,
-  executeChatAgentJob,
   executeGradeAgentJob,
   executeQuizAgentJob,
 } from '../workflows/quiz-workflow.js'

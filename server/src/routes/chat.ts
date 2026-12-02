@@ -17,26 +17,18 @@ import {
   saveChatImageAsset,
 } from '../lib/assets.js'
 import { newId, nowIso } from '../lib/crypto.js'
+import { safeParseJsonArray } from '../lib/json.js'
 import { requireAuth } from '../middleware/auth.js'
 import {
   type AiToolRunner,
-  aiGenerateChatSuggestions,
   resolveEffectiveUserCapabilities,
   resolveUserAiTarget,
 } from '../services/ai.js'
-import { executeChatAgentJob } from '../workflows/quiz-workflow.js'
+import { aiGenerateChatSuggestions } from '../services/ai-chat.js'
+import { listQuestionChatHistories } from '../services/question-chat-histories.js'
+import { executeChatAgentJob } from '../workflows/chat-workflow.js'
 
 const STALE_CHAT_JOB_MS = 3 * 60 * 1000
-
-function safeParseArray<T>(raw: string | null | undefined): T[] {
-  if (!raw) return []
-  try {
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? (parsed as T[]) : []
-  } catch {
-    return []
-  }
-}
 
 async function reconcileStaleGlobalChatMessages(
   db: QCardDb,
@@ -66,8 +58,8 @@ async function reconcileStaleGlobalChatMessages(
       status,
       content: r.content,
       reasoning: r.reasoning,
-      images: safeParseArray<string>(r.imagesJson),
-      createdCards: safeParseArray<ChatCreatedCardSummary>(r.createdCardsJson),
+      images: safeParseJsonArray<string>(r.imagesJson),
+      createdCards: safeParseJsonArray<ChatCreatedCardSummary>(r.createdCardsJson),
       errorMessage,
       createdAt: r.createdAt,
       updatedAt: r.updatedAt,
@@ -91,6 +83,13 @@ async function reconcileStaleGlobalChatMessages(
 export function createChatRoutes(aiRunner?: AiToolRunner) {
   const routes = new Hono<{ Variables: AppVariables }>()
   routes.use('*', requireAuth)
+
+  routes.get('/question-histories', async (c) => {
+    const { db } = c.get('deps')
+    const user = c.get('user')
+    const histories = await listQuestionChatHistories({ db, userId: user.id })
+    return c.json({ histories })
+  })
 
   routes.get('/threads', async (c) => {
     const { db } = c.get('deps')

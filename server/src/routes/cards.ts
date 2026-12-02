@@ -28,12 +28,12 @@ import { newId, nowIso } from '../lib/crypto.js'
 import { requireAuth } from '../middleware/auth.js'
 import {
   type AiToolRunner,
-  aiEvaluateFlashcardAnswer,
-  aiGenerateCardSuggestions,
   resolveEffectiveUserCapabilities,
   resolveUserAiTarget,
 } from '../services/ai.js'
-import { executeCardGenAgentJob, executeChatAgentJob } from '../workflows/quiz-workflow.js'
+import { aiEvaluateFlashcardAnswer, aiGenerateCardSuggestions } from '../services/ai-chat.js'
+import { executeChatAgentJob } from '../workflows/chat-workflow.js'
+import { executeCardGenAgentJob } from '../workflows/quiz-workflow.js'
 import { buildApkgBinary } from '../services/apkg.js'
 import { buildDueFlashcardCondition, previewIntervals, scheduleReview } from '../services/fsrs.js'
 

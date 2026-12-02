@@ -119,6 +119,8 @@ export interface QuizQuestionItem {
 }
 
 export interface ProjectChatHistoryItem {
+  projectId: string;
+  projectTitle: string;
   questionId: string;
   sessionId: string;
   sessionMode: string;
@@ -580,6 +582,8 @@ export const api = {
 
   listChatThreads: (signal?: AbortSignal) =>
     request<{ threads: ChatThreadItem[] }>('/chat/threads', { signal }),
+  listAllQuestionChatHistories: (signal?: AbortSignal) =>
+    request<{ histories: ProjectChatHistoryItem[] }>('/chat/question-histories', { signal }),
   createChatThread: (data?: { title?: string; projectId?: string | null }) =>
     request<{ thread: ChatThreadItem }>('/chat/threads', {
       method: 'POST',
