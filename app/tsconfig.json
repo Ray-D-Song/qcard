@@ -1,0 +1,12 @@
+{
+  "extends": "@react-native/typescript-config",
+  "compilerOptions": {
+    "lib": ["DOM"],
+    "paths": {
+      "~/*": ["./src/*"]
+    },
+    "types": ["jest", "react-native-web", "nativewind/types"]
+  },
+  "include": ["**/*.ts", "**/*.tsx"],
+  "exclude": ["**/node_modules", "**/Pods"]
+}
