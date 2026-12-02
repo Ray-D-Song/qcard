@@ -127,7 +127,7 @@ export function AuthPage() {
             <BrandLogoMark size="lg" />
             <Text className="text-2xl font-bold text-foreground tracking-tight">QCard</Text>
             <Text className="text-sm text-muted-foreground text-center">
-              AI 知识库 · 智能摸底建档 · Anki 记忆卡
+              智能学习与记忆卡片
             </Text>
           </View>
 
@@ -139,16 +139,14 @@ export function AuthPage() {
                   <Badge variant="success">
                     <View className="flex-row items-center gap-1">
                       <UserPlus size={12} color="#047857" />
-                      <Text className="text-xs font-medium text-emerald-700">首位用户将成 Admin</Text>
+                      <Text className="text-xs font-medium text-emerald-700">管理员初始化</Text>
                     </View>
                   </Badge>
                 )}
               </View>
-              <CardDescription>
-                {mode === 'register' && !status?.hasUsers
-                  ? '系统尚未初始化，第一个注册的账号将自动拥有管理员权限。'
-                  : '多租户隔离工作空间，随时跨设备同步学习进度。'}
-              </CardDescription>
+              {mode === 'register' && !status?.hasUsers && (
+                <CardDescription>首次创建的账号将自动设为管理员。</CardDescription>
+              )}
             </CardHeader>
 
             <CardContent className="gap-4">

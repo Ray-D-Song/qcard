@@ -6,6 +6,7 @@ const {
 } = require('react-native-reanimated/metro-config');
 
 const monorepoRoot = path.resolve(__dirname, '..');
+const appDependencies = new Set(Object.keys(require('./package.json').dependencies));
 const defaultConfig = getDefaultConfig(__dirname);
 const { assetExts, sourceExts } = defaultConfig.resolver;
 
@@ -17,6 +18,20 @@ const config = mergeConfig(defaultConfig, {
     ),
   },
   resolver: {
+    resolveRequest(context, moduleName, platform) {
+      const packageName = moduleName.startsWith('@')
+        ? moduleName.split('/').slice(0, 2).join('/')
+        : moduleName.split('/')[0];
+      // Hoisted dependencies must share the app's runtime and native registrations.
+      if (appDependencies.has(packageName)) {
+        return context.resolveRequest(
+          { ...context, disableHierarchicalLookup: true },
+          moduleName,
+          platform
+        );
+      }
+      return context.resolveRequest(context, moduleName, platform);
+    },
     nodeModulesPaths: [
       path.resolve(__dirname, 'node_modules'),
       path.resolve(monorepoRoot, 'node_modules'),

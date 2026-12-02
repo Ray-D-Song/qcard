@@ -536,7 +536,7 @@ function FollowUpChatThread({
         ) : chatMessages.length === 0 ? (
           <View className="py-6 gap-4">
             <Text className="text-xs text-muted-foreground text-center">
-              AI 助教已掌握你的学习背景与本题/本卡上下文，可继续深入追问：
+              可以继续就细节或原理提问：
             </Text>
             <View className="gap-2">
               {loadingSuggestions ? (

@@ -106,12 +106,7 @@ export function SettingsPage() {
       }}
     >
       <View className="w-full max-w-2xl self-center gap-6">
-        <View>
-          <Text className="text-2xl font-bold text-foreground tracking-tight">设置</Text>
-          <Text className="text-sm text-muted-foreground mt-0.5">
-            管理当前登录账号、服务器地址、外观与个人 AI 模型配置
-          </Text>
-        </View>
+        <Text className="text-2xl font-bold text-foreground tracking-tight">设置</Text>
 
         {/* Account Card (logout inside Settings for mobile parity) */}
         <Card>
@@ -211,9 +206,7 @@ export function SettingsPage() {
               <Cpu size={17} color="#0284c7" />
               <CardTitle className="text-base">AI 模型设置</CardTitle>
             </View>
-            <CardDescription>
-              默认继承系统全局配置；你也可以随时切换为自选 Cloudflare AI 模型或填写自己的 OpenAI 兼容 API Key。
-            </CardDescription>
+            <CardDescription>默认跟随系统配置，也可自选模型或自定义接口。</CardDescription>
           </CardHeader>
 
           <CardContent className="gap-5">
@@ -221,20 +214,18 @@ export function SettingsPage() {
               {[
                 {
                   id: 'system' as const,
-                  title: '跟随系统默认配置（推荐）',
-                  desc: capabilities.hasCloudflareAiBinding
-                    ? '当前部署于 Cloudflare Workers，系统默认使用 Workers AI'
-                    : '由管理员或环境变量统一配置默认模型',
+                  title: '跟随系统默认（推荐）',
+                  desc: '使用管理员配置的默认模型',
                 },
                 {
                   id: 'cloudflare_ai' as const,
-                  title: '指定 Cloudflare Workers AI 模型',
-                  desc: '在 Worker 部署环境下自由切换 Llama / Qwen / DeepSeek 模型',
+                  title: 'Cloudflare AI 模型',
+                  desc: '切换预设的 Llama / Qwen / DeepSeek 模型',
                 },
                 {
                   id: 'openai_compatible' as const,
-                  title: '自定义 OpenAI 兼容接口（BYOK）',
-                  desc: '支持 OpenAI、DeepSeek、OpenRouter、Gemini 兼容端点或本地 Ollama',
+                  title: '自定义 OpenAI 兼容接口',
+                  desc: '填写自己的 API 地址与 Key',
                 },
               ].map((opt) => (
                 <Pressable
@@ -256,21 +247,12 @@ export function SettingsPage() {
 
             {mode === 'system' && (
               <View className="rounded-xl border border-border bg-secondary/40 p-3.5 flex-row items-center justify-between gap-3">
-                <View className="flex-1 gap-0.5">
-                  <View className="flex-row items-center gap-1.5">
-                    <Eye size={15} color="#0284c7" />
-                    <Text className="text-sm font-medium text-foreground">
-                      图片多模态能力（继承自系统）
-                    </Text>
-                  </View>
-                  <Text className="text-xs text-muted-foreground">
-                    {capabilities.systemSupportsVision
-                      ? '当前全局模型支持图片输入，答题与追问对话可上传手写图片。'
-                      : '当前全局模型未开启图片多模态；可切换到上方模式使用自备视觉模型。'}
-                  </Text>
+                <View className="flex-row items-center gap-1.5 flex-1">
+                  <Eye size={15} color="#0284c7" />
+                  <Text className="text-sm font-medium text-foreground">图片识图能力</Text>
                 </View>
                 <Badge variant={capabilities.systemSupportsVision ? 'success' : 'outline'}>
-                  {capabilities.systemSupportsVision ? '已支持图片' : '仅文本'}
+                  {capabilities.systemSupportsVision ? '支持图片' : '仅文本'}
                 </Badge>
               </View>
             )}
@@ -278,10 +260,7 @@ export function SettingsPage() {
             {mode === 'cloudflare_ai' && (
               <View className="gap-4 rounded-xl bg-secondary/45 p-4">
                 <View className="gap-2">
-                  <Text className="text-sm font-medium text-foreground">主模型（Workers AI）</Text>
-                  <Text className="text-xs text-muted-foreground">
-                    用于出题、批改、记忆档案与错题追问
-                  </Text>
+                  <Text className="text-sm font-medium text-foreground">主模型</Text>
                   <View className="gap-2">
                     {CLOUDFLARE_AI_PRESETS.map((preset) => (
                       <Pressable

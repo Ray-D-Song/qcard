@@ -59,7 +59,6 @@ export function AdminPage() {
   const [systemAiSupportsVision, setSystemAiSupportsVision] = useState(
     cached?.systemAi.supportsVision ?? false
   );
-  const [hasCfBinding, setHasCfBinding] = useState(cached?.systemAi.hasCfBinding ?? false);
   const [stats, setStats] = useState(cached?.stats ?? { usersCount: 0, projectsCount: 0 });
   const [users, setUsers] = useState<AdminDashboardCache['users']>(cached?.users ?? []);
   const [loading, setLoading] = useState(!cached);
@@ -92,7 +91,6 @@ export function AdminPage() {
       setSystemAiModel(next.systemAi.model);
       setSystemAiAuxModel(next.systemAi.auxModel);
       setSystemAiSupportsVision(next.systemAi.supportsVision);
-      setHasCfBinding(next.systemAi.hasCfBinding);
       setStats(next.stats);
       setUsers(next.users);
       setCached('admin:dashboard', next);
@@ -154,14 +152,9 @@ export function AdminPage() {
       }}
     >
       <View className="w-full max-w-3xl self-center gap-6">
-        <View>
-          <View className="flex-row items-center gap-2">
-            <ShieldCheck size={22} color="#0284c7" />
-            <Text className="text-2xl font-bold text-foreground tracking-tight">系统管理控制台</Text>
-          </View>
-          <Text className="text-sm text-muted-foreground mt-0.5">
-            管理注册开关、全局默认 AI 服务商与团队成员权限
-          </Text>
+        <View className="flex-row items-center gap-2">
+          <ShieldCheck size={22} color="#0284c7" />
+          <Text className="text-2xl font-bold text-foreground tracking-tight">系统管理</Text>
         </View>
 
         <View className="flex-row gap-3">
@@ -181,15 +174,14 @@ export function AdminPage() {
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">访问控制与开放注册</CardTitle>
-            <CardDescription>关闭后，新用户将无法通过注册页加入。</CardDescription>
+            <CardTitle className="text-base">注册管理</CardTitle>
           </CardHeader>
           <CardContent>
             <View className="flex-row items-center justify-between gap-3">
               <View className="flex-1">
-                <Text className="font-medium text-sm text-foreground">允许新用户自主注册</Text>
+                <Text className="font-medium text-sm text-foreground">允许新用户注册</Text>
                 <Text className="text-xs text-muted-foreground">
-                  {registrationEnabled ? '当前开放注册中' : '已关闭公开注册'}
+                  {registrationEnabled ? '当前已开放' : '当前已关闭'}
                 </Text>
               </View>
               <Switch
@@ -202,16 +194,13 @@ export function AdminPage() {
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">全局默认 AI 引擎</CardTitle>
-            <CardDescription>
-              未设置个人模型的用户将默认使用此处配置。
-              {hasCfBinding ? '（当前已检测到 Cloudflare AI 绑定）' : ''}
-            </CardDescription>
+            <CardTitle className="text-base">全局默认 AI</CardTitle>
+            <CardDescription>未单独配置模型的成员将默认使用此配置。</CardDescription>
           </CardHeader>
           <CardContent className="gap-4">
             <View className="flex-row gap-2">
               {[
-                { id: 'cloudflare_ai' as const, label: 'Cloudflare Workers AI' },
+                { id: 'cloudflare_ai' as const, label: 'Cloudflare AI' },
                 { id: 'openai_compatible' as const, label: 'OpenAI 兼容接口' },
               ].map((opt) => (
                 <Pressable

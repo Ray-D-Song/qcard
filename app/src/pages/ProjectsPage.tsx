@@ -136,12 +136,7 @@ export function ProjectsPage() {
     >
       <View className="w-full max-w-6xl self-center gap-6">
         <View className="flex-row flex-wrap items-center justify-between gap-3">
-          <View className="flex-1 min-w-[220px]">
-            <Text className="text-2xl font-bold text-foreground tracking-tight">知识库项目</Text>
-            <Text className="text-sm text-muted-foreground mt-0.5">
-              上传学习资料 → 摸底构建记忆档案 → 生成专属 Anki 卡 → 持续做题校准
-            </Text>
-          </View>
+          <Text className="text-2xl font-bold text-foreground tracking-tight">知识库项目</Text>
 
           <Button onPress={() => setOpen(true)}>
             <View className="flex-row items-center gap-1.5">
@@ -170,7 +165,7 @@ export function ProjectsPage() {
               </View>
               <Text className="font-semibold text-base text-foreground">还没有任何知识库项目</Text>
               <Text className="text-sm text-muted-foreground text-center max-w-md">
-                点击右上角「新建项目」，上传 Markdown、Word (.docx) 或 PDF 资料，让 AI 为你量身定制摸底测试与 Anki 记忆卡。
+                点击右上角「新建项目」，导入资料后即可开始测验与卡片复习。
               </Text>
               <Button onPress={() => setOpen(true)}>
                 <View className="flex-row items-center gap-1.5">

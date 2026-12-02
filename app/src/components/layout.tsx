@@ -163,10 +163,7 @@ function DesktopSidebar({
               className="flex-row items-center gap-2.5 min-w-0"
             >
               <BrandLogoMark size="md" />
-              <View className="min-w-0">
-                <Text className="font-bold text-base text-foreground tracking-tight">QCard</Text>
-                <Text className="text-[11px] text-muted-foreground">AI 知识库 · Anki</Text>
-              </View>
+              <Text className="font-bold text-base text-foreground tracking-tight">QCard</Text>
             </Pressable>
           )}
           <Pressable
@@ -509,7 +506,7 @@ export default function RootLayout() {
         <View className="flex-1 items-center justify-center bg-background gap-3">
           <BrandLogoMark size="lg" />
           <ActivityIndicator size="small" color="#0284c7" />
-          <Text className="text-sm text-muted-foreground">正在加载学习空间...</Text>
+          <Text className="text-sm text-muted-foreground">加载中...</Text>
         </View>
       ) : !isAuthenticated ? (
         <AuthPage />

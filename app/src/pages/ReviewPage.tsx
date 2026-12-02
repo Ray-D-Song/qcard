@@ -376,15 +376,15 @@ export function ReviewPage() {
               <View className="flex-row items-center gap-2">
                 <Layers size={22} color="#0284c7" />
                 <Text className="text-2xl font-bold text-foreground tracking-tight">
-                  今日复习 · 按项目分科
+                  今日复习
                 </Text>
               </View>
               <Text className="text-sm text-muted-foreground mt-0.5">
                 {totalDue > 0
-                  ? `当前共有 ${totalDue} 张卡片到期（总计 ${totalCards} 张），请选择项目进入专注复习`
+                  ? `共 ${totalDue} 张待复习卡片`
                   : totalCards > 0
-                    ? `今日到期卡片已全部清零（总计 ${totalCards} 张），可选择项目提前练习或查看历史`
-                    : '还没有 Anki 卡片，进入项目上传资料并完成摸底测验后即可自动生成'}
+                    ? `今日卡片已全部完成（共 ${totalCards} 张）`
+                    : '暂无复习卡片'}
               </Text>
             </View>
 
@@ -589,7 +589,7 @@ export function ReviewPage() {
               {activeProject ? `「${activeProject.title}」本轮已完成` : '今日复习队列已全部清零'}
             </Text>
             <Text className="text-sm text-muted-foreground text-center max-w-sm">
-              FSRS 算法已为你精准安排下次复习时间，或者在下方选择自由练习 / 查看历史。
+              本轮卡片已复习完毕。
             </Text>
             <View className="flex-row flex-wrap gap-2 justify-center">
               <Button
@@ -681,7 +681,7 @@ export function ReviewPage() {
           <View className="flex-row flex-wrap items-center justify-between gap-2">
             <View className="flex-row items-center gap-2">
               <Layers size={16} color="#0284c7" />
-              <Text className="text-sm font-medium text-foreground">Anki 间隔复习</Text>
+              <Text className="text-sm font-medium text-foreground">卡片复习</Text>
               <Text className="text-xs text-muted-foreground">
                 剩余 {queue.length} / {totalInitial} 张
               </Text>

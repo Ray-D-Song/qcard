@@ -366,10 +366,10 @@ export function QuizRunnerPage() {
                   <Bot size={20} color="#0284c7" />
                   <CardTitle className="text-base">
                     {isFailed
-                      ? 'Agent 执行失败'
+                      ? '生成失败'
                       : session.status === 'grading'
-                        ? `AI 正在批改并更新记忆档案 (${elapsedSec}s)`
-                        : `AI 正在阅读资料并出题 (${elapsedSec}s)`}
+                        ? `正在批改并更新记忆档案 (${elapsedSec}s)`
+                        : `正在阅读资料并出题 (${elapsedSec}s)`}
                   </CardTitle>
                 </View>
                 <Badge variant={isFailed ? 'destructive' : 'default'}>
@@ -433,10 +433,10 @@ export function QuizRunnerPage() {
             <View className="flex-row items-center gap-2">
               <Badge variant={session.mode === 'diagnostic' ? 'default' : 'secondary'}>
                 {session.mode === 'diagnostic'
-                  ? '摸底建档测验'
+                  ? '摸底测验'
                   : session.mode === 'weak_focus'
                     ? '薄弱项强化'
-                    : '综合做题模式'}
+                    : '综合练习'}
               </Badge>
               {!isCompleted && (
                 <Pressable
@@ -457,10 +457,10 @@ export function QuizRunnerPage() {
                   <View className="flex-row items-center gap-2">
                     <Text className="text-xs font-medium text-foreground">答题进度</Text>
                     {draftStatus === 'saving' && (
-                      <Text className="text-[11px] text-muted-foreground">同步草稿...</Text>
+                      <Text className="text-[11px] text-muted-foreground">保存中...</Text>
                     )}
                     {draftStatus === 'saved' && (
-                      <Text className="text-[11px] text-emerald-600">已云端保存</Text>
+                      <Text className="text-[11px] text-emerald-600">已保存</Text>
                     )}
                   </View>
                   <Text className="text-xs font-semibold text-primary">

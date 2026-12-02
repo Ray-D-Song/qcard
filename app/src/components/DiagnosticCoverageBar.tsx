@@ -1,7 +1,6 @@
 import React from 'react';
 import { ActivityIndicator, Pressable, View } from 'react-native';
-import { Compass, RefreshCw, Sparkles } from 'lucide-react-native';
-import { Badge } from '~/components/ui/badge';
+import { RefreshCw } from 'lucide-react-native';
 import { Progress } from '~/components/ui/progress';
 import { Text } from '~/components/ui/text';
 import { cn } from '~/lib/utils';
@@ -34,16 +33,7 @@ export function DiagnosticCoverageBar({
       )}
     >
       <View className="flex-row items-center justify-between gap-2">
-        <View className="flex-row items-center gap-1.5 min-w-0 flex-1">
-          <Compass size={14} color="#4f46e5" />
-          <Text className="text-xs font-medium text-foreground">摸底进度</Text>
-          <Badge variant="secondary" className="bg-white/80">
-            <View className="flex-row items-center gap-1">
-              <Sparkles size={10} color="#4f46e5" />
-              <Text className="text-[10px] text-secondary-foreground">Agent 评估</Text>
-            </View>
-          </Badge>
-        </View>
+        <Text className="text-xs font-medium text-foreground">摸底进度</Text>
 
         <View className="flex-row items-center gap-2 shrink-0">
           <Text className="text-xs font-semibold text-indigo-700">{clamped}%</Text>

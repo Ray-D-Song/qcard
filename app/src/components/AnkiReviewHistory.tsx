@@ -168,7 +168,7 @@ export function AnkiReviewHistory({
         </Card>
         <Card className="flex-1 min-w-[140px]">
           <CardContent className="p-3.5 gap-1">
-            <Text className="text-[11px] text-muted-foreground">巩固通过率（良好+简单）</Text>
+            <Text className="text-[11px] text-muted-foreground">通过率</Text>
             <Text className="text-xl font-bold text-emerald-600">{summary.passRate}%</Text>
           </CardContent>
         </Card>
@@ -248,12 +248,12 @@ export function AnkiReviewHistory({
           <CardContent className="py-10 items-center gap-2">
             <History size={28} color="#94a3b8" />
             <Text className="text-sm font-medium text-foreground">
-              {summary.totalReviews === 0 ? '暂无 Anki 复习历史记录' : '没有符合筛选条件的复习记录'}
+              {summary.totalReviews === 0 ? '暂无复习记录' : '没有符合筛选条件的记录'}
             </Text>
             <Text className="text-xs text-muted-foreground text-center">
               {summary.totalReviews === 0
-                ? '完成任意一张卡片的 FSRS 评分后，这里会记录复习评分、用时、作答表现与下次调度时间。'
-                : '可以切换上方评分筛选或清空搜索关键词查看全部记录。'}
+                ? '完成卡片复习后，记录会显示在这里。'
+                : '可以切换上方筛选条件或清空关键词查看全部记录。'}
             </Text>
           </CardContent>
         </Card>

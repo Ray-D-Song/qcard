@@ -5,7 +5,7 @@ import {
 } from '@qcard/shared';
 import React, { useEffect, useState } from 'react';
 import { View } from 'react-native';
-import { Eye, Sparkles } from 'lucide-react-native';
+import { Eye } from 'lucide-react-native';
 import { Badge } from '~/components/ui/badge';
 import { Switch } from '~/components/ui/switch';
 import { Text } from '~/components/ui/text';
@@ -88,25 +88,13 @@ export function VisionCapabilityRow({
       <View className="gap-1 flex-1 min-w-0">
         <View className="flex-row flex-wrap items-center gap-1.5">
           <Eye size={16} color={effectiveChecked ? '#059669' : '#64748b'} />
-          <Text className="text-sm font-medium text-foreground">
-            图片多模态支持（手写答题 / 对话传图）
-          </Text>
-          {isCf && (
-            <Badge variant="secondary">
-              <View className="flex-row items-center gap-1">
-                <Sparkles size={11} color="#0284c7" />
-                <Text className="text-[11px] text-secondary-foreground">CF AI 自动识别</Text>
-              </View>
-            </Badge>
-          )}
+          <Text className="text-sm font-medium text-foreground">图片识图支持</Text>
           <Badge variant={effectiveChecked ? 'success' : 'outline'}>
-            {isCf && cfState.checking ? '识别中...' : effectiveChecked ? '支持图片输入' : '仅文本'}
+            {isCf && cfState.checking ? '识别中...' : effectiveChecked ? '支持图片' : '仅文本'}
           </Badge>
         </View>
         <Text className="text-xs text-muted-foreground leading-relaxed">
-          {isCf
-            ? `已根据 Cloudflare Workers AI 模型规格自动识别（${cfState.source === 'catalog' ? '目录能力匹配' : '模型名智能推断'}）。支持图片时，答题与追问对话将开放图片上传。`
-            : '开启后，做题作答、Anki 评估与追问对话将开放拍照、相册选图与剪贴板图片上传。'}
+          开启后可在答题和追问时上传图片。
         </Text>
       </View>
 

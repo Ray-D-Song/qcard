@@ -263,7 +263,7 @@ export function ProjectDetailPage() {
       invalidateCached('projects');
       handleTabChange('cards');
     } catch (err) {
-      setError(err instanceof Error ? err.message : '启动制卡 Agent 失败');
+      setError(err instanceof Error ? err.message : '生成卡片失败');
     } finally {
       setGeneratingCards(false);
     }
@@ -471,8 +471,8 @@ export function ProjectDetailPage() {
                     <Sparkles size={16} color="#0284c7" />
                     <Text className="text-sm font-medium text-foreground flex-1">
                       {activeAgentQuiz.status === 'grading'
-                        ? 'AI 批改 Agent 正在后台评判并更新记忆档案 · 点击查看'
-                        : 'AI 出题 Agent 正在后台运行中 · 点击查看实时进度'}
+                        ? '正在批改并更新档案 · 点击查看'
+                        : '正在出题中 · 点击查看进度'}
                     </Text>
                   </View>
                   <Badge>{activeAgentQuiz.status === 'grading' ? '批改中' : '出题中'}</Badge>
@@ -502,9 +502,9 @@ export function ProjectDetailPage() {
               {documents.length === 0 ? (
                 <Card>
                   <CardHeader>
-                    <CardTitle>第一步：上传你的学习资料</CardTitle>
+                    <CardTitle>上传学习资料</CardTitle>
                     <CardDescription>
-                      支持 .docx、.md、.pdf、.txt 以及含图片资料的 .zip 压缩包。上传后，AI 会为你生成首次摸底测试并建立专属「记忆档案」。
+                      支持 .docx、.md、.pdf、.txt 与含图 .zip
                     </CardDescription>
                   </CardHeader>
                   <CardContent>
@@ -520,10 +520,10 @@ export function ProjectDetailPage() {
                   <CardHeader>
                     <View className="flex-row items-center gap-2">
                       <Sparkles size={18} color="#0284c7" />
-                      <CardTitle>第二步：完成首次摸底测验，建立记忆档案</CardTitle>
+                      <CardTitle>开始摸底测验</CardTitle>
                     </View>
                     <CardDescription>
-                      已收录 {documents.length} 份学习资料。现在进行一次简短的摸底测验，AI 将精准评估各知识点掌握度。
+                      已导入 {documents.length} 份资料，完成测验后将评估各知识点掌握度。
                     </CardDescription>
                   </CardHeader>
                   <CardContent className="flex-row flex-wrap items-center gap-2">
@@ -752,7 +752,7 @@ export function ProjectDetailPage() {
                     onPress={() => void handleStartQuiz()}
                   >
                     {generatingQuiz
-                      ? 'AI 正在启动出题 Agent...'
+                      ? '正在出题中...'
                       : documents.length === 0
                         ? '请先在资料库上传学习资料'
                         : `生成并开始测验 (${quizCount} 题)`}
@@ -875,9 +875,9 @@ export function ProjectDetailPage() {
                   <Card>
                     <CardContent className="p-4 flex-row flex-wrap items-center justify-between gap-3">
                       <View className="flex-1 min-w-[200px] gap-0.5">
-                        <Text className="text-sm font-medium text-foreground">Agent 自主规划制卡</Text>
+                        <Text className="text-sm font-medium text-foreground">智能制卡</Text>
                         <Text className="text-xs text-muted-foreground">
-                          AI 将结合记忆档案薄弱点、错题与现有卡片分布自主生成记忆卡。
+                          根据当前掌握度与错题自动生成记忆卡。
                         </Text>
                       </View>
                       <Button
@@ -888,9 +888,9 @@ export function ProjectDetailPage() {
                           <Sparkles size={14} color="#ffffff" />
                           <Text className="text-xs font-semibold text-primary-foreground">
                             {generatingCards || isCardJobGenerating
-                              ? 'AI 制卡中...'
+                              ? '正在生成卡片...'
                               : profile
-                                ? 'AI 智能规划生成 Anki 卡'
+                                ? '智能生成 Anki 卡'
                                 : '请先完成摸底测验'}
                           </Text>
                         </View>
@@ -905,7 +905,7 @@ export function ProjectDetailPage() {
                           <View className="flex-row items-center gap-2 flex-1">
                             <Bot size={18} color="#0284c7" />
                             <CardTitle className="text-base">
-                              制卡 Agent 运行中 ({cardElapsedSec}s)
+                              正在生成卡片 ({cardElapsedSec}s)
                             </CardTitle>
                           </View>
                           <Badge>

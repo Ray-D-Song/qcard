@@ -197,9 +197,6 @@ export function OpenAiCompatibleFields({
       />
 
       <View className="rounded-xl border border-border bg-card p-3 gap-2.5">
-        <Text className="text-xs text-muted-foreground">
-          保存前可实时检测端点连通性、辅助模型与图片多模态识图能力
-        </Text>
         <View className="flex-row flex-wrap items-center gap-2">
           <Button
             size="sm"
@@ -214,7 +211,7 @@ export function OpenAiCompatibleFields({
                 <PlugZap size={14} color="#0f172a" />
               )}
               <Text className="text-xs font-medium text-foreground">
-                {testingMode === 'connection' ? '测试连接中...' : '测试连接'}
+                {testingMode === 'connection' ? '测试中...' : '测试连接'}
               </Text>
             </View>
           </Button>
@@ -231,7 +228,7 @@ export function OpenAiCompatibleFields({
                 <Eye size={14} color="#0f172a" />
               )}
               <Text className="text-xs font-medium text-secondary-foreground">
-                {testingMode === 'vision' ? '测试连接与识图中...' : '测试连接与多模态'}
+                {testingMode === 'vision' ? '测试中...' : '测试连接与识图'}
               </Text>
             </View>
           </Button>

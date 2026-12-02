@@ -97,7 +97,6 @@ export function MaterialUploader({
     for (let i = 0; i < validDocs.length; i++) {
       const doc = validDocs[i]!;
       const taskId = initialTasks[i]!.id;
-      const isZip = doc.name.toLowerCase().endsWith('.zip');
 
       updateTask(taskId, {
         status: 'uploading',
@@ -118,21 +117,18 @@ export function MaterialUploader({
             updateTask(taskId, {
               status: 'processing',
               percent: 70,
-              detail: isZip
-                ? '上传完成，正在解压文档、托管图片并构建知识分块...'
-                : '上传完成，正在解析文档内容并构建知识分块...',
+              detail: '上传完成，正在解析内容...',
             });
           }
         });
 
         const totalChars = res.documents.reduce((sum, d) => sum + d.charCount, 0);
-        const totalChunks = res.documents.reduce((sum, d) => sum + d.chunkCount, 0);
         const assetsSuffix = res.assetsCount ? `，${res.assetsCount} 张配图` : '';
 
         updateTask(taskId, {
           status: 'done',
           percent: 100,
-          detail: `完成：${res.documents.length} 份文档（${totalChars.toLocaleString()} 字，${totalChunks} 个分块${assetsSuffix}）`,
+          detail: `完成：${res.documents.length} 份资料（${totalChars.toLocaleString()} 字${assetsSuffix}）`,
         });
         anySuccess = true;
       } catch (err) {
