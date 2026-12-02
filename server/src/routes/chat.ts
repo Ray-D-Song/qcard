@@ -361,8 +361,10 @@ export function createChatRoutes(aiRunner?: AiToolRunner) {
         }
       }
 
-      const hasChatImages = body.messages.some((m) => (m.images?.length ?? 0) > 0)
-      if (hasChatImages && !target.supportsVision) {
+      const hasUploadedChatImages = body.messages.some((m) =>
+        (m.images ?? []).some((url) => url.startsWith('/api/chat/assets/'))
+      )
+      if (hasUploadedChatImages && !target.supportsVision) {
         return c.json(
           { error: '当前激活模型未开启图片多模态支持，请在 AI 模型设置中切换或开启后再发送图片' },
           400

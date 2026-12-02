@@ -1,9 +1,15 @@
 import type React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform, type View } from 'react-native';
+import {
+  deduplicateNearbyImages,
+  normalizeDocumentImageUrl,
+  type NearbyDocumentImage,
+} from '~/lib/selection-images';
 
 export interface SelectionTooltipPosition {
   text: string;
+  images: NearbyDocumentImage[];
   left: number;
   top: number;
 }
@@ -70,7 +76,23 @@ export function useWebSelectionTooltip(options: {
         : Math.max(8, Math.min(hostRect.height - 44, relBottom + 10));
     const left = Math.max(12, Math.min(hostRect.width - tooltipW - 12, centerX - tooltipW / 2));
 
-    setTooltip({ text: raw, left, top });
+    let images: NearbyDocumentImage[] = [];
+    try {
+      const fragment = range.cloneContents();
+      const imgEls = Array.from(fragment.querySelectorAll('img'));
+      images = deduplicateNearbyImages(
+        imgEls.map((img) => ({
+          url: normalizeDocumentImageUrl(
+            img.getAttribute('data-raw-src') || img.getAttribute('src') || ''
+          ),
+          alt: (img.getAttribute('alt') || '').trim(),
+        }))
+      );
+    } catch {
+      images = [];
+    }
+
+    setTooltip({ text: raw, images, left, top });
   }, [enabled, overlayRef, contentRef]);
 
   useEffect(() => {

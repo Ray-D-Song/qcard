@@ -87,6 +87,7 @@ function buildMarkdownComponents(options: {
         <span data-slot="image-figure" className={cn('block', options.document ? 'my-4' : 'my-2.5')}>
           <img
             src={cleanSrc}
+            data-raw-src={rawSrc}
             alt={alt || '资料配图'}
             loading="lazy"
             className={cn(

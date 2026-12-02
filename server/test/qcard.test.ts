@@ -3298,4 +3298,198 @@ describe('QCard POC End-to-End', () => {
     expect(sugRes.status).toBe(200)
     expect(((await sugRes.json()) as { suggestions: string[] }).suggestions).toHaveLength(3)
   })
+
+  it('exposes qcard-img refs for uploaded chat images, transfers them to project_assets on card save for apkg export, and allows doc assets on non-vision models', async () => {
+    const fakePng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 1])
+    let capturedPromptWithImg = ''
+
+    const imgCardRunner: AiToolRunner = {
+      async runTurn(_target, messages) {
+        const sys = contentToString(messages[0]?.content as string | AgentContentPart[] | undefined)
+        const last = messages[messages.length - 1]
+        if (!sys.includes('学习问答与制卡助手')) {
+          return { assistantText: 'ok', reasoningSnippet: '', toolCalls: [] }
+        }
+        if (last?.role === 'user') {
+          const promptText = contentToString(last.content as string | AgentContentPart[])
+          capturedPromptWithImg = promptText
+          const refMatch = /qcard-img:\/\/\d+/.exec(promptText)
+          const imgRef = refMatch?.[0] ?? 'qcard-img://1'
+          return {
+            assistantText: '',
+            reasoningSnippet: '附带用户上传图片并生成卡片',
+            toolCalls: [
+              {
+                id: 'tc-card-img',
+                name: 'create_flashcard',
+                arguments: {
+                  conceptName: '手写电路图识图制卡',
+                  cardType: 'basic',
+                  front: `观察下图电路结构，分析输出 Z 的逻辑表达式：\n\n![上传电路图](${imgRef})`,
+                  back: '按激励方程逐级求解即可。',
+                  tags: ['附图'],
+                },
+              },
+            ],
+          }
+        }
+        if (last?.role === 'tool') {
+          return { assistantText: '已将你上传的图片附入记忆卡正面。', reasoningSnippet: '', toolCalls: [] }
+        }
+        return { assistantText: 'ok', reasoningSnippet: '', toolCalls: [] }
+      },
+    }
+
+    const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
+    deps.ai = {
+      cfAiBinding: {
+        async run() {
+          return { response: '' }
+        },
+        async models() {
+          return []
+        },
+        async toMarkdown() {
+          return []
+        },
+      },
+    }
+    const app = createApp(deps, { aiRunner: imgCardRunner })
+
+    const reg1 = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'imgcard1@example.com', name: 'ImgUser1', password: 'password123' }),
+    })
+    const cookie1 = extractCookie(reg1)
+
+    const reg2 = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'imgcard2@example.com', name: 'ImgUser2', password: 'password123' }),
+    })
+    const cookie2 = extractCookie(reg2)
+
+    const p1 = (
+      (await (
+        await app.request('/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+          body: JSON.stringify({ title: '附图测试项目' }),
+        })
+      ).json()) as { project: { id: string } }
+    ).project
+
+    const proj2 = (
+      (await (
+        await app.request('/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie2 },
+          body: JSON.stringify({ title: 'User2Project' }),
+        })
+      ).json()) as { project: { id: string } }
+    ).project
+
+    // Upload a chat image under user 1
+    const imgForm = new FormData()
+    imgForm.append('file', new File([fakePng], 'circuit.png', { type: 'image/png' }))
+    const upRes = await app.request('/api/chat/assets', { method: 'POST', headers: { Cookie: cookie1 }, body: imgForm })
+    expect(upRes.status).toBe(201)
+    const { asset: chatAsset } = (await upRes.json()) as { asset: { url: string } }
+
+    // Create thread scoped to p1
+    const tRes = await app.request('/api/chat/threads', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({ projectId: p1.id }),
+    })
+    const { thread } = (await tRes.json()) as { thread: { id: string } }
+
+    const sendRes = await app.request(`/api/chat/threads/${thread.id}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({
+        projectId: p1.id,
+        messages: [{ role: 'user', content: '请用这张图片制作一张记忆卡', images: [chatAsset.url] }],
+      }),
+    })
+    expect(sendRes.status).toBe(202)
+    const sendBody = (await sendRes.json()) as { assistantMessage: { id: string } }
+
+    let doneMsg:
+      | { status: string; createdCards: Array<{ id: string; front: string }> }
+      | undefined
+    for (let i = 0; i < 40; i++) {
+      const mRes = await app.request(`/api/chat/threads/${thread.id}/messages`, { headers: { Cookie: cookie1 } })
+      const body = (await mRes.json()) as { messages: Array<typeof doneMsg & { id: string }> }
+      const hit = body.messages.find((m) => m.id === sendBody.assistantMessage.id)
+      if (hit?.status === 'completed') {
+        doneMsg = hit
+        break
+      }
+      await new Promise((r) => setTimeout(r, 20))
+    }
+
+    expect(doneMsg?.status).toBe('completed')
+    expect(capturedPromptWithImg).toContain('qcard-img://1')
+    expect(doneMsg?.createdCards).toHaveLength(1)
+    const cardFront = doneMsg?.createdCards[0]?.front ?? ''
+    expect(cardFront).toContain(`/api/projects/${p1.id}/assets/`)
+    expect(cardFront).not.toContain('qcard-img://')
+
+    // Export .apkg and verify transferred chat image is bundled as Anki media
+    const apkgRes = await app.request(`/api/projects/${p1.id}/cards/export.apkg`, {
+      headers: { Cookie: cookie1 },
+    })
+    expect(apkgRes.status).toBe(200)
+    const apkgZip = unzipSync(new Uint8Array(await apkgRes.arrayBuffer()))
+    const mediaMap = JSON.parse(new TextDecoder().decode(apkgZip.media)) as Record<string, string>
+    expect(Object.keys(mediaMap)).toEqual(['0'])
+    expect(mediaMap['0']).toMatch(/^qcard_.*\.png$/)
+    expect(apkgZip['0']).toEqual(fakePng)
+
+    // Extract the transferred project asset URL and verify tenant isolation
+    const projectAssetUrl = cardFront.match(/\/api\/projects\/[^/]+\/assets\/[a-zA-Z0-9-]+/)?.[0] ?? ''
+    expect(projectAssetUrl).toBeTruthy()
+    expect((await app.request(projectAssetUrl, { headers: { Cookie: cookie2 } })).status).toBe(404)
+
+    // Non-vision text-only system model should block uploaded /api/chat/assets/ (400) but allow project asset URLs (202)
+    await app.request('/api/admin/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+      body: JSON.stringify({
+        systemAiMode: 'openai_compatible',
+        systemAiBaseUrl: 'https://api.example.com/v1',
+        systemAiApiKey: 'sk-sys-key',
+        systemAiModel: 'deepseek-chat',
+        systemAiSupportsVision: false,
+      }),
+    })
+    const t2Res = await app.request('/api/chat/threads', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie2 },
+      body: JSON.stringify({ projectId: proj2.id }),
+    })
+    const { thread: t2 } = (await t2Res.json()) as { thread: { id: string } }
+
+    const chatAssetBlocked = await app.request(`/api/chat/threads/${t2.id}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie2 },
+      body: JSON.stringify({
+        projectId: proj2.id,
+        messages: [{ role: 'user', content: '看图', images: ['/api/chat/assets/nonexistent'] }],
+      }),
+    })
+    expect(chatAssetBlocked.status).toBe(400)
+
+    const projAssetAllowed = await app.request(`/api/chat/threads/${t2.id}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie2 },
+      body: JSON.stringify({
+        projectId: proj2.id,
+        messages: [{ role: 'user', content: '划词制卡', images: [`/api/projects/${proj2.id}/assets/sample-fig`] }],
+      }),
+    })
+    expect(projAssetAllowed.status).toBe(202)
+  })
 })

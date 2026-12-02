@@ -30,6 +30,7 @@ import { Badge } from '~/components/ui/badge';
 import { Text } from '~/components/ui/text';
 import { useWebSelectionTooltip } from '~/hooks/useWebSelectionTooltip';
 import { api, type GlobalChatMessageItem } from '~/lib/api';
+import { extractNearbyMarkdownImages, type NearbyDocumentImage } from '~/lib/selection-images';
 
 export interface PreviewDocumentData {
   id?: string;
@@ -224,16 +225,26 @@ export function DocumentPreviewModal({
   }, [sheetOpen, scrollSignal]);
 
   const sendMessageOnThread = useCallback(
-    async (targetTid: string, content: string, baseMessages: GlobalChatMessageItem[]) => {
+    async (
+      targetTid: string,
+      content: string,
+      baseMessages: GlobalChatMessageItem[],
+      images?: string[]
+    ) => {
+      const cleanImages = (images ?? []).filter(Boolean);
       const historyPayload: QuestionFollowUpMessage[] = [
         ...baseMessages
-          .filter((m) => m.status === 'completed' && m.content.trim().length > 0)
+          .filter((m) => m.status === 'completed' && (m.content.trim().length > 0 || (m.images?.length ?? 0) > 0))
           .map((m) => ({
             role: m.role,
             content: m.content,
             ...(m.images?.length ? { images: m.images } : {}),
           })),
-        { role: 'user', content },
+        {
+          role: 'user',
+          content,
+          ...(cleanImages.length > 0 ? { images: cleanImages } : {}),
+        },
       ];
 
       const now = new Date().toISOString();
@@ -249,7 +260,7 @@ export function DocumentPreviewModal({
         status: 'completed',
         content,
         reasoning: '',
-        images: [],
+        images: cleanImages,
         createdCards: [],
         createdAt: now,
         updatedAt: now,
@@ -294,10 +305,22 @@ export function DocumentPreviewModal({
   );
 
   const startSelectionToCard = useCallback(
-    async (rawSelected: string) => {
+    async (rawSelected: string, domSelectedImages?: NearbyDocumentImage[]) => {
       if (!doc) return;
       const snippet = rawSelected.slice(0, 2000).trim();
       if (!snippet) return;
+
+      const nearbyImages = extractNearbyMarkdownImages(
+        doc.markdownContent,
+        snippet,
+        domSelectedImages
+      );
+      const attachedAssetUrls = nearbyImages
+        .map((img) => img.url)
+        .filter((u) => /^\/api\/(?:projects|chat)\//.test(u));
+      const externalImages = nearbyImages.filter(
+        (img) => !/^\/api\/(?:projects|chat)\//.test(img.url)
+      );
 
       clearSelection();
       setSelectedSnippet(snippet);
@@ -306,7 +329,20 @@ export function DocumentPreviewModal({
       setSheetOpen(true);
       syncedCardSigsRef.current.clear();
 
-      const prompt = `请根据我在资料《${doc.filename}》中划选的这段内容制作 Anki 记忆卡（提炼核心考点，制作 1~3 张高质量卡片）：\n\n「${snippet}」`;
+      const assetImgList = nearbyImages.filter((img) => attachedAssetUrls.includes(img.url));
+      const assetNote =
+        assetImgList.length > 0
+          ? `\n\n（已附带划选处附近的 ${assetImgList.length} 张资料配图：${assetImgList
+              .map((img, idx) => `附图${idx + 1}${img.alt ? `「${img.alt}」` : ''}`)
+              .join('、')}；请结合配图理解并在需要时于卡片 front/back 中原样保留对应图片）`
+          : '';
+      const externalNote =
+        externalImages.length > 0
+          ? `\n\n划选处附近外部配图：\n${externalImages
+              .map((img, idx) => `- ![${img.alt || `配图${idx + 1}`}](${img.url})`)
+              .join('\n')}`
+          : '';
+      const prompt = `请根据我在资料《${doc.filename}》中划选的这段内容制作 Anki 记忆卡（提炼核心考点，制作 1~3 张高质量卡片）：\n\n「${snippet}」${assetNote}${externalNote}`;
       const now = new Date().toISOString();
       const pendingTempUser: GlobalChatMessageItem = {
         id: 'init-u',
@@ -317,7 +353,7 @@ export function DocumentPreviewModal({
         status: 'completed',
         content: prompt,
         reasoning: '',
-        images: [],
+        images: attachedAssetUrls,
         createdCards: [],
         createdAt: now,
         updatedAt: now,
@@ -348,7 +384,7 @@ export function DocumentPreviewModal({
         threadIdRef.current = tid;
         setThreadId(tid);
         setMessages([]);
-        await sendMessageOnThread(tid, prompt, []);
+        await sendMessageOnThread(tid, prompt, [], attachedAssetUrls);
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : '发起制卡对话失败，请重试';
         setMessages((prev) =>
@@ -363,7 +399,7 @@ export function DocumentPreviewModal({
 
   const handleStartSelectionToCard = useCallback(async () => {
     if (!tooltip) return;
-    await startSelectionToCard(tooltip.text);
+    await startSelectionToCard(tooltip.text, tooltip.images);
   }, [tooltip, startSelectionToCard]);
 
   const handleFollowUpSend = useCallback(

@@ -199,13 +199,15 @@ export async function saveChatImageAsset(options: {
   }
 }
 
-/** Resolves tenant-owned chat asset or project asset URLs into base64 data URIs. */
+/** Resolves tenant-owned chat asset or project asset URLs (and optionally base64 data URIs). */
 export async function resolveChatImagesToDataUris(options: {
   db: QCardDb
   storage: StorageAdapter
   userId: string
   imageUrls: string[]
+  includeDataUri?: boolean
 }): Promise<Array<{ url: string; dataUri: string; mimeType: string }>> {
+  const includeDataUri = options.includeDataUri ?? true
   const results: Array<{ url: string; dataUri: string; mimeType: string }> = []
 
   for (const url of options.imageUrls) {
@@ -219,6 +221,10 @@ export async function resolveChatImagesToDataUris(options: {
         .where(and(eq(chatAssets.id, assetId), eq(chatAssets.userId, options.userId)))
         .limit(1)
       if (!asset) continue
+      if (!includeDataUri) {
+        results.push({ url, mimeType: asset.mimeType, dataUri: '' })
+        continue
+      }
       let base64 = asset.dataBase64 ?? ''
       if (!base64) {
         const bytes = await options.storage.get(asset.storageKey)
@@ -234,7 +240,24 @@ export async function resolveChatImagesToDataUris(options: {
     }
 
     const match = /^\/api\/projects\/([^/]+)\/assets\/([^?]+)/.exec(url)
-    if (match?.[1]) {
+    if (match?.[1] && match[2]) {
+      if (!includeDataUri) {
+        const [asset] = await options.db
+          .select({ mimeType: projectAssets.mimeType })
+          .from(projectAssets)
+          .where(
+            and(
+              eq(projectAssets.id, match[2]),
+              eq(projectAssets.projectId, match[1]),
+              eq(projectAssets.userId, options.userId)
+            )
+          )
+          .limit(1)
+        if (asset) {
+          results.push({ url, mimeType: asset.mimeType, dataUri: '' })
+        }
+        continue
+      }
       const resolved = await resolveProjectImagesToDataUris({
         db: options.db,
         storage: options.storage,
@@ -247,4 +270,200 @@ export async function resolveChatImagesToDataUris(options: {
   }
 
   return results
+}
+
+function extFromMimeType(mimeType: string): string {
+  const lower = mimeType.toLowerCase()
+  if (lower.includes('jpeg') || lower.includes('jpg')) return 'jpg'
+  if (lower.includes('webp')) return 'webp'
+  if (lower.includes('gif')) return 'gif'
+  if (lower.includes('svg')) return 'svg'
+  return 'png'
+}
+
+async function ensureTransferredProjectAsset(options: {
+  db: QCardDb
+  storage: StorageAdapter
+  userId: string
+  targetProjectId: string
+  dedupPath: string
+  storageSuffix: string
+  source: { mimeType: string; storageKey: string; dataBase64: string | null }
+}): Promise<string | null> {
+  const [existingCopy] = await options.db
+    .select({ id: projectAssets.id })
+    .from(projectAssets)
+    .where(
+      and(
+        eq(projectAssets.projectId, options.targetProjectId),
+        eq(projectAssets.userId, options.userId),
+        eq(projectAssets.assetPath, options.dedupPath)
+      )
+    )
+    .limit(1)
+  if (existingCopy) {
+    return `/api/projects/${options.targetProjectId}/assets/${existingCopy.id}`
+  }
+
+  let bytes = await options.storage.get(options.source.storageKey)
+  if (!bytes && options.source.dataBase64) bytes = base64ToBytes(options.source.dataBase64)
+  if (!bytes) return null
+
+  const newAssetId = newId()
+  const storageKey = `${options.userId}/${options.targetProjectId}/assets/${newAssetId}-${options.storageSuffix}`
+  await options.storage.put(storageKey, bytes, options.source.mimeType)
+  const dataBase64 =
+    options.storage.isPersistent === false && bytes.byteLength <= MAX_INLINE_ASSET_BYTES
+      ? bytesToBase64(bytes)
+      : null
+
+  await options.db.insert(projectAssets).values({
+    id: newAssetId,
+    projectId: options.targetProjectId,
+    userId: options.userId,
+    documentId: null,
+    assetPath: options.dedupPath,
+    mimeType: options.source.mimeType,
+    byteSize: bytes.byteLength,
+    storageKey,
+    dataBase64,
+    createdAt: nowIso(),
+  })
+  return `/api/projects/${options.targetProjectId}/assets/${newAssetId}`
+}
+
+/**
+ * Ensures a tenant-owned chat asset or project asset is stored inside `targetProjectId`'s
+ * `project_assets` so cards & `.apkg` exports always have canonical project-scoped asset URLs.
+ */
+export async function copyUserImageAssetToProject(options: {
+  db: QCardDb
+  storage: StorageAdapter
+  userId: string
+  targetProjectId: string
+  sourceUrl: string
+}): Promise<string | null> {
+  const trimmed = options.sourceUrl.trim()
+  const projectMatch = /^\/api\/projects\/([^/]+)\/assets\/([^?#\s)]+)/.exec(trimmed)
+  if (projectMatch?.[1] && projectMatch[2]) {
+    const [, sourceProjectId, sourceAssetId] = projectMatch
+    const [asset] = await options.db
+      .select()
+      .from(projectAssets)
+      .where(
+        and(
+          eq(projectAssets.id, sourceAssetId),
+          eq(projectAssets.projectId, sourceProjectId),
+          eq(projectAssets.userId, options.userId)
+        )
+      )
+      .limit(1)
+    if (!asset) return null
+    if (sourceProjectId === options.targetProjectId) {
+      return `/api/projects/${options.targetProjectId}/assets/${asset.id}`
+    }
+
+    const ext = asset.assetPath.split('.').pop()?.toLowerCase() || extFromMimeType(asset.mimeType)
+    return ensureTransferredProjectAsset({
+      db: options.db,
+      storage: options.storage,
+      userId: options.userId,
+      targetProjectId: options.targetProjectId,
+      dedupPath: `transferred-assets/${asset.id}.${ext}`,
+      storageSuffix: `${asset.id}.${ext}`,
+      source: asset,
+    })
+  }
+
+  if (trimmed.startsWith('/api/chat/assets/')) {
+    const chatAssetId = trimmed
+      .slice('/api/chat/assets/'.length)
+      .split(/[?#\s)]/)[0]
+      ?.trim()
+    if (!chatAssetId) return null
+
+    const [asset] = await options.db
+      .select()
+      .from(chatAssets)
+      .where(and(eq(chatAssets.id, chatAssetId), eq(chatAssets.userId, options.userId)))
+      .limit(1)
+    if (!asset) return null
+
+    const ext = extFromMimeType(asset.mimeType)
+    return ensureTransferredProjectAsset({
+      db: options.db,
+      storage: options.storage,
+      userId: options.userId,
+      targetProjectId: options.targetProjectId,
+      dedupPath: `chat-assets/${asset.id}.${ext}`,
+      storageSuffix: `chat.${ext}`,
+      source: asset,
+    })
+  }
+
+  return null
+}
+
+/**
+ * Rewrites `qcard-img://N` references and any `/api/chat/assets/...` or cross-project
+ * `/api/projects/.../assets/...` URLs in card markdown into canonical project asset URLs.
+ */
+export async function materializeCardAssetReferences(options: {
+  db: QCardDb
+  storage: StorageAdapter
+  userId: string
+  targetProjectId: string
+  content: string
+  refToSourceUrl?: Map<string, string>
+  transferredCache?: Map<string, string>
+}): Promise<string> {
+  const cache = options.transferredCache ?? new Map<string, string>()
+
+  const resolveOrCopy = async (sourceUrl: string): Promise<string | null> => {
+    const key = `${options.targetProjectId}::${sourceUrl}`
+    if (cache.has(key)) return cache.get(key)!
+    const copied = await copyUserImageAssetToProject({
+      db: options.db,
+      storage: options.storage,
+      userId: options.userId,
+      targetProjectId: options.targetProjectId,
+      sourceUrl,
+    })
+    if (copied) cache.set(key, copied)
+    return copied
+  }
+
+  let output = options.content
+
+  // 1. Replace `![alt](qcard-img://N)` and bare `qcard-img://N`
+  const refMatches = Array.from(output.matchAll(/qcard-img:\/\/\d+/g))
+  for (const m of refMatches) {
+    const ref = m[0]
+    const mappedSource = options.refToSourceUrl?.get(ref)
+    const resolvedUrl = mappedSource ? await resolveOrCopy(mappedSource) : null
+    if (resolvedUrl) {
+      output = output.split(ref).join(resolvedUrl)
+    } else {
+      // Strip broken/unknown placeholder markdown images rather than persisting dead links
+      const escapedRef = ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      output = output.replace(new RegExp(`!\\[[^\\]]*\\]\\(${escapedRef}\\)`, 'g'), '')
+      output = output.split(ref).join('')
+    }
+  }
+
+  // 2. Replace any direct `/api/chat/assets/...` or cross-project `/api/projects/.../assets/...` URLs
+  const assetMatches = Array.from(
+    output.matchAll(/(\/api\/(?:chat\/assets\/[a-zA-Z0-9-]+|projects\/[^/\s)"']+\/assets\/[a-zA-Z0-9-]+))/g)
+  )
+  for (const m of assetMatches) {
+    const rawUrl = m[1]!
+    const targetPrefix = `/api/projects/${options.targetProjectId}/assets/`
+    if (rawUrl.startsWith(targetPrefix)) continue
+    const resolvedUrl = await resolveOrCopy(rawUrl)
+    if (resolvedUrl) {
+      output = output.split(rawUrl).join(resolvedUrl)
+    }
+  }
+
+  return output.trim()
 }

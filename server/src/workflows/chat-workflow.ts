@@ -12,7 +12,11 @@ import {
   questionChatMessages,
   quizQuestions,
 } from '../db/schema.js'
-import { resolveChatImagesToDataUris, resolveProjectImagesToDataUris } from '../lib/assets.js'
+import {
+  materializeCardAssetReferences,
+  resolveChatImagesToDataUris,
+  resolveProjectImagesToDataUris,
+} from '../lib/assets.js'
 import { newId, nowIso } from '../lib/crypto.js'
 import { parseJsonStringArray } from '../lib/json.js'
 import { type AgentStepExecutor, type AiToolRunner, resolveUserAiTarget } from '../services/ai.js'
@@ -310,43 +314,65 @@ export async function executeChatAgentJob(
       )
 
       const target = await resolveTargetForChat(db, params.userId, ai, aiToolRunner)
-      const resolvedHistory = await Promise.all(
+      const resolvedPerMsg = await Promise.all(
         completedHistory.map(async (m) => {
           const urls = m.role === 'user' ? parseJsonStringArray(m.imagesJson) : []
-          const resolved =
-            target.supportsVision && urls.length > 0
-              ? await resolveChatImagesToDataUris({
-                  db,
-                  storage,
-                  userId: params.userId,
-                  imageUrls: urls,
-                })
-              : []
-          let contentText = m.content
-          if (m.role === 'assistant' && m.createdCardsJson) {
-            try {
-              const prevCards = JSON.parse(m.createdCardsJson) as ChatCreatedCardSummary[]
-              if (Array.isArray(prevCards) && prevCards.length > 0) {
-                const cardsBlock = prevCards
-                  .map(
-                    (c) =>
-                      `- cardId="${c.id}" | projectId="${c.projectId}" | 知识点="${c.conceptName}" | 类型=${c.cardType}\n  front: ${JSON.stringify(c.front)}\n  back: ${JSON.stringify(c.back)}`
-                  )
-                  .join('\n')
-                contentText = `${contentText}\n\n[本轮已制作/更新的 Anki 卡片记录（用户追问修改时请直接传 cardId 调用 update_flashcard）：\n${cardsBlock}]`
-              }
-            } catch {
-              // ignore malformed json
-            }
-          }
-          return {
-            role: m.role,
-            content: contentText,
-            imageDataUris: resolved.map((r) => r.dataUri),
-          }
+          if (urls.length === 0) return []
+          return resolveChatImagesToDataUris({
+            db,
+            storage,
+            userId: params.userId,
+            imageUrls: urls,
+            includeDataUri: target.supportsVision,
+          })
         })
       )
 
+      const imageRefToSourceUrl = new Map<string, string>()
+      const sourceUrlToImageRef = new Map<string, string>()
+      let nextImageRefNum = 1
+
+      const resolvedHistory = completedHistory.map((m, msgIdx) => {
+        const resolved = resolvedPerMsg[msgIdx] ?? []
+        const imageRefs = resolved.map((item) => {
+          let ref = sourceUrlToImageRef.get(item.url)
+          if (!ref) {
+            ref = `qcard-img://${nextImageRefNum++}`
+            sourceUrlToImageRef.set(item.url, ref)
+            imageRefToSourceUrl.set(ref, item.url)
+          }
+          return {
+            ref,
+            ...(item.dataUri ? { dataUri: item.dataUri } : {}),
+          }
+        })
+
+        let contentText = m.content
+        if (m.role === 'assistant' && m.createdCardsJson) {
+          try {
+            const prevCards = JSON.parse(m.createdCardsJson) as ChatCreatedCardSummary[]
+            if (Array.isArray(prevCards) && prevCards.length > 0) {
+              const cardsBlock = prevCards
+                .map(
+                  (c) =>
+                    `- cardId="${c.id}" | projectId="${c.projectId}" | 知识点="${c.conceptName}" | 类型=${c.cardType}\n  front: ${JSON.stringify(c.front)}\n  back: ${JSON.stringify(c.back)}`
+                )
+                .join('\n')
+              contentText = `${contentText}\n\n[本轮已制作/更新的 Anki 卡片记录（用户追问修改时请直接传 cardId 调用 update_flashcard）：\n${cardsBlock}]`
+            }
+          } catch {
+            // ignore malformed json
+          }
+        }
+        return {
+          role: m.role,
+          content: contentText,
+          imageDataUris: resolved.map((r) => r.dataUri).filter(Boolean),
+          ...(imageRefs.length > 0 ? { imageRefs } : {}),
+        }
+      })
+
+      const transferredAssetCache = new Map<string, string>()
       const createdCards: ChatCreatedCardSummary[] = []
       const result = await stepExec.do('global-chat-agent-turn', async () => {
         const flusher = makeThrottledProgressFlusher(async (reasoning, content) => {
@@ -413,7 +439,28 @@ export async function executeChatAgentJob(
                 }
               }
 
-              const normalizedFront = cardInput.front.trim().toLowerCase()
+              const [materializedFront, materializedBack] = await Promise.all([
+                materializeCardAssetReferences({
+                  db,
+                  storage,
+                  userId: params.userId,
+                  targetProjectId: resolvedProj.id,
+                  content: cardInput.front,
+                  refToSourceUrl: imageRefToSourceUrl,
+                  transferredCache: transferredAssetCache,
+                }),
+                materializeCardAssetReferences({
+                  db,
+                  storage,
+                  userId: params.userId,
+                  targetProjectId: resolvedProj.id,
+                  content: cardInput.back,
+                  refToSourceUrl: imageRefToSourceUrl,
+                  transferredCache: transferredAssetCache,
+                }),
+              ])
+
+              const normalizedFront = materializedFront.trim().toLowerCase()
               const frontSet = existingFrontsByProject.get(resolvedProj.id) ?? new Set<string>()
               if (frontSet.has(normalizedFront)) {
                 return {
@@ -433,8 +480,8 @@ export async function executeChatAgentJob(
                 userId: params.userId,
                 conceptName: cardInput.conceptName.trim(),
                 cardType: cardInput.cardType,
-                front: cardInput.front.trim(),
-                back: cardInput.back.trim(),
+                front: materializedFront,
+                back: materializedBack,
                 tagsJson: JSON.stringify(cardInput.tags ?? []),
                 dueAt: now,
                 stability: 0,
@@ -458,8 +505,8 @@ export async function executeChatAgentJob(
                 projectTitle: resolvedProj.title,
                 conceptName: cardInput.conceptName.trim(),
                 cardType: cardInput.cardType,
-                front: cardInput.front.trim(),
-                back: cardInput.back.trim(),
+                front: materializedFront,
+                back: materializedBack,
                 action: 'created',
               }
               createdCards.push(summary)
@@ -486,8 +533,30 @@ export async function executeChatAgentJob(
 
               const nextConcept = cardInput.conceptName?.trim() || existing.conceptName
               const nextCardType = cardInput.cardType ?? existing.cardType
-              const nextFront = cardInput.front?.trim() || existing.front
-              const nextBack = cardInput.back?.trim() || existing.back
+              const rawFront = cardInput.front?.trim()
+              const rawBack = cardInput.back?.trim()
+              const nextFront = rawFront
+                ? await materializeCardAssetReferences({
+                    db,
+                    storage,
+                    userId: params.userId,
+                    targetProjectId: existing.projectId,
+                    content: rawFront,
+                    refToSourceUrl: imageRefToSourceUrl,
+                    transferredCache: transferredAssetCache,
+                  })
+                : existing.front
+              const nextBack = rawBack
+                ? await materializeCardAssetReferences({
+                    db,
+                    storage,
+                    userId: params.userId,
+                    targetProjectId: existing.projectId,
+                    content: rawBack,
+                    refToSourceUrl: imageRefToSourceUrl,
+                    transferredCache: transferredAssetCache,
+                  })
+                : existing.back
               const nextTagsJson =
                 cardInput.tags !== undefined ? JSON.stringify(cardInput.tags) : existing.tagsJson
               const now = nowIso()
@@ -542,12 +611,28 @@ export async function executeChatAgentJob(
         }
       })
 
+      let finalReply = result.reply
+      if (finalReply.includes('qcard-img://')) {
+        const replyProjId = createdCards[0]?.projectId ?? scopeProject?.id
+        finalReply = replyProjId
+          ? await materializeCardAssetReferences({
+              db,
+              storage,
+              userId: params.userId,
+              targetProjectId: replyProjId,
+              content: finalReply,
+              refToSourceUrl: imageRefToSourceUrl,
+              transferredCache: transferredAssetCache,
+            })
+          : finalReply.replace(/!\[[^\]]*\]\(qcard-img:\/\/\d+\)/g, '').replace(/qcard-img:\/\/\d+/g, '')
+      }
+
       const finishedAt = nowIso()
       await db
         .update(chatMessages)
         .set({
           status: 'completed',
-          content: result.reply,
+          content: finalReply,
           reasoning: result.reasoning ?? '',
           createdCardsJson: JSON.stringify(createdCards),
           errorMessage: '',

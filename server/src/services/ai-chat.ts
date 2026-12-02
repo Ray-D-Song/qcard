@@ -147,7 +147,7 @@ function buildInteractiveFlashcardTool(): AgentToolDefinition {
   return {
     name: 'create_flashcard',
     description:
-      '创建并保存一张 Anki 记忆卡到指定项目卡组中。可在单轮或连续多轮调用多次；正面支持 Markdown 与 LaTeX（$...$ / $$...$$），cloze 卡使用 {{c1::答案}} 语法。',
+      '创建并保存一张 Anki 记忆卡到指定项目卡组中。可在单轮或连续多轮调用多次；正反面支持 Markdown、LaTeX（$...$ / $$...$$）与原样保留关联图片（资料配图或 qcard-img://N 用户附图），cloze 卡使用 {{c1::答案}} 语法。',
     parameters: {
       type: 'object',
       properties: {
@@ -165,8 +165,16 @@ function buildInteractiveFlashcardTool(): AgentToolDefinition {
           enum: ['basic', 'cloze'],
           description: 'basic 为问答记忆卡，cloze 为填空卡（使用 {{c1::...}}）',
         },
-        front: { type: 'string', description: '卡片正面问题或含 {{c1::...}} 的挖空句' },
-        back: { type: 'string', description: '卡片背面参考答案与简要解析' },
+        front: {
+          type: 'string',
+          description:
+            '卡片正面问题或含 {{c1::...}} 的挖空句；若参考资料或划词上下文中包含相关配图（![描述](/api/projects/.../assets/...)），或需引用用户附带的图片（![描述](qcard-img://N)），请原样保留完整图片 Markdown，严禁编造或改写图片路径',
+        },
+        back: {
+          type: 'string',
+          description:
+            '卡片背面参考答案与简要解析（若答案/解析涉及参考资料配图或用户附图，同样可保留 ![描述](/api/projects/.../assets/...) 或 ![描述](qcard-img://N)）',
+        },
         tags: { type: 'array', items: { type: 'string' }, description: '知识点标签列表' },
       },
       required: ['conceptName', 'cardType', 'front', 'back'],
@@ -178,7 +186,7 @@ function buildInteractiveUpdateFlashcardTool(): AgentToolDefinition {
   return {
     name: 'update_flashcard',
     description:
-      '修改对话中已创建的一张 Anki 记忆卡内容（正面、背面、卡片类型、知识点名称或标签）。当用户针对刚生成的卡片追问修改、精简、补充公式/解析、改写为填空卡或问答卡时，优先调用此工具更新原卡片，避免重复创建。',
+      '修改对话中已创建的一张 Anki 记忆卡内容（正面、背面、卡片类型、知识点名称或标签）。当用户针对刚生成的卡片追问修改、精简、补充公式/解析/配图、改写为填空卡或问答卡时，优先调用此工具更新原卡片，避免重复创建。',
     parameters: {
       type: 'object',
       properties: {
@@ -189,8 +197,16 @@ function buildInteractiveUpdateFlashcardTool(): AgentToolDefinition {
           enum: ['basic', 'cloze'],
           description: '更新后的卡片类型：basic（问答卡）或 cloze（填空卡）',
         },
-        front: { type: 'string', description: '更新后的卡片正面内容' },
-        back: { type: 'string', description: '更新后的卡片背面参考答案与解析' },
+        front: {
+          type: 'string',
+          description:
+            '更新后的卡片正面内容；修改文字时若原卡片已包含相关配图，除非用户要求移除否则应保留其 ![描述](...)，如需补充资料配图或用户附图（qcard-img://N）同样原样写入',
+        },
+        back: {
+          type: 'string',
+          description:
+            '更新后的卡片背面参考答案与解析（如需保留或补充资料配图 / 用户附图，原样保留完整 ![描述](...)）',
+        },
         tags: { type: 'array', items: { type: 'string' }, description: '更新后的知识点标签列表' },
       },
       required: ['cardId'],
@@ -209,12 +225,22 @@ function formatKnowledgeExcerpt(contextChunks: KnowledgeChunkItem[]): string {
     .join('\n\n')
 }
 
+export interface ChatPromptImageRef {
+  ref: string
+  dataUri?: string
+}
+
 async function runFollowUpChatStream(options: {
   target: ResolvedAiTarget
   cfAiBinding?: SystemAiConfig['cfAiBinding']
   runner: AiToolRunner
   systemPrompt: string
-  history: Array<{ role: 'user' | 'assistant'; content: string; imageDataUris?: string[] }>
+  history: Array<{
+    role: 'user' | 'assistant'
+    content: string
+    imageDataUris?: string[]
+    imageRefs?: ChatPromptImageRef[]
+  }>
   knowledgeChunks?: KnowledgeChunkItem[]
   extraTools?: AgentToolDefinition[]
   onToolCall?: (
@@ -233,16 +259,31 @@ async function runFollowUpChatStream(options: {
     if (m.role === 'assistant') {
       return { role: 'assistant', content: m.content }
     }
-    const msgImgs = options.target.supportsVision ? (m.imageDataUris ?? []) : []
+    const imageRefs = m.imageRefs ?? []
+    const msgImgs = options.target.supportsVision
+      ? imageRefs.length > 0
+        ? imageRefs.map((r) => r.dataUri).filter((uri): uri is string => Boolean(uri))
+        : (m.imageDataUris ?? [])
+      : []
     const extraImgs = !attachedInitialImgs ? initialImgs : []
     attachedInitialImgs = true
 
+    const refHints = imageRefs.map((r, idx) => `附图${idx + 1}: ![附图${idx + 1}](${r.ref})`).join('、')
+
     if (msgImgs.length === 0 && extraImgs.length === 0) {
-      const skippedNotice =
-        !options.target.supportsVision && (m.imageDataUris?.length ?? 0) > 0
-          ? `${m.content ? `${m.content}\n` : ''}[附带 ${m.imageDataUris!.length} 张图片（当前模型未开启图片多模态）]`
-          : m.content
-      return { role: 'user', content: skippedNotice }
+      const legacyImgCount = m.imageDataUris?.length ?? 0
+      const totalImgCount = imageRefs.length || legacyImgCount
+      if (totalImgCount > 0) {
+        const visionNote = !options.target.supportsVision ? '（当前模型未开启图片多模态）' : ''
+        const refNote = refHints
+          ? `；若上下文已说明配图含义且制卡/改卡需保留原图，可使用安全引用：${refHints}`
+          : ''
+        return {
+          role: 'user',
+          content: `${m.content ? `${m.content}\n` : ''}[附带 ${totalImgCount} 张图片${visionNote}${refNote}]`,
+        }
+      }
+      return { role: 'user', content: m.content }
     }
 
     const parts: AgentContentPart[] = []
@@ -256,6 +297,12 @@ async function runFollowUpChatStream(options: {
       type: 'text',
       text: m.content.trim() || '请帮我查看并分析我上传的图片内容。',
     })
+    if (refHints) {
+      parts.push({
+        type: 'text',
+        text: `[本条消息按顺序附带以下图片的安全引用（仅在调用 create_flashcard / update_flashcard 需将图片写入卡片 front/back 时使用对应 Markdown）：${refHints}]`,
+      })
+    }
     for (const uri of msgImgs) {
       parts.push({ type: 'image_url', image_url: { url: uri } })
     }
@@ -406,7 +453,12 @@ export async function aiFollowUpQuestionChat(options: {
   }
   contextChunks: KnowledgeChunkItem[]
   knowledgeChunks?: KnowledgeChunkItem[]
-  history: Array<{ role: 'user' | 'assistant'; content: string; imageDataUris?: string[] }>
+  history: Array<{
+    role: 'user' | 'assistant'
+    content: string
+    imageDataUris?: string[]
+    imageRefs?: ChatPromptImageRef[]
+  }>
   onProgress?: (progress: AiStreamProgress) => void | Promise<void>
 }): Promise<{ reply: string; reasoning?: string }> {
   const runner = options.runner ?? defaultAiToolRunner
@@ -466,7 +518,12 @@ export async function aiFollowUpCardChat(options: {
   }
   contextChunks: KnowledgeChunkItem[]
   knowledgeChunks?: KnowledgeChunkItem[]
-  history: Array<{ role: 'user' | 'assistant'; content: string; imageDataUris?: string[] }>
+  history: Array<{
+    role: 'user' | 'assistant'
+    content: string
+    imageDataUris?: string[]
+    imageRefs?: ChatPromptImageRef[]
+  }>
   onProgress?: (progress: AiStreamProgress) => void | Promise<void>
 }): Promise<{ reply: string; reasoning?: string }> {
   const runner = options.runner ?? defaultAiToolRunner
@@ -643,7 +700,12 @@ export async function aiGeneralKnowledgeChat(options: {
   projects: Array<{ id: string; title: string; documentCount: number; cardCount: number }>
   contextChunks: KnowledgeChunkItem[]
   knowledgeChunks?: KnowledgeChunkItem[]
-  history: Array<{ role: 'user' | 'assistant'; content: string; imageDataUris?: string[] }>
+  history: Array<{
+    role: 'user' | 'assistant'
+    content: string
+    imageDataUris?: string[]
+    imageRefs?: ChatPromptImageRef[]
+  }>
   onCreateFlashcard: (
     input: InteractiveCreateFlashcardInput
   ) => Promise<{ ok: boolean; resultText: string; logSummary?: string }>
@@ -680,6 +742,7 @@ ${excerpt ? `与当前问题最相关的知识库摘录：\n${excerpt}\n` : ''}�
    - ${options.scopeProject ? `默认写入当前项目「${options.scopeProject.title}」（projectId: ${options.scopeProject.id}）。` : '处于全局知识库模式时，请根据检索命中的参考资料所属 projectId 或用户指定的项目填写 projectId（若存在多个项目且无法判断归属，先向用户确认目标项目）。'}
    - 当用户对对话中已生成的卡片提出修改、精简、补充推导/例子、调整挖空或改换题型等追问时，请直接根据历史记录中的 cardId 调用 update_flashcard 更新原卡片，不要重复新建相同卡片（仅当用户明确要求拆卡或新增卡片时再调用 create_flashcard）。
    - 概念卡片聚焦单点记忆；填空卡（cloze）使用 {{c1::答案}} 语法；数学公式或上下标统一使用 Markdown LaTeX（$...$ / $$...$$）。
+   - **保留原图与引用用户附图**：若资料分块、划词附带配图或上下文中包含 Markdown 图片链接（如 \`![描述](/api/projects/.../assets/...)\`），且该图有助于题目理解或答案记忆，请在 \`front\` 或 \`back\` 中原样保留对应的图片链接，**严禁自行编造或改写图片 URL**；若用户随消息上传或划词附带了图片并标明了安全引用（如 \`![附图1](qcard-img://1)\`），制卡或改卡需要入卡时同样直接在 \`front\`/\`back\` 中写入该 Markdown 图片即可（\`qcard-img://\` 仅用于制卡/改卡工具参数，不要在普通文字回复中输出）。
    - 调用 create_flashcard 或 update_flashcard 完成后，向用户简要说明卡片要点、归属项目或修改内容（卡片预览会直接呈现在界面中，无需逐字冗余抄录全文）。
 3. 使用清晰简洁的简体中文 Markdown 排版。`
 
