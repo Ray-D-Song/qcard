@@ -280,17 +280,24 @@ function MainTabsNavigator({
           flex: 1,
           backgroundColor: isDarkColorScheme ? NAV_THEME.dark.background : NAV_THEME.light.background,
         },
+        tabBarLabelPosition: 'below-icon',
         tabBarActiveTintColor: isDarkColorScheme ? '#38bdf8' : '#0284c7',
         tabBarInactiveTintColor: isDarkColorScheme ? '#94a3b8' : '#64748b',
+        tabBarItemStyle: {
+          paddingVertical: 2,
+          justifyContent: 'center',
+        },
         tabBarLabelStyle: {
           fontSize: 11,
+          lineHeight: 15,
           fontWeight: '600',
+          marginTop: 2,
         },
         tabBarStyle: isDesktopWeb
           ? { display: 'none' }
           : {
-              height: 58 + insets.bottom,
-              paddingTop: 6,
+              height: 64 + insets.bottom,
+              paddingTop: 4,
               paddingBottom: Math.max(insets.bottom, 6),
               backgroundColor: isDarkColorScheme ? 'hsl(240 6% 10%)' : 'hsl(0 0% 100%)',
               borderTopColor: isDarkColorScheme ? 'hsl(240 3.7% 20%)' : 'hsl(240 5.9% 90%)',
