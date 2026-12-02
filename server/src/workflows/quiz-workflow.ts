@@ -484,7 +484,14 @@ export async function executeCardGenAgentJob(
     }
 
     const existing = await db
-      .select({ front: flashcards.front, conceptName: flashcards.conceptName })
+      .select({
+        id: flashcards.id,
+        conceptName: flashcards.conceptName,
+        cardType: flashcards.cardType,
+        front: flashcards.front,
+        back: flashcards.back,
+        tagsJson: flashcards.tagsJson,
+      })
       .from(flashcards)
       .where(and(eq(flashcards.projectId, params.projectId), eq(flashcards.userId, params.userId)))
 
@@ -540,6 +547,16 @@ export async function executeCardGenAgentJob(
       chunks,
       profile,
       existingFronts: existing.map((e) => e.front),
+      existingCards: existing.map((e) => ({
+        id: e.id,
+        projectId: params.projectId,
+        projectTitle: project.title,
+        conceptName: e.conceptName,
+        cardType: e.cardType,
+        front: e.front,
+        back: e.back,
+        tags: JSON.parse(e.tagsJson || '[]') as string[],
+      })),
       existingConceptCounts,
       wrongQuestions: wrongRows.map((w) => ({
         conceptName: w.conceptName,

@@ -9,7 +9,7 @@ interface MarkdownImageMatch extends NearbyDocumentImage {
   charEnd: number;
 }
 
-const MAX_NEARBY_IMAGES = 4;
+const MAX_NEARBY_IMAGES = 10;
 const LOOKBACK_LINES = 4;
 const LOOKAHEAD_LINES = 6;
 const MAX_LOOKBACK_CHARS = 900;

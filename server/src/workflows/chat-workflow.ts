@@ -19,7 +19,7 @@ import {
 } from '../lib/assets.js'
 import { newId, nowIso } from '../lib/crypto.js'
 import { parseJsonStringArray } from '../lib/json.js'
-import { type AgentStepExecutor, type AiToolRunner, resolveUserAiTarget } from '../services/ai.js'
+import { type AgentStepExecutor, type AiToolRunner, type ExistingFlashcardItem, resolveUserAiTarget } from '../services/ai.js'
 import {
   aiFollowUpCardChat,
   aiFollowUpQuestionChat,
@@ -269,8 +269,20 @@ export async function executeChatAgentJob(
 
       const [docRows, cardRows] = await Promise.all([
         db.select({ projectId: documents.projectId }).from(documents).where(eq(documents.userId, params.userId)),
-        db.select({ id: flashcards.id, projectId: flashcards.projectId, front: flashcards.front }).from(flashcards).where(eq(flashcards.userId, params.userId)),
+        db
+          .select({
+            id: flashcards.id,
+            projectId: flashcards.projectId,
+            conceptName: flashcards.conceptName,
+            cardType: flashcards.cardType,
+            front: flashcards.front,
+            back: flashcards.back,
+            tagsJson: flashcards.tagsJson,
+          })
+          .from(flashcards)
+          .where(eq(flashcards.userId, params.userId)),
       ])
+      const projectTitleMap = new Map(userProjects.map((p) => [p.id, p.title]))
       const docCountByProject = new Map<string, number>()
       for (const d of docRows) docCountByProject.set(d.projectId, (docCountByProject.get(d.projectId) ?? 0) + 1)
       const cardCountByProject = new Map<string, number>()
@@ -287,6 +299,20 @@ export async function executeChatAgentJob(
         ? userProjects.find((p) => p.id === effectiveProjectId) ?? null
         : null
       const scopeProject = scopeProjectRow ? { id: scopeProjectRow.id, title: scopeProjectRow.title } : null
+
+      const searchableCards: ExistingFlashcardItem[] = cardRows
+        .filter((c) => !scopeProject || c.projectId === scopeProject.id)
+        .map((c) => ({
+          id: c.id,
+          projectId: c.projectId,
+          projectTitle: projectTitleMap.get(c.projectId),
+          conceptName: c.conceptName,
+          cardType: c.cardType,
+          front: c.front,
+          back: c.back,
+          tags: parseJsonStringArray(c.tagsJson),
+          status: 'added' as const,
+        }))
 
       const historyRows = await db
         .select()
@@ -359,6 +385,19 @@ export async function executeChatAgentJob(
                   const set = existingFrontsByProject.get(c.projectId) ?? new Set<string>()
                   set.add(c.front.trim().toLowerCase())
                   existingFrontsByProject.set(c.projectId, set)
+                  if ((!scopeProject || c.projectId === scopeProject.id) && !searchableCards.some((s) => s.id === c.id)) {
+                    searchableCards.push({
+                      id: c.id,
+                      projectId: c.projectId,
+                      projectTitle: c.projectTitle,
+                      conceptName: c.conceptName,
+                      cardType: c.cardType,
+                      front: c.front,
+                      back: c.back,
+                      tags: c.tags ?? [],
+                      status: 'pending',
+                    })
+                  }
                 }
               }
               const cardsBlock = prevCards
@@ -409,6 +448,7 @@ export async function executeChatAgentJob(
             })),
             contextChunks,
             knowledgeChunks,
+            existingCards: searchableCards,
             history: resolvedHistory,
             onCreateFlashcard: async (cardInput) => {
               if (userProjects.length === 0) {
@@ -498,6 +538,17 @@ export async function executeChatAgentJob(
                 status: 'pending',
               }
               pendingDraftsById.set(cardId, summary)
+              searchableCards.push({
+                id: cardId,
+                projectId: resolvedProj.id,
+                projectTitle: resolvedProj.title,
+                conceptName: summary.conceptName,
+                cardType: summary.cardType,
+                front: summary.front,
+                back: summary.back,
+                tags: summary.tags ?? [],
+                status: 'pending',
+              })
               createdCards.push(summary)
               return {
                 ok: true,
@@ -601,6 +652,20 @@ export async function executeChatAgentJob(
               if (!existing) {
                 pendingDraftsById.set(summary.id, summary)
               }
+              const searchableIdx = searchableCards.findIndex((s) => s.id === summary.id)
+              const updatedSearchItem = {
+                id: summary.id,
+                projectId: summary.projectId,
+                projectTitle: summary.projectTitle,
+                conceptName: summary.conceptName,
+                cardType: summary.cardType,
+                front: summary.front,
+                back: summary.back,
+                tags: summary.tags ?? [],
+                status: summary.status ?? ('added' as const),
+              }
+              if (searchableIdx >= 0) searchableCards[searchableIdx] = updatedSearchItem
+              else searchableCards.push(updatedSearchItem)
               const existingIdx = createdCards.findIndex((c) => c.id === summary.id)
               if (existingIdx >= 0) {
                 createdCards[existingIdx] = summary

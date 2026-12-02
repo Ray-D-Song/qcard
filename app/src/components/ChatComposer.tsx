@@ -24,6 +24,8 @@ export interface PendingChatImage {
   error?: string;
 }
 
+const MAX_CHAT_IMAGES = 10;
+
 /**
  * Manages temporary image uploads (picker + Web clipboard paste) for chat composers.
  */
@@ -32,13 +34,17 @@ export function useChatImageAttachments(
   uploadAsset: (file: UploadableFile) => Promise<{ asset: { url: string } }>
 ) {
   const [pendingImages, setPendingImages] = useState<PendingChatImage[]>([]);
+  const pendingImagesRef = useRef<PendingChatImage[]>([]);
+  pendingImagesRef.current = pendingImages;
   const uploadRef = useRef(uploadAsset);
   uploadRef.current = uploadAsset;
 
   const addImageFiles = useCallback(
     async (files: Array<{ file: UploadableFile; previewUri?: string }>) => {
       if (!supportsVision || files.length === 0) return;
-      for (const item of files.slice(0, 3)) {
+      const remaining = Math.max(0, MAX_CHAT_IMAGES - pendingImagesRef.current.length);
+      if (remaining === 0) return;
+      for (const item of files.slice(0, remaining)) {
         const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
         const fallbackPreview =
           item.previewUri ??

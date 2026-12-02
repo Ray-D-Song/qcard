@@ -53,4 +53,17 @@ describe('selection-images helpers', () => {
     ]);
     expect(hit).toEqual([{ url: '/api/projects/p1/assets/asset-jk', alt: 'JK 触发器' }]);
   });
+
+  test('preserves up to 10 nearby or DOM-selected images instead of stopping at 4', () => {
+    const imgs = Array.from({ length: 12 }, (_, idx) => ({
+      url: `/api/projects/p1/assets/fig-${idx + 1}`,
+      alt: `图${idx + 1}`,
+    }));
+    const sixDom = extractNearbyMarkdownImages('正文段落', '正文段落', imgs.slice(0, 6));
+    expect(sixDom).toHaveLength(6);
+
+    const cappedTen = extractNearbyMarkdownImages('正文段落', '正文段落', imgs);
+    expect(cappedTen).toHaveLength(10);
+    expect(cappedTen[9]?.url).toBe('/api/projects/p1/assets/fig-10');
+  });
 });

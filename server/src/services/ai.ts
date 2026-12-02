@@ -873,6 +873,129 @@ export interface KnowledgeChunkItem {
   projectTitle?: string
 }
 
+export interface ExistingFlashcardItem {
+  id: string
+  projectId?: string
+  projectTitle?: string
+  conceptName: string
+  cardType: 'basic' | 'cloze'
+  front: string
+  back: string
+  tags?: string[]
+  status?: 'pending' | 'added'
+}
+
+export function buildExistingFlashcardsTool(options?: {
+  includeProjectFilter?: boolean
+}): AgentToolDefinition {
+  return {
+    name: 'search_existing_flashcards',
+    description:
+      '查找当前项目或知识库中已有的 Anki 记忆卡（支持按关键词、知识点、卡片正反面或标签搜索；不传关键词则按知识点汇总并返回已有卡片样本）。制卡前先查询可避免重复制卡，也可查询 cardId 供修改使用。',
+    parameters: {
+      type: 'object',
+      properties: {
+        keyword: {
+          type: 'string',
+          description: '可选检索关键词（匹配知识点名称、卡片正反面或标签，可用空格分隔多个词）',
+        },
+        conceptName: {
+          type: 'string',
+          description: '可选按知识点名称筛选（包含匹配）',
+        },
+        ...(options?.includeProjectFilter
+          ? {
+              projectId: {
+                type: 'string',
+                description: '可选按目标项目 ID 筛选（全局模式下使用）',
+              },
+            }
+          : {}),
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 20,
+          description: '返回卡片条数上限（默认 12，最多 20）',
+        },
+      },
+      required: [],
+    },
+  }
+}
+
+export function executeExistingFlashcardTool(
+  name: string,
+  args: Record<string, unknown>,
+  cards: ExistingFlashcardItem[]
+): { handled: boolean; resultText: string; logSummary?: string } {
+  if (name !== 'search_existing_flashcards') {
+    return { handled: false, resultText: '' }
+  }
+
+  const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : ''
+  const conceptFilter = typeof args.conceptName === 'string' ? args.conceptName.trim().toLowerCase() : ''
+  const keywordRaw = typeof args.keyword === 'string' ? args.keyword.trim().toLowerCase() : ''
+  const tokens = keywordRaw
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+  const rawLimit = Number(args.limit)
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(20, Math.round(rawLimit))) : 12
+
+  const scoped = projectId ? cards.filter((c) => c.projectId === projectId) : cards
+  const conceptCounts = new Map<string, number>()
+  for (const c of scoped) {
+    const key = c.conceptName.trim() || '未分类'
+    conceptCounts.set(key, (conceptCounts.get(key) ?? 0) + 1)
+  }
+  const conceptSummary = Array.from(conceptCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 25)
+    .map(([conceptName, count]) => ({ conceptName, count }))
+
+  const scored = scoped
+    .map((c) => {
+      if (conceptFilter && !c.conceptName.toLowerCase().includes(conceptFilter)) {
+        return null
+      }
+      if (tokens.length === 0) {
+        return { card: c, score: 1 }
+      }
+      const haystack = [c.conceptName, c.front, c.back, ...(c.tags ?? [])].join(' ').toLowerCase()
+      let score = 0
+      if (keywordRaw && haystack.includes(keywordRaw)) score += 3
+      for (const tok of tokens) {
+        if (haystack.includes(tok)) score += 1
+      }
+      return score > 0 ? { card: c, score } : null
+    })
+    .filter((item): item is { card: ExistingFlashcardItem; score: number } => item !== null)
+    .sort((a, b) => b.score - a.score)
+
+  const matchedCards = scored.slice(0, limit).map(({ card }) => ({
+    id: card.id,
+    ...(card.projectId ? { projectId: card.projectId } : {}),
+    ...(card.projectTitle ? { projectTitle: card.projectTitle } : {}),
+    conceptName: card.conceptName,
+    cardType: card.cardType,
+    front: card.front.slice(0, 260),
+    back: card.back.slice(0, 220),
+    ...(card.tags?.length ? { tags: card.tags } : {}),
+    ...(card.status ? { status: card.status } : {}),
+  }))
+
+  return {
+    handled: true,
+    resultText: JSON.stringify({
+      totalCardsInScope: scoped.length,
+      totalMatched: scored.length,
+      conceptSummary,
+      cards: matchedCards,
+    }),
+    logSummary: `检索已有卡片${keywordRaw ? `「${keywordRaw}」` : ''}命中 ${scored.length} / ${scoped.length} 张`,
+  }
+}
+
 export function buildKnowledgeTools(): AgentToolDefinition[] {
   return [
     {
@@ -2291,6 +2414,7 @@ export async function aiGenerateFlashcards(options: {
   chunks: KnowledgeChunkItem[]
   profile: MemoryProfileData | null
   existingFronts: string[]
+  existingCards?: ExistingFlashcardItem[]
   existingConceptCounts?: Record<string, number>
   wrongQuestions?: Array<{ conceptName: string; prompt: string; gradingNote: string }>
   onPlanDecided?: (plannedCount: number, rationale: string) => Promise<void>
@@ -2355,8 +2479,19 @@ export async function aiGenerateFlashcards(options: {
 
   await options.onLogUpdate?.(logs)
 
+  const liveExistingCards: ExistingFlashcardItem[] = options.existingCards
+    ? [...options.existingCards]
+    : options.existingFronts.map((front, idx) => ({
+        id: `existing-${idx}`,
+        conceptName: '',
+        cardType: 'basic',
+        front,
+        back: '',
+      }))
+
   const tools: AgentToolDefinition[] = [
     ...buildKnowledgeTools(),
+    buildExistingFlashcardsTool(),
     {
       name: 'plan_flashcards',
       description:
@@ -2427,7 +2562,7 @@ export async function aiGenerateFlashcards(options: {
       role: 'system',
       content: `你是 QCard 的自主 Anki 制卡 Agent（遵循最小信息原则与原子化制卡原则）。
 请严格通过调用工具完成任务，不要直接输出 JSON：
-1. 先调用 list_knowledge_sections 与 read_knowledge_chunks 阅读薄弱知识点、错题对应的原文与配图。
+1. 先调用 list_knowledge_sections、read_knowledge_chunks 与 search_existing_flashcards 阅读薄弱知识点/错题对应的原文与配图，并核对对应知识点已有卡片，避免重复制卡。
 2. **先调用 plan_flashcards 自主决定本次最适合生成的卡片数量（1~40 张）**：
    - 低掌握度（<70%）或存在误区/近期做错、且目前已有卡片较少的知识点：每个重点/易错点建议规划 2~3 张原子化卡片；
    - 掌握较好或已有充足卡片覆盖的知识点：避免重复刷卡，仅针对缺口补充或跳过；
@@ -2485,6 +2620,13 @@ ${wrongLines ? `近期答错/待加强题目：\n${wrongLines}\n` : ''}各知识
         continue
       }
 
+      const cardSearchRes = executeExistingFlashcardTool(tc.name, tc.arguments, liveExistingCards)
+      if (cardSearchRes.handled) {
+        if (cardSearchRes.logSummary) exploreLogs.push(cardSearchRes.logSummary)
+        toolOutputs.push({ id: tc.id, name: tc.name, output: cardSearchRes.resultText })
+        continue
+      }
+
       if (tc.name === 'plan_flashcards') {
         const parsed = PlanFlashcardsArgsSchema.safeParse(tc.arguments)
         if (parsed.success) {
@@ -2539,6 +2681,14 @@ ${wrongLines ? `近期答错/待加强题目：\n${wrongLines}\n` : ''}各知识
         if (parsed.success) {
           const idx = cards.length
           cards.push(parsed.data)
+          liveExistingCards.push({
+            id: `draft-${idx}`,
+            conceptName: parsed.data.conceptName,
+            cardType: parsed.data.cardType,
+            front: parsed.data.front,
+            back: parsed.data.back,
+            tags: parsed.data.tags,
+          })
           await options.onCardCreated?.(parsed.data, idx)
           toolOutputs.push({
             id: tc.id,

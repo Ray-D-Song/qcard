@@ -301,7 +301,7 @@ export const QuestionFollowUpMessageSchema = z
   .object({
     role: z.enum(['user', 'assistant']),
     content: z.string().max(8000).default(''),
-    images: z.array(z.string().min(1).max(300)).max(6).optional(),
+    images: z.array(z.string().min(1).max(300)).max(10).optional(),
   })
   .refine((m) => m.content.trim().length > 0 || (m.images && m.images.length > 0), {
     message: '消息内容和图片不能同时为空',

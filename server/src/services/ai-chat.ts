@@ -8,12 +8,15 @@ import {
   type AiStreamProgress,
   type AiToolRunner,
   CreateFlashcardArgsSchema,
+  type ExistingFlashcardItem,
   type KnowledgeChunkItem,
   type ResolvedAiTarget,
   UpdateFlashcardArgsSchema,
   appendAssistantAndToolMessages,
+  buildExistingFlashcardsTool,
   buildKnowledgeTools,
   defaultAiToolRunner,
+  executeExistingFlashcardTool,
   executeKnowledgeTool,
   parseToolArgs,
 } from './ai.js'
@@ -701,6 +704,7 @@ export async function aiGeneralKnowledgeChat(options: {
   projects: Array<{ id: string; title: string; documentCount: number; cardCount: number }>
   contextChunks: KnowledgeChunkItem[]
   knowledgeChunks?: KnowledgeChunkItem[]
+  existingCards?: ExistingFlashcardItem[]
   history: Array<{
     role: 'user' | 'assistant'
     content: string
@@ -739,6 +743,7 @@ ${projectListText}
 ${excerpt ? `与当前问题最相关的知识库摘录：\n${excerpt}\n` : ''}核心规范：
 1. **严格依据参考资料**：优先对照知识库原文中的定义、结论与推导逻辑回答；${hasKnowledge ? '若上方摘录不足或涉及新概念/跨章节细节，请主动调用 search_knowledge、read_knowledge_chunks 或 list_knowledge_sections 查阅原文后再回答；若资料未提及则如实注明。' : '当前范围内暂无上传文档，若资料未涵盖请明确说明。'}
 2. **动态制作与修改 Anki 记忆卡**：
+   - 在决定新建或查重卡片前，可随时调用 search_existing_flashcards 检索目标项目或知识库中已有的卡片（支持按关键词或知识点筛选，也能获取 cardId 供修改），避免重复制作或与现有卡片冲突。
    - 当用户要求制作记忆卡/Anki 卡/抽认卡、整理知识点成卡或对错题做卡（含划词摘录制卡）时，请根据知识点密度与信息量自主决定最合理的卡片数量（遵循最小信息与原子化原则），直接调用 create_flashcard 工具生成卡片（支持同轮或连续创建多张）。
    - ${options.scopeProject ? `默认归属当前项目「${options.scopeProject.title}」（projectId: ${options.scopeProject.id}）。` : '处于全局知识库模式时，请根据检索命中的参考资料所属 projectId 或用户指定的项目填写 projectId（若存在多个项目且无法判断归属，先向用户确认目标项目）。'}
    - 生成的新卡片会先作为待确认卡片展示给用户，由用户手动点击「确认添加」后正式加入卡片库；在用户追问修改、精简、补充推导/例子、调整挖空或改换题型时，请直接根据历史记录中的 cardId 调用 update_flashcard 更新原卡片，不要重复新建相同卡片（仅当用户明确要求拆卡或新增卡片时再调用 create_flashcard）。
@@ -755,10 +760,15 @@ ${excerpt ? `与当前问题最相关的知识库摘录：\n${excerpt}\n` : ''}�
     history: options.history,
     knowledgeChunks: options.knowledgeChunks,
     extraTools: [
+      buildExistingFlashcardsTool({ includeProjectFilter: !options.scopeProject }),
       buildInteractiveFlashcardTool(),
       ...(options.onUpdateFlashcard ? [buildInteractiveUpdateFlashcardTool()] : []),
     ],
     onToolCall: async (name, args) => {
+      const cardSearchRes = executeExistingFlashcardTool(name, args, options.existingCards ?? [])
+      if (cardSearchRes.handled) {
+        return cardSearchRes
+      }
       if (name === 'create_flashcard') {
         const parsed = CreateFlashcardArgsSchema.extend({
           projectId: z.string().optional(),

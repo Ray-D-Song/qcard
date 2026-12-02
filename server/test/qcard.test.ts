@@ -3230,6 +3230,7 @@ describe('QCard POC End-to-End', () => {
     expect(globalDone?.createdCards[0]?.conceptName).toBe('泰勒展开余项')
     expect(globalDone?.createdCards[0]?.status).toBe('pending')
     expect(capturedScopes[0]?.toolNames).toContain('create_flashcard')
+    expect(capturedScopes[0]?.toolNames).toContain('search_existing_flashcards')
     expect(capturedScopes[0]?.sectionResult).toContain('项目：数电')
     expect(capturedScopes[0]?.sectionResult).toContain('项目：高数')
 
@@ -3525,5 +3526,131 @@ describe('QCard POC End-to-End', () => {
       }),
     })
     expect(projAssetAllowed.status).toBe(202)
+  })
+
+  it('allows up to 10 images per message (rejects 11) and exposes search_existing_flashcards to card-making agents', async () => {
+    let searchToolOutput = ''
+    const searchAgentRunner: AiToolRunner = {
+      async runTurn(_target, messages, tools) {
+        const sys = contentToString(messages[0]?.content as string | AgentContentPart[] | undefined)
+        const last = messages[messages.length - 1]
+        if (sys.includes('学习问答与制卡助手')) {
+          if (last?.role === 'user') {
+            expect(tools.some((t) => t.name === 'search_existing_flashcards')).toBe(true)
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                {
+                  id: 'tc-search-cards',
+                  name: 'search_existing_flashcards',
+                  arguments: { keyword: '电路图' },
+                },
+              ],
+            }
+          }
+          if (last?.role === 'tool' && last.name === 'search_existing_flashcards') {
+            searchToolOutput = contentToString(last.content)
+            return {
+              assistantText: '已检索到已有卡片，避免重复制卡。',
+              reasoningSnippet: '核对了已有卡片库',
+              toolCalls: [],
+            }
+          }
+        }
+        return { assistantText: 'ok', reasoningSnippet: '', toolCalls: [] }
+      },
+    }
+
+    const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
+    const app = createApp(deps, { aiRunner: searchAgentRunner })
+
+    const reg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'limit10@example.com', name: 'LimitUser', password: 'password123' }),
+    })
+    const cookie = extractCookie(reg)
+
+    const proj = (
+      (await (
+        await app.request('/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie },
+          body: JSON.stringify({ title: '数电实验' }),
+        })
+      ).json()) as { project: { id: string } }
+    ).project
+
+    const tRes = await app.request('/api/chat/threads', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ projectId: proj.id }),
+    })
+    const { thread } = (await tRes.json()) as { thread: { id: string } }
+
+    // Seed an existing card first via a quick card creation in flashcards table
+    await deps.db.insert((await import('../src/db/schema.js')).flashcards).values({
+      id: 'seed-card-1',
+      projectId: proj.id,
+      userId: (await (await app.request('/api/auth/me', { headers: { Cookie: cookie } })).json() as { user: { id: string } }).user.id,
+      conceptName: '触发器电路图',
+      cardType: 'basic',
+      front: '双 JK 触发器电路图的关键特征是什么？',
+      back: '两片 JK 共用时钟 CP。',
+      tagsJson: '["数电"]',
+      dueAt: new Date().toISOString(),
+      stability: 0,
+      difficulty: 0,
+      elapsedDays: 0,
+      scheduledDays: 0,
+      reps: 0,
+      lapses: 0,
+      state: 0,
+      lastReviewAt: null,
+      suspended: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    })
+
+    // 11 images -> rejected by schema (max 10)
+    const elevenImgs = Array.from({ length: 11 }, (_, i) => `/api/projects/${proj.id}/assets/fig-${i + 1}`)
+    const overLimit = await app.request(`/api/chat/threads/${thread.id}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        projectId: proj.id,
+        messages: [{ role: 'user', content: '附带11张图', images: elevenImgs }],
+      }),
+    })
+    expect(overLimit.status).toBe(400)
+
+    // 10 images -> accepted (202) and agent successfully queries existing cards via search_existing_flashcards
+    const tenImgs = elevenImgs.slice(0, 10)
+    const okTen = await app.request(`/api/chat/threads/${thread.id}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        projectId: proj.id,
+        messages: [{ role: 'user', content: '附带10张图先查已有卡片', images: tenImgs }],
+      }),
+    })
+    expect(okTen.status).toBe(202)
+    const okBody = (await okTen.json()) as { assistantMessage: { id: string } }
+
+    let doneStatus = ''
+    for (let i = 0; i < 40; i++) {
+      const mRes = await app.request(`/api/chat/threads/${thread.id}/messages`, { headers: { Cookie: cookie } })
+      const body = (await mRes.json()) as { messages: Array<{ id: string; status: string }> }
+      const hit = body.messages.find((m) => m.id === okBody.assistantMessage.id)
+      if (hit?.status === 'completed') {
+        doneStatus = hit.status
+        break
+      }
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    expect(doneStatus).toBe('completed')
+    expect(searchToolOutput).toContain('seed-card-1')
+    expect(searchToolOutput).toContain('触发器电路图')
   })
 })

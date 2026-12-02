@@ -32,7 +32,7 @@ export function base64ToBytes(base64: string): Uint8Array {
   return bytes
 }
 
-export function normalizeProjectImageUrls(projectId: string, urls?: string[], maxCount = 6): string[] {
+export function normalizeProjectImageUrls(projectId: string, urls?: string[], maxCount = 10): string[] {
   if (!Array.isArray(urls)) return []
   const prefix = `/api/projects/${projectId}/assets/`
   return Array.from(
@@ -145,7 +145,7 @@ export async function resolveProjectImagesToDataUris(options: {
   return results
 }
 
-export function normalizeChatImageUrls(urls?: string[], maxCount = 6): string[] {
+export function normalizeChatImageUrls(urls?: string[], maxCount = 10): string[] {
   if (!Array.isArray(urls)) return []
   return Array.from(
     new Set(
