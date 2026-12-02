@@ -2625,6 +2625,18 @@ describe('QCard POC End-to-End', () => {
     })
     expect(r1.status).toBe(200)
 
+    // Rating=1 (Again / 不会) keeps card due across due endpoints and project dueCount
+    const dueAfterAgain = await app.request('/api/cards/due', { headers: { Cookie: cookie1 } })
+    expect(((await dueAfterAgain.json()) as { cards: unknown[] }).cards).toHaveLength(1)
+    const projDueAfterAgain = await app.request(`/api/projects/${project.id}/cards/due`, {
+      headers: { Cookie: cookie1 },
+    })
+    expect(((await projDueAfterAgain.json()) as { cards: unknown[] }).cards).toHaveLength(1)
+    const projsAfterAgain = (await (
+      await app.request('/api/projects', { headers: { Cookie: cookie1 } })
+    ).json()) as { projects: Array<{ id: string; dueCount: number }> }
+    expect(projsAfterAgain.projects.find((p) => p.id === project.id)?.dueCount).toBe(1)
+
     const r2 = await app.request(`/api/cards/${cardId}/review`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie1 },

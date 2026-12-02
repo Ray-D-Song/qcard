@@ -9,7 +9,7 @@ import {
   type ReviewHistorySummary,
   type ReviewRating,
 } from '@qcard/shared'
-import { and, asc, desc, eq, inArray, lte, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import type { AppVariables, QCardDb } from '../adapters/types.js'
@@ -35,7 +35,7 @@ import {
 } from '../services/ai.js'
 import { executeCardGenAgentJob, executeChatAgentJob } from '../workflows/quiz-workflow.js'
 import { buildApkgBinary } from '../services/apkg.js'
-import { previewIntervals, scheduleReview } from '../services/fsrs.js'
+import { buildDueFlashcardCondition, previewIntervals, scheduleReview } from '../services/fsrs.js'
 
 const UpdateCardSchema = z.object({
   front: z.string().min(1).optional(),
@@ -266,7 +266,11 @@ export function createCardRoutes(aiRunner?: AiToolRunner) {
 
     const cond = includeAll
       ? and(eq(flashcards.userId, user.id), eq(flashcards.suspended, false))
-      : and(eq(flashcards.userId, user.id), eq(flashcards.suspended, false), lte(flashcards.dueAt, now))
+      : and(
+          eq(flashcards.userId, user.id),
+          eq(flashcards.suspended, false),
+          buildDueFlashcardCondition(now)
+        )
 
     const rows = await db
       .select()
@@ -305,7 +309,7 @@ export function createCardRoutes(aiRunner?: AiToolRunner) {
           eq(flashcards.projectId, projectId),
           eq(flashcards.userId, user.id),
           eq(flashcards.suspended, false),
-          lte(flashcards.dueAt, now)
+          buildDueFlashcardCondition(now)
         )
 
     const rows = await db

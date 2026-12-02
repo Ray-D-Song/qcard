@@ -249,7 +249,7 @@ export function ReviewPage() {
     setSubmitting(true);
     try {
       const durationMs = Math.max(0, Date.now() - cardShownAt);
-      await api.reviewCard(current.id, rating, durationMs, {
+      const res = await api.reviewCard(current.id, rating, durationMs, {
         reviewMode: evaluation ? 'ai_eval' : mode,
         ...(evaluation
           ? {
@@ -260,7 +260,19 @@ export function ReviewPage() {
           : {}),
       });
       setQueue((prev) => {
-        const next = prev.slice(1);
+        const rest = prev.slice(1);
+        let next: FlashcardItem[];
+        if (rating === 1) {
+          // Cards rated Again stay active in the session so remaining count waits for recall.
+          const updatedCard: FlashcardItem = {
+            ...res.card,
+            chatMessageCount: current.chatMessageCount ?? res.card.chatMessageCount,
+          };
+          const insertAt = Math.min(rest.length, 3);
+          next = [...rest.slice(0, insertAt), updatedCard, ...rest.slice(insertAt)];
+        } else {
+          next = rest;
+        }
         setCached(cacheKey, next);
         return next;
       });

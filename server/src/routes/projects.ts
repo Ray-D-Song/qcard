@@ -1,8 +1,9 @@
 import { zValidator } from '@hono/zod-validator'
 import { CreateProjectInputSchema, SUPPORTED_UPLOAD_EXTENSIONS } from '@qcard/shared'
-import { and, desc, eq, inArray, lte, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import type { AppVariables, QCardDb, StorageAdapter, SystemAiConfig } from '../adapters/types.js'
+import { buildDueFlashcardCondition } from '../services/fsrs.js'
 import {
   documentChunks,
   documents,
@@ -140,7 +141,7 @@ projectRoutes.get('/', async (c) => {
             eq(flashcards.projectId, project.id),
             eq(flashcards.userId, user.id),
             eq(flashcards.suspended, false),
-            lte(flashcards.dueAt, now)
+            buildDueFlashcardCondition(now)
           )
         )
 
@@ -249,7 +250,7 @@ projectRoutes.get('/:projectId', async (c) => {
         eq(flashcards.projectId, projectId),
         eq(flashcards.userId, user.id),
         eq(flashcards.suspended, false),
-        lte(flashcards.dueAt, nowIso())
+        buildDueFlashcardCondition(nowIso())
       )
     )
 

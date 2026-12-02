@@ -1,5 +1,23 @@
 import type { ReviewRating } from '@qcard/shared'
+import { type SQL, inArray, lte, or, sql } from 'drizzle-orm'
 import { type Card, type Grade, Rating, type State, createEmptyCard, fsrs } from 'ts-fsrs'
+import { flashcards } from '../db/schema.js'
+
+/**
+ * Matches flashcards currently due for review, keeping cards whose most recent
+ * review rating is Again (1) in Learning/Relearning active across page reloads.
+ */
+export function buildDueFlashcardCondition(nowIsoStr: string): SQL {
+  return or(
+    lte(flashcards.dueAt, nowIsoStr),
+    sql`(${inArray(flashcards.state, [1, 3])} AND (
+      SELECT rl.rating FROM review_logs rl
+      WHERE rl.card_id = ${flashcards.id}
+      ORDER BY rl.reviewed_at DESC, rl.rowid DESC
+      LIMIT 1
+    ) = 1)`
+  )!
+}
 
 const scheduler = fsrs({
   enable_fuzz: true,
