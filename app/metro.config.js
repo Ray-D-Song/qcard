@@ -5,16 +5,22 @@ const {
   wrapWithReanimatedMetroConfig,
 } = require('react-native-reanimated/metro-config');
 
+const monorepoRoot = path.resolve(__dirname, '..');
 const defaultConfig = getDefaultConfig(__dirname);
 const { assetExts, sourceExts } = defaultConfig.resolver;
 
 const config = mergeConfig(defaultConfig, {
+  watchFolders: [monorepoRoot],
   transformer: {
     babelTransformerPath: require.resolve(
       'react-native-svg-transformer/react-native'
     ),
   },
   resolver: {
+    nodeModulesPaths: [
+      path.resolve(__dirname, 'node_modules'),
+      path.resolve(monorepoRoot, 'node_modules'),
+    ],
     extraNodeModules: {
       '~': path.resolve(__dirname, 'src/'),
     },
@@ -23,4 +29,6 @@ const config = mergeConfig(defaultConfig, {
   },
 });
 
-module.exports = wrapWithReanimatedMetroConfig(withNativeWind(config, { input: './global.css' }))
+module.exports = wrapWithReanimatedMetroConfig(
+  withNativeWind(config, { input: './global.css' })
+);

@@ -1,114 +1,133 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { type AuthCapabilities, type UserInfo, api } from '~/lib/api';
+import {
+  getServerUrl,
+  getStoredAuthHint,
+  hydrateClientConfig,
+  setAuthToken,
+  setServerUrl,
+  setStoredAuthHint,
+} from '~/lib/server-config';
 
-interface User {
-  id: string;
-  username: string;
-  name?: string;
+interface AuthHintPayload {
+  user: UserInfo;
+  capabilities: AuthCapabilities;
 }
 
-interface AuthContextType {
-  user: User | null;
+interface AuthContextValue {
+  user: UserInfo | null;
+  capabilities: AuthCapabilities;
   isLoading: boolean;
-  login: (username: string, password: string) => Promise<boolean>;
-  logout: () => Promise<void>;
   isAuthenticated: boolean;
+  serverUrl: string;
+  updateServerUrl: (nextUrl: string) => Promise<string>;
+  completeAuth: (user: UserInfo, token?: string | null) => Promise<void>;
+  refresh: () => Promise<void>;
+  logout: () => Promise<void>;
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+const DEFAULT_CAPABILITIES: AuthCapabilities = {
+  hasCloudflareAiBinding: false,
+  hasSystemOpenAi: false,
+  supportsVision: false,
+  systemSupportsVision: false,
+};
 
-const AUTH_TOKEN_KEY = '@auth_token';
-const USER_DATA_KEY = '@user_data';
+const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<UserInfo | null>(null);
+  const [capabilities, setCapabilities] = useState<AuthCapabilities>(DEFAULT_CAPABILITIES);
   const [isLoading, setIsLoading] = useState(true);
+  const [serverUrlState, setServerUrlState] = useState<string>(getServerUrl());
 
-  useEffect(() => {
-    checkAuthStatus();
-  }, []);
-
-  const checkAuthStatus = async () => {
+  const refresh = useCallback(async () => {
     try {
-      const [token, userData] = await Promise.all([
-        AsyncStorage.getItem(AUTH_TOKEN_KEY),
-        AsyncStorage.getItem(USER_DATA_KEY)
-      ]);
-
-      if (token && userData) {
-        setUser(JSON.parse(userData));
-      }
-    } catch (error) {
-      console.error('Error checking auth status:', error);
+      const res = await api.me();
+      setUser((prev) => (JSON.stringify(prev) === JSON.stringify(res.user) ? prev : res.user));
+      setCapabilities((prev) =>
+        JSON.stringify(prev) === JSON.stringify(res.capabilities) ? prev : res.capabilities
+      );
+      await setStoredAuthHint<AuthHintPayload>({ user: res.user, capabilities: res.capabilities });
+    } catch {
+      await Promise.all([setAuthToken(null), setStoredAuthHint(null)]);
+      setUser(null);
+      setCapabilities(DEFAULT_CAPABILITIES);
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
-  const login = async (username: string, password: string): Promise<boolean> => {
-    try {
-      // TODO: Replace with actual API call
-      // Simulate API call
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      
-      // Mock successful login
-      if (username && password) {
-        const mockUser: User = {
-          id: '1',
-          username: username,
-          name: username
-        };
-        
-        const mockToken = 'mock_jwt_token';
-        
-        await Promise.all([
-          AsyncStorage.setItem(AUTH_TOKEN_KEY, mockToken),
-          AsyncStorage.setItem(USER_DATA_KEY, JSON.stringify(mockUser))
-        ]);
-        
-        setUser(mockUser);
-        return true;
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      await hydrateClientConfig();
+      if (!active) return;
+      setServerUrlState(getServerUrl());
+      const hint = await getStoredAuthHint<AuthHintPayload>();
+      if (hint && active) {
+        setUser(hint.user);
+        setCapabilities({ ...DEFAULT_CAPABILITIES, ...hint.capabilities });
+        setIsLoading(false);
       }
-      
-      return false;
-    } catch (error) {
-      console.error('Login error:', error);
-      return false;
-    }
-  };
+      await refresh();
+    })();
+    return () => {
+      active = false;
+    };
+  }, [refresh]);
 
-  const logout = async (): Promise<void> => {
+  const completeAuth = useCallback(
+    async (nextUser: UserInfo, token?: string | null) => {
+      if (token) {
+        await setAuthToken(token);
+      }
+      setUser(nextUser);
+      await refresh();
+    },
+    [refresh]
+  );
+
+  const updateServerUrl = useCallback(async (nextUrl: string) => {
+    const normalized = await setServerUrl(nextUrl);
+    setServerUrlState(normalized);
+    return normalized;
+  }, []);
+
+  const logout = useCallback(async () => {
     try {
-      await Promise.all([
-        AsyncStorage.removeItem(AUTH_TOKEN_KEY),
-        AsyncStorage.removeItem(USER_DATA_KEY)
-      ]);
-      
-      setUser(null);
-    } catch (error) {
-      console.error('Logout error:', error);
+      await api.logout();
+    } catch {
+      // Ignore network errors when signing out locally
     }
-  };
-
-  const value: AuthContextType = {
-    user,
-    isLoading,
-    login,
-    logout,
-    isAuthenticated: !!user
-  };
+    await Promise.all([setAuthToken(null), setStoredAuthHint(null)]);
+    setUser(null);
+    setCapabilities(DEFAULT_CAPABILITIES);
+  }, []);
 
   return (
-    <AuthContext.Provider value={value}>
+    <AuthContext.Provider
+      value={{
+        user,
+        capabilities,
+        isLoading,
+        isAuthenticated: Boolean(user),
+        serverUrl: serverUrlState,
+        updateServerUrl,
+        completeAuth,
+        refresh,
+        logout,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );
 }
 
-export function useAuth(): AuthContextType {
-  const context = useContext(AuthContext);
-  if (context === undefined) {
-    throw new Error('useAuth must be used within an AuthProvider');
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error('useAuth must be used within AuthProvider');
   }
-  return context;
+  return ctx;
 }

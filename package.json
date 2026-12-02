@@ -3,15 +3,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "pnpm --parallel --filter server --filter web dev",
+    "dev": "pnpm --parallel --filter server --filter @qcard/app dev:web",
     "dev:server": "pnpm --filter server dev",
-    "dev:web": "pnpm --filter web dev",
+    "dev:web": "pnpm --filter @qcard/app dev:web",
     "dev:worker": "pnpm --filter server dev:worker",
     "build": "pnpm build:node",
-    "build:cf": "pnpm --filter @qcard/shared build && pnpm --filter web build && pnpm --filter server build:cf",
-    "build:node": "pnpm --filter @qcard/shared build && pnpm --filter web build && pnpm --filter server build:node",
+    "build:cf": "pnpm --filter @qcard/shared build && pnpm --filter @qcard/app build:web && pnpm --filter server build:cf",
+    "build:node": "pnpm --filter @qcard/shared build && pnpm --filter @qcard/app build:web && pnpm --filter server build:node",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm --filter server test"
+    "test": "pnpm --filter server test && pnpm --filter @qcard/app test"
   },
   "devDependencies": {
     "typescript": "^5.8.3"

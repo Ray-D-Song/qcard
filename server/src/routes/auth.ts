@@ -129,7 +129,7 @@ authRoutes.post('/register', zValidator('json', RegisterInputSchema), async (c) 
     return c.json({ error: '注册失败，请重试' }, 500)
   }
 
-  await issueAuthCookie(c, created.id)
+  const token = await issueAuthCookie(c, created.id)
   return c.json({
     user: {
       id: created.id,
@@ -139,6 +139,7 @@ authRoutes.post('/register', zValidator('json', RegisterInputSchema), async (c) 
       aiConfig: null,
       createdAt: created.createdAt,
     },
+    token,
   }, 201)
 })
 
@@ -157,7 +158,7 @@ authRoutes.post('/login', zValidator('json', LoginInputSchema), async (c) => {
     return c.json({ error: '邮箱或密码错误' }, 401)
   }
 
-  await issueAuthCookie(c, user.id)
+  const token = await issueAuthCookie(c, user.id)
 
   return c.json({
     user: {
@@ -168,6 +169,7 @@ authRoutes.post('/login', zValidator('json', LoginInputSchema), async (c) => {
       aiConfig: formatPublicAiConfig(user.aiConfigJson),
       createdAt: user.createdAt,
     },
+    token,
   })
 })
 

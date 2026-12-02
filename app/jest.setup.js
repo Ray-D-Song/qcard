@@ -17,3 +17,39 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   removeItem: jest.fn(() => Promise.resolve()),
   clear: jest.fn(() => Promise.resolve()),
 }));
+
+jest.mock('react-native-enriched-markdown', () => ({
+  EnrichedMarkdownText: () => null,
+}));
+
+jest.mock('@react-native-documents/picker', () => ({
+  pick: jest.fn(() => Promise.resolve([])),
+  types: { allFiles: '*/*' },
+  errorCodes: { OPERATION_CANCELED: 'OPERATION_CANCELED' },
+  isErrorWithCode: () => false,
+}));
+
+jest.mock('react-native-image-picker', () => ({
+  launchCamera: jest.fn(() => Promise.resolve({ didCancel: true })),
+  launchImageLibrary: jest.fn(() => Promise.resolve({ didCancel: true })),
+}));
+
+jest.mock('react-native-blob-util', () => ({
+  fs: {
+    dirs: { CacheDir: '/tmp' },
+    writeFile: jest.fn(() => Promise.resolve()),
+  },
+  config: jest.fn(() => ({
+    fetch: jest.fn(() => Promise.resolve({ info: () => ({ status: 200 }) })),
+  })),
+}));
+
+if (typeof global.fetch === 'undefined') {
+  global.fetch = jest.fn(() =>
+    Promise.resolve({
+      ok: false,
+      status: 401,
+      json: async () => ({ error: 'Unauthorized' }),
+    })
+  );
+}

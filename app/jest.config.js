@@ -1,3 +1,8 @@
+const path = require('node:path');
+
+const reactDir = path.dirname(require.resolve('react/package.json'));
+const reactDomDir = path.dirname(require.resolve('react-dom/package.json'));
+
 module.exports = {
   preset: '@react-native/jest-preset',
   setupFiles: ['./jest.setup.js'],
@@ -6,6 +11,8 @@ module.exports = {
   },
   moduleNameMapper: {
     '^~/(.*)$': '<rootDir>/src/$1',
+    '^react$': reactDir,
+    '^react-dom$': reactDomDir,
     '\\.css$': '<rootDir>/__mocks__/styleMock.js',
   },
   transformIgnorePatterns: [

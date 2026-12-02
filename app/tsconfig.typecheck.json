@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "~/*": ["./src/*"],
+      "react-native": ["./node_modules/react-native/types_generated/index.d.ts"]
+    }
+  }
+}

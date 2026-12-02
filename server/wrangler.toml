@@ -4,7 +4,7 @@ compatibility_date = "2026-01-01"
 compatibility_flags = ["nodejs_compat"]
 
 [assets]
-directory = "../web/dist"
+directory = "../app/dist/web"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 

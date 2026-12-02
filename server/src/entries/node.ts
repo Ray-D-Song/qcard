@@ -19,7 +19,7 @@ const deps = createNodeDeps()
 const app = createApp(deps)
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
-const webDistDir = resolve(currentDir, '../../../web/dist')
+const webDistDir = resolve(currentDir, '../../../app/dist/web')
 
 if (existsSync(webDistDir)) {
   app.use('/*', serveStatic({ root: webDistDir }))

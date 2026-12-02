@@ -1,0 +1,378 @@
+import {
+  CLOUDFLARE_AI_PRESETS,
+  CLOUDFLARE_AUX_AI_PRESETS,
+  DEFAULT_CF_AI_MODEL,
+  DEFAULT_CF_AUX_MODEL,
+} from '@qcard/shared';
+import React, { useEffect, useState } from 'react';
+import { Platform, Pressable, ScrollView, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { CheckCircle2, Cpu, Eye, Globe, LogOut, Moon, Sun, User } from 'lucide-react-native';
+import { OpenAiCompatibleFields } from '~/components/OpenAiCompatibleFields';
+import { VisionCapabilityRow, useCfModelVision } from '~/components/VisionCapabilityRow';
+import { Badge } from '~/components/ui/badge';
+import { Button } from '~/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '~/components/ui/card';
+import { Input } from '~/components/ui/input';
+import { Switch } from '~/components/ui/switch';
+import { Text } from '~/components/ui/text';
+import { useAuth } from '~/hooks/useAuth';
+import { useColorScheme } from '~/hooks/useColorScheme';
+import { api } from '~/lib/api';
+import { DEFAULT_NATIVE_SERVER_URL } from '~/lib/server-config';
+import { cn } from '~/lib/utils';
+
+export function SettingsPage() {
+  const { user, capabilities, refresh, logout, serverUrl, updateServerUrl } = useAuth();
+  const { isDarkColorScheme, toggleColorScheme } = useColorScheme();
+  const insets = useSafeAreaInsets();
+
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [serverDraft, setServerDraft] = useState(
+    serverUrl || (Platform.OS === 'web' ? '' : DEFAULT_NATIVE_SERVER_URL)
+  );
+  const [serverMsg, setServerMsg] = useState('');
+
+  const [mode, setMode] = useState<'system' | 'cloudflare_ai' | 'openai_compatible'>(
+    user?.aiConfig?.mode ?? 'system'
+  );
+  const [baseUrl, setBaseUrl] = useState(user?.aiConfig?.baseUrl ?? '');
+  const [apiKey, setApiKey] = useState(user?.aiConfig?.apiKey ?? '');
+  const [model, setModel] = useState(user?.aiConfig?.model ?? DEFAULT_CF_AI_MODEL);
+  const [auxModel, setAuxModel] = useState(user?.aiConfig?.auxModel ?? DEFAULT_CF_AUX_MODEL);
+  const [supportsVision, setSupportsVision] = useState(Boolean(user?.aiConfig?.supportsVision));
+  const [saving, setSaving] = useState(false);
+  const [savedMsg, setSavedMsg] = useState('');
+  const [error, setError] = useState('');
+
+  const cfVisionState = useCfModelVision(model, mode === 'cloudflare_ai');
+
+  useEffect(() => {
+    setServerDraft(serverUrl || (Platform.OS === 'web' ? '' : DEFAULT_NATIVE_SERVER_URL));
+  }, [serverUrl]);
+
+  useEffect(() => {
+    if (user?.aiConfig) {
+      setMode(user.aiConfig.mode);
+      setBaseUrl(user.aiConfig.baseUrl);
+      setApiKey(user.aiConfig.apiKey);
+      setModel(user.aiConfig.model || DEFAULT_CF_AI_MODEL);
+      setAuxModel(user.aiConfig.auxModel || DEFAULT_CF_AUX_MODEL);
+      setSupportsVision(Boolean(user.aiConfig.supportsVision));
+    }
+  }, [user]);
+
+  const handleSaveServerUrl = async () => {
+    const saved = await updateServerUrl(serverDraft);
+    setServerDraft(saved);
+    setServerMsg(saved ? `服务端地址已更新为 ${saved}` : '已切回同源服务端 (/api)');
+    await refresh();
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    setError('');
+    setSavedMsg('');
+    try {
+      await api.updateMyAiConfig({
+        mode,
+        baseUrl: mode === 'openai_compatible' ? baseUrl : '',
+        apiKey: mode === 'openai_compatible' ? apiKey : '',
+        model,
+        auxModel,
+        supportsVision:
+          mode === 'cloudflare_ai'
+            ? cfVisionState.supportsVision
+            : mode === 'openai_compatible'
+              ? supportsVision
+              : false,
+      });
+      await refresh();
+      setSavedMsg('个人 AI 模型设置已保存');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <ScrollView
+      className="flex-1 bg-background"
+      contentContainerStyle={{
+        paddingTop: Platform.OS === 'web' ? 24 : Math.max(insets.top + 12, 20),
+        paddingBottom: 36,
+        paddingHorizontal: 16,
+      }}
+    >
+      <View className="w-full max-w-2xl self-center gap-6">
+        <View>
+          <Text className="text-2xl font-bold text-foreground tracking-tight">设置</Text>
+          <Text className="text-sm text-muted-foreground mt-0.5">
+            管理当前登录账号、服务器地址、外观与个人 AI 模型配置
+          </Text>
+        </View>
+
+        {/* Account Card (logout inside Settings for mobile parity) */}
+        <Card>
+          <CardHeader className="pb-3">
+            <View className="flex-row items-center gap-2">
+              <User size={17} color="#0284c7" />
+              <CardTitle className="text-base">账号信息</CardTitle>
+            </View>
+          </CardHeader>
+          <CardContent className="flex-row flex-wrap items-center justify-between gap-3">
+            <View className="flex-1 min-w-[180px] gap-1">
+              <View className="flex-row items-center gap-2">
+                <Text className="font-semibold text-sm text-foreground" numberOfLines={1}>
+                  {user?.name}
+                </Text>
+                <Badge variant={user?.role === 'admin' ? 'default' : 'secondary'}>
+                  {user?.role === 'admin' ? '管理员' : '成员'}
+                </Badge>
+              </View>
+              <Text className="text-xs text-muted-foreground" numberOfLines={1}>
+                {user?.email}
+              </Text>
+            </View>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={loggingOut}
+              onPress={() => {
+                setLoggingOut(true);
+                void logout().finally(() => setLoggingOut(false));
+              }}
+              className="border-red-200"
+            >
+              <View className="flex-row items-center gap-1.5">
+                <LogOut size={15} color="#dc2626" />
+                <Text className="text-xs font-medium text-destructive">
+                  {loggingOut ? '正在退出...' : '退出登录'}
+                </Text>
+              </View>
+            </Button>
+          </CardContent>
+        </Card>
+
+        {/* Theme & Server URL */}
+        <Card>
+          <CardHeader className="pb-3">
+            <View className="flex-row items-center gap-2">
+              <Globe size={17} color="#0284c7" />
+              <CardTitle className="text-base">外观与服务器连接</CardTitle>
+            </View>
+          </CardHeader>
+          <CardContent className="gap-4">
+            <View className="flex-row items-center justify-between rounded-xl border border-border p-3.5">
+              <View className="flex-row items-center gap-2.5 flex-1">
+                {isDarkColorScheme ? (
+                  <Moon size={16} color="#38bdf8" />
+                ) : (
+                  <Sun size={16} color="#0284c7" />
+                )}
+                <View>
+                  <Text className="text-sm font-medium text-foreground">深色外观模式</Text>
+                  <Text className="text-xs text-muted-foreground">
+                    {isDarkColorScheme ? '当前为深色护眼主题' : '当前为晴空蓝浅色主题'}
+                  </Text>
+                </View>
+              </View>
+              <Switch checked={isDarkColorScheme} onCheckedChange={toggleColorScheme} />
+            </View>
+
+            <View className="gap-2">
+              <Text className="text-sm font-medium text-foreground">后端服务器地址</Text>
+              <Text className="text-xs text-muted-foreground">
+                原生客户端默认 {DEFAULT_NATIVE_SERVER_URL}；Web 端留空即使用同源 /api
+              </Text>
+              <View className="flex-row gap-2">
+                <Input
+                  className="flex-1"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  placeholder={Platform.OS === 'web' ? '同源站点 (/api)' : DEFAULT_NATIVE_SERVER_URL}
+                  value={serverDraft}
+                  onChangeText={setServerDraft}
+                />
+                <Button variant="outline" onPress={() => void handleSaveServerUrl()}>
+                  更新地址
+                </Button>
+              </View>
+              {Boolean(serverMsg) && <Text className="text-xs text-emerald-700">{serverMsg}</Text>}
+            </View>
+          </CardContent>
+        </Card>
+
+        {/* AI Model Settings Card */}
+        <Card>
+          <CardHeader>
+            <View className="flex-row items-center gap-2">
+              <Cpu size={17} color="#0284c7" />
+              <CardTitle className="text-base">AI 模型设置</CardTitle>
+            </View>
+            <CardDescription>
+              默认继承系统全局配置；你也可以随时切换为自选 Cloudflare AI 模型或填写自己的 OpenAI 兼容 API Key。
+            </CardDescription>
+          </CardHeader>
+
+          <CardContent className="gap-5">
+            <View className="gap-2.5">
+              {[
+                {
+                  id: 'system' as const,
+                  title: '跟随系统默认配置（推荐）',
+                  desc: capabilities.hasCloudflareAiBinding
+                    ? '当前部署于 Cloudflare Workers，系统默认使用 Workers AI'
+                    : '由管理员或环境变量统一配置默认模型',
+                },
+                {
+                  id: 'cloudflare_ai' as const,
+                  title: '指定 Cloudflare Workers AI 模型',
+                  desc: '在 Worker 部署环境下自由切换 Llama / Qwen / DeepSeek 模型',
+                },
+                {
+                  id: 'openai_compatible' as const,
+                  title: '自定义 OpenAI 兼容接口（BYOK）',
+                  desc: '支持 OpenAI、DeepSeek、OpenRouter、Gemini 兼容端点或本地 Ollama',
+                },
+              ].map((opt) => (
+                <Pressable
+                  key={opt.id}
+                  onPress={() => setMode(opt.id)}
+                  className={cn(
+                    'rounded-xl border p-4',
+                    mode === opt.id ? 'border-primary bg-primary/5' : 'border-border bg-card'
+                  )}
+                >
+                  <View className="flex-row items-center justify-between gap-2">
+                    <Text className="font-medium text-sm text-foreground flex-1">{opt.title}</Text>
+                    {mode === opt.id && <Badge>已选中</Badge>}
+                  </View>
+                  <Text className="text-xs text-muted-foreground mt-1">{opt.desc}</Text>
+                </Pressable>
+              ))}
+            </View>
+
+            {mode === 'system' && (
+              <View className="rounded-xl border border-border bg-secondary/40 p-3.5 flex-row items-center justify-between gap-3">
+                <View className="flex-1 gap-0.5">
+                  <View className="flex-row items-center gap-1.5">
+                    <Eye size={15} color="#0284c7" />
+                    <Text className="text-sm font-medium text-foreground">
+                      图片多模态能力（继承自系统）
+                    </Text>
+                  </View>
+                  <Text className="text-xs text-muted-foreground">
+                    {capabilities.systemSupportsVision
+                      ? '当前全局模型支持图片输入，答题与追问对话可上传手写图片。'
+                      : '当前全局模型未开启图片多模态；可切换到上方模式使用自备视觉模型。'}
+                  </Text>
+                </View>
+                <Badge variant={capabilities.systemSupportsVision ? 'success' : 'outline'}>
+                  {capabilities.systemSupportsVision ? '已支持图片' : '仅文本'}
+                </Badge>
+              </View>
+            )}
+
+            {mode === 'cloudflare_ai' && (
+              <View className="gap-4 rounded-xl bg-secondary/45 p-4">
+                <View className="gap-2">
+                  <Text className="text-sm font-medium text-foreground">主模型（Workers AI）</Text>
+                  <Text className="text-xs text-muted-foreground">
+                    用于出题、批改、记忆档案与错题追问
+                  </Text>
+                  <View className="gap-2">
+                    {CLOUDFLARE_AI_PRESETS.map((preset) => (
+                      <Pressable
+                        key={preset.id}
+                        onPress={() => setModel(preset.id)}
+                        className={cn(
+                          'rounded-lg border bg-card p-3',
+                          model === preset.id ? 'border-primary' : 'border-border'
+                        )}
+                      >
+                        <View className="flex-row items-center justify-between gap-2">
+                          <Text className="font-medium text-sm text-foreground flex-1">
+                            {preset.label}
+                          </Text>
+                          <Badge variant={preset.supportsVision ? 'success' : 'outline'}>
+                            {preset.supportsVision ? '支持图片多模态' : '仅文本'}
+                          </Badge>
+                        </View>
+                        <Text className="text-xs text-muted-foreground mt-0.5">
+                          {preset.description}
+                        </Text>
+                        <Text className="text-[11px] text-slate-500 mt-1">{preset.id}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <Text className="text-xs text-muted-foreground pt-1">或手动输入其它主模型 ID</Text>
+                  <Input value={model} onChangeText={setModel} autoCapitalize="none" />
+                </View>
+
+                <VisionCapabilityRow mode="cloudflare_ai" cfModel={model} />
+
+                <View className="gap-2 pt-3 border-t border-border">
+                  <Text className="text-sm font-medium text-foreground">辅助模型（轻量快模型）</Text>
+                  <Text className="text-xs text-muted-foreground">
+                    用于生成快速提问选项等轻量低延迟任务
+                  </Text>
+                  <View className="gap-2">
+                    {CLOUDFLARE_AUX_AI_PRESETS.map((preset) => (
+                      <Pressable
+                        key={preset.id}
+                        onPress={() => setAuxModel(preset.id)}
+                        className={cn(
+                          'rounded-lg border bg-card p-3',
+                          auxModel === preset.id ? 'border-primary' : 'border-border'
+                        )}
+                      >
+                        <Text className="font-medium text-sm text-foreground">{preset.label}</Text>
+                        <Text className="text-xs text-muted-foreground mt-0.5">
+                          {preset.description}
+                        </Text>
+                        <Text className="text-[11px] text-slate-500 mt-1">{preset.id}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <Input value={auxModel} onChangeText={setAuxModel} autoCapitalize="none" />
+                </View>
+              </View>
+            )}
+
+            {mode === 'openai_compatible' && (
+              <View className="rounded-xl bg-secondary/45 p-4">
+                <OpenAiCompatibleFields
+                  baseUrl={baseUrl}
+                  onBaseUrlChange={setBaseUrl}
+                  apiKey={apiKey}
+                  onApiKeyChange={setApiKey}
+                  model={model}
+                  onModelChange={setModel}
+                  auxModel={auxModel}
+                  onAuxModelChange={setAuxModel}
+                  supportsVision={supportsVision}
+                  onSupportsVisionChange={setSupportsVision}
+                  onTestConfig={(input) => api.testMyAiConfig(input)}
+                />
+              </View>
+            )}
+
+            {Boolean(error) && <Text className="text-sm text-destructive">{error}</Text>}
+            {Boolean(savedMsg) && (
+              <View className="flex-row items-center gap-1.5">
+                <CheckCircle2 size={16} color="#059669" />
+                <Text className="text-sm text-emerald-700">{savedMsg}</Text>
+              </View>
+            )}
+
+            <Button disabled={saving} onPress={() => void handleSave()}>
+              {saving ? '保存中...' : '保存个人设置'}
+            </Button>
+          </CardContent>
+        </Card>
+      </View>
+    </ScrollView>
+  );
+}

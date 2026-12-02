@@ -1,8 +1,6 @@
 module.exports = {
   root: true,
-  extends: [
-    '@react-native',
-  ],
-  plugins: [
-  ],
+  extends: ['@react-native'],
+  ignorePatterns: ['dist/', 'docs/.vitepress/', 'android/', 'ios/'],
+  plugins: [],
 };

@@ -351,9 +351,24 @@ describe('QCard POC End-to-End', () => {
       body: JSON.stringify({ email: 'admin@qcard.dev', name: 'Admin', password: 'password123' }),
     })
     expect(r1.status).toBe(201)
-    const d1 = (await r1.json()) as { user: { role: string } }
+    const d1 = (await r1.json()) as { user: { role: string }; token?: string }
     expect(d1.user.role).toBe('admin')
+    expect(typeof d1.token).toBe('string')
     const adminCookie = extractCookie(r1)
+
+    const loginRes = await app.request('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@qcard.dev', password: 'password123' }),
+    })
+    expect(loginRes.status).toBe(200)
+    const loginData = (await loginRes.json()) as { token?: string }
+    expect(typeof loginData.token).toBe('string')
+
+    const bearerMe = await app.request('/api/auth/me', {
+      headers: { Authorization: `Bearer ${loginData.token}` },
+    })
+    expect(bearerMe.status).toBe(200)
 
     const r2 = await app.request('/api/auth/register', {
       method: 'POST',
