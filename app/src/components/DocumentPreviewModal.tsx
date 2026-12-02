@@ -17,6 +17,7 @@ import {
   Maximize2,
   MessageSquare,
   Minimize2,
+  Pencil,
   Sparkles,
   X,
 } from 'lucide-react-native';
@@ -51,6 +52,7 @@ export function DocumentPreviewModal({
   projectId,
   projectTitle,
   onClose,
+  onEdit,
   onCardsMutated,
   onOpenProjectCards,
   onStartReview,
@@ -60,6 +62,7 @@ export function DocumentPreviewModal({
   projectId: string;
   projectTitle?: string;
   onClose: () => void;
+  onEdit?: (doc: PreviewDocumentData) => void;
   onCardsMutated?: () => void;
   onOpenProjectCards?: () => void;
   onStartReview?: () => void;
@@ -492,6 +495,15 @@ export function DocumentPreviewModal({
         </View>
 
         <View className="flex-row items-center gap-1.5 shrink-0">
+          {Boolean(onEdit && doc) && (
+            <Pressable
+              onPress={() => doc && onEdit?.(doc)}
+              className="flex-row items-center gap-1 rounded-lg border border-border bg-background px-2.5 py-1 active:bg-accent"
+            >
+              <Pencil size={13} color="#0284c7" />
+              <Text className="text-xs font-medium text-foreground">编辑</Text>
+            </Pressable>
+          )}
           {messages.length > 0 && !sheetOpen && (
             <Pressable
               onPress={() => setSheetOpen(true)}

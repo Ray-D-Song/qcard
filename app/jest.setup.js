@@ -22,6 +22,10 @@ jest.mock('react-native-enriched-markdown', () => ({
   EnrichedMarkdownText: () => null,
 }));
 
+jest.mock('react-native-webview', () => ({
+  WebView: () => null,
+}));
+
 jest.mock('@react-native-documents/picker', () => ({
   pick: jest.fn(() => Promise.resolve([])),
   types: { allFiles: '*/*' },

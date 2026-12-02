@@ -3653,4 +3653,65 @@ describe('QCard POC End-to-End', () => {
     expect(searchToolOutput).toContain('seed-card-1')
     expect(searchToolOutput).toContain('触发器电路图')
   })
+
+  it('creates and updates markdown documents with formula content and refreshes chunks', async () => {
+    const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
+    const app = createApp(deps)
+
+    const reg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'mdedit@example.com', name: 'MdUser', password: 'password123' }),
+    })
+    const cookie = extractCookie(reg)
+
+    const projRes = await app.request('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: '高数笔记' }),
+    })
+    const { project } = (await projRes.json()) as { project: { id: string } }
+
+    const createRes = await app.request(`/api/projects/${project.id}/documents/markdown`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        filename: '泰勒公式',
+        markdownContent: '# 泰勒展开\n\n$$e^x = \\sum_{n=0}^{\\infty} \\frac{x^n}{n!}$$',
+      }),
+    })
+    expect(createRes.status).toBe(201)
+    const created = (await createRes.json()) as {
+      document: { id: string; filename: string; charCount: number; chunkCount: number }
+    }
+    expect(created.document.filename).toBe('泰勒公式.md')
+    expect(created.document.chunkCount).toBeGreaterThanOrEqual(1)
+
+    const updateRes = await app.request(
+      `/api/projects/${project.id}/documents/${created.document.id}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({
+          filename: '泰勒展开与余项',
+          markdownContent: '# 泰勒展开（修订）\n\n行内 $f(x) = \\sin x$ 与拉格朗日余项 $R_n(x)$。',
+        }),
+      }
+    )
+    expect(updateRes.status).toBe(200)
+    const updated = (await updateRes.json()) as {
+      document: { id: string; filename: string; markdownContent: string; charCount: number }
+    }
+    expect(updated.document.filename).toBe('泰勒展开与余项.md')
+    expect(updated.document.markdownContent).toContain('修订')
+
+    const previewRes = await app.request(
+      `/api/projects/${project.id}/documents/${created.document.id}/preview`,
+      { headers: { Cookie: cookie } }
+    )
+    expect(previewRes.status).toBe(200)
+    const preview = (await previewRes.json()) as { filename: string; markdownContent: string }
+    expect(preview.filename).toBe('泰勒展开与余项.md')
+    expect(preview.markdownContent).toContain('$f(x) = \\sin x$')
+  })
 })

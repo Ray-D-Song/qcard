@@ -1,5 +1,10 @@
 import { zValidator } from '@hono/zod-validator'
-import { CreateProjectInputSchema, SUPPORTED_UPLOAD_EXTENSIONS } from '@qcard/shared'
+import {
+  CreateMarkdownDocumentInputSchema,
+  CreateProjectInputSchema,
+  SUPPORTED_UPLOAD_EXTENSIONS,
+  UpdateMarkdownDocumentInputSchema,
+} from '@qcard/shared'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import type { AppVariables, QCardDb, StorageAdapter, SystemAiConfig } from '../adapters/types.js'
@@ -26,6 +31,7 @@ import { requireAuth } from '../middleware/auth.js'
 import {
   extractZipBundle,
   parseDocumentToMarkdown,
+  parseRawMarkdown,
   rewriteMarkdownImageLinks,
 } from '../services/document-parser.js'
 import { listQuestionChatHistories } from '../services/question-chat-histories.js'
@@ -36,6 +42,21 @@ const MAX_ZIP_UPLOAD_BYTES = 30 * 1024 * 1024 // 30 MB per zip archive
 function hasSupportedExtension(filename: string): boolean {
   const lower = filename.toLowerCase()
   return SUPPORTED_UPLOAD_EXTENSIONS.some((ext) => lower.endsWith(ext))
+}
+
+function normalizeMarkdownFilename(raw: string): string {
+  const clean = raw.replace(/[\\/]/g, '').trim()
+  if (!clean) return '未命名笔记.md'
+  return /\.(md|markdown)$/i.test(clean) ? clean : `${clean}.md`
+}
+
+function normalizeEditedFilename(raw: string, previous: string): string {
+  const clean = raw.replace(/[\\/]/g, '').trim()
+  if (!clean) return previous
+  if (clean.includes('.')) return clean
+  const prevExtMatch = previous.match(/(\.[a-z0-9]+)$/i)
+  const ext = prevExtMatch ? prevExtMatch[1]! : '.md'
+  return `${clean}${ext}`
 }
 
 async function ingestSingleDocument(options: {
@@ -555,6 +576,122 @@ projectRoutes.get('/:projectId/documents/:docId/preview', async (c) => {
     createdAt: doc.createdAt,
   })
 })
+
+projectRoutes.post(
+  '/:projectId/documents/markdown',
+  zValidator('json', CreateMarkdownDocumentInputSchema),
+  async (c) => {
+    const { db, storage, ai } = c.get('deps')
+    const user = c.get('user')
+    const projectId = c.req.param('projectId')
+    const body = c.req.valid('json')
+
+    const [project] = await db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.id, projectId), eq(projects.userId, user.id)))
+      .limit(1)
+
+    if (!project) return c.json({ error: '项目不存在' }, 404)
+
+    const filename = normalizeMarkdownFilename(body.filename)
+    const bytes = new TextEncoder().encode(body.markdownContent)
+
+    try {
+      const doc = await ingestSingleDocument({
+        db,
+        storage,
+        ai,
+        userId: user.id,
+        projectId,
+        filename,
+        mimeType: 'text/markdown',
+        bytes,
+      })
+      await db.update(projects).set({ updatedAt: nowIso() }).where(eq(projects.id, projectId))
+      return c.json({ document: doc }, 201)
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : '保存文档失败' }, 400)
+    }
+  }
+)
+
+projectRoutes.put(
+  '/:projectId/documents/:docId',
+  zValidator('json', UpdateMarkdownDocumentInputSchema),
+  async (c) => {
+    const { db, storage } = c.get('deps')
+    const user = c.get('user')
+    const projectId = c.req.param('projectId')
+    const docId = c.req.param('docId')
+    const body = c.req.valid('json')
+
+    const [doc] = await db
+      .select()
+      .from(documents)
+      .where(and(eq(documents.id, docId), eq(documents.projectId, projectId), eq(documents.userId, user.id)))
+      .limit(1)
+
+    if (!doc) return c.json({ error: '文档不存在' }, 404)
+
+    let parsed
+    try {
+      parsed = parseRawMarkdown(body.markdownContent)
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Markdown 内容无效' }, 400)
+    }
+
+    const nextFilename = body.filename
+      ? normalizeEditedFilename(body.filename, doc.filename)
+      : doc.filename
+    const nextMimeType = nextFilename.toLowerCase().endsWith('.txt') ? 'text/plain' : 'text/markdown'
+    const bytes = new TextEncoder().encode(parsed.markdown)
+
+    await storage.put(doc.storageKey, bytes, nextMimeType)
+
+    await db
+      .update(documents)
+      .set({
+        filename: nextFilename,
+        mimeType: nextMimeType,
+        fileSize: bytes.byteLength,
+        parseStatus: 'ready',
+        markdownContent: parsed.markdown,
+        charCount: parsed.markdown.length,
+      })
+      .where(and(eq(documents.id, docId), eq(documents.userId, user.id)))
+
+    await db
+      .delete(documentChunks)
+      .where(and(eq(documentChunks.documentId, docId), eq(documentChunks.userId, user.id)))
+
+    for (const chunk of parsed.chunks) {
+      await db.insert(documentChunks).values({
+        id: newId(),
+        documentId: docId,
+        projectId,
+        userId: user.id,
+        chunkIndex: chunk.chunkIndex,
+        heading: chunk.heading,
+        content: chunk.content,
+        tokenEstimate: chunk.tokenEstimate,
+      })
+    }
+
+    await db.update(projects).set({ updatedAt: nowIso() }).where(eq(projects.id, projectId))
+
+    return c.json({
+      document: {
+        id: doc.id,
+        filename: nextFilename,
+        markdownContent: parsed.markdown,
+        charCount: parsed.markdown.length,
+        chunkCount: parsed.chunks.length,
+        createdAt: doc.createdAt,
+      },
+    })
+  }
+)
 
 projectRoutes.delete('/:projectId/documents/:docId', async (c) => {
   const { db, storage } = c.get('deps')

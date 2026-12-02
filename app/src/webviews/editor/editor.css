@@ -1,0 +1,453 @@
+.qcard-md-editor {
+  --qc-bg: #ffffff;
+  --qc-surface: #f8fafc;
+  --qc-surface-2: #f1f5f9;
+  --qc-border: #e2e8f0;
+  --qc-fg: #0f172a;
+  --qc-muted: #64748b;
+  --qc-primary: #0284c7;
+  --qc-primary-soft: rgba(2, 132, 199, 0.12);
+  --qc-danger: #dc2626;
+  --qc-code-bg: #f1f5f9;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--qc-bg);
+  color: var(--qc-fg);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  position: relative;
+}
+
+.qcard-md-editor.is-dark {
+  --qc-bg: #09090b;
+  --qc-surface: #18181b;
+  --qc-surface-2: #27272a;
+  --qc-border: #27272a;
+  --qc-fg: #f8fafc;
+  --qc-muted: #94a3b8;
+  --qc-primary: #38bdf8;
+  --qc-primary-soft: rgba(56, 189, 248, 0.16);
+  --qc-danger: #f87171;
+  --qc-code-bg: #1e293b;
+}
+
+.qcard-md-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--qc-border);
+  background: var(--qc-surface);
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  flex-shrink: 0;
+  scrollbar-width: none;
+}
+
+.qcard-md-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.qcard-md-seg {
+  display: inline-flex;
+  align-items: center;
+  background: var(--qc-surface-2);
+  border: 1px solid var(--qc-border);
+  border-radius: 8px;
+  padding: 2px;
+  flex-shrink: 0;
+}
+
+.qcard-md-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--qc-muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.qcard-md-seg-btn.is-active {
+  background: var(--qc-bg);
+  color: var(--qc-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.qcard-md-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--qc-border);
+  flex-shrink: 0;
+  margin: 0 2px;
+}
+
+.qcard-md-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--qc-fg);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.qcard-md-tool-btn:hover {
+  background: var(--qc-surface-2);
+}
+
+.qcard-md-tool-btn.is-active {
+  background: var(--qc-primary-soft);
+  color: var(--qc-primary);
+  border-color: rgba(2, 132, 199, 0.28);
+}
+
+.qcard-md-tool-btn.is-math {
+  background: var(--qc-primary-soft);
+  color: var(--qc-primary);
+}
+
+.qcard-md-tool-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.qcard-md-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 14px 16px 48px;
+}
+
+.qcard-md-prose {
+  max-width: 760px;
+  margin: 0 auto;
+  outline: none;
+  min-height: 260px;
+  font-size: 15px;
+  line-height: 1.7;
+  color: var(--qc-fg);
+  word-break: break-word;
+}
+
+.qcard-md-prose p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: var(--qc-muted);
+  pointer-events: none;
+  height: 0;
+}
+
+.qcard-md-prose h1 {
+  font-size: 1.55em;
+  font-weight: 700;
+  margin: 0.8em 0 0.45em;
+  line-height: 1.3;
+}
+
+.qcard-md-prose h2 {
+  font-size: 1.3em;
+  font-weight: 700;
+  margin: 0.85em 0 0.4em;
+  line-height: 1.35;
+}
+
+.qcard-md-prose h3 {
+  font-size: 1.12em;
+  font-weight: 600;
+  margin: 0.75em 0 0.35em;
+  line-height: 1.4;
+}
+
+.qcard-md-prose h4 {
+  font-size: 1em;
+  font-weight: 600;
+  margin: 0.6em 0 0.3em;
+}
+
+.qcard-md-prose p {
+  margin: 0.55em 0;
+}
+
+.qcard-md-prose ul,
+.qcard-md-prose ol {
+  padding-left: 1.4em;
+  margin: 0.5em 0;
+}
+
+.qcard-md-prose ul {
+  list-style: disc;
+}
+
+.qcard-md-prose ol {
+  list-style: decimal;
+}
+
+.qcard-md-prose li {
+  margin: 0.25em 0;
+}
+
+.qcard-md-prose blockquote {
+  margin: 0.75em 0;
+  padding: 8px 14px;
+  border-left: 3px solid var(--qc-primary);
+  background: var(--qc-surface);
+  color: var(--qc-muted);
+  border-radius: 0 8px 8px 0;
+}
+
+.qcard-md-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88em;
+  background: var(--qc-code-bg);
+  padding: 2px 5px;
+  border-radius: 5px;
+}
+
+.qcard-md-prose pre {
+  background: var(--qc-code-bg);
+  border: 1px solid var(--qc-border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  margin: 0.75em 0;
+}
+
+.qcard-md-prose pre code {
+  background: transparent;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.qcard-md-prose hr {
+  border: none;
+  border-top: 1px solid var(--qc-border);
+  margin: 1.1em 0;
+}
+
+.qcard-md-prose a {
+  color: var(--qc-primary);
+  text-decoration: underline;
+}
+
+.qcard-md-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid var(--qc-border);
+  display: block;
+  margin: 10px auto;
+  background: #ffffff;
+}
+
+.qcard-md-prose table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.8em 0;
+  display: block;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.qcard-md-prose th,
+.qcard-md-prose td {
+  border: 1px solid var(--qc-border);
+  padding: 6px 10px;
+  text-align: left;
+  min-width: 80px;
+}
+
+.qcard-md-prose th {
+  background: var(--qc-surface);
+  font-weight: 600;
+}
+
+/* KaTeX WYSIWYG nodes */
+.qcard-md-prose .tiptap-mathematics-render {
+  border-radius: 6px;
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.qcard-md-prose .tiptap-mathematics-render--editable {
+  cursor: pointer;
+}
+
+.qcard-md-prose span[data-type="inline-math"] {
+  display: inline-block;
+  padding: 1px 4px;
+  margin: 0 1px;
+  background: var(--qc-primary-soft);
+  vertical-align: middle;
+}
+
+.qcard-md-prose div[data-type="block-math"] {
+  display: block;
+  margin: 12px 0;
+  padding: 12px 14px;
+  background: var(--qc-surface);
+  border: 1px solid var(--qc-border);
+  border-radius: 10px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  text-align: center;
+}
+
+.qcard-md-prose .tiptap-mathematics-render--editable:hover,
+.qcard-md-prose .tiptap-mathematics-render--editable:active {
+  box-shadow: 0 0 0 2px var(--qc-primary);
+}
+
+.qcard-md-prose .inline-math-error,
+.qcard-md-prose .block-math-error {
+  color: var(--qc-danger);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+}
+
+/* Source Mode */
+.qcard-md-source {
+  width: 100%;
+  height: 100%;
+  min-height: 320px;
+  border: none;
+  outline: none;
+  resize: none;
+  background: var(--qc-bg);
+  color: var(--qc-fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 14px;
+  line-height: 1.6;
+  padding: 14px 16px 48px;
+  box-sizing: border-box;
+}
+
+/* Math Modal */
+.qcard-math-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  background: rgba(15, 23, 42, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+}
+
+.qcard-math-modal {
+  width: 100%;
+  max-width: 520px;
+  background: var(--qc-bg);
+  color: var(--qc-fg);
+  border: 1px solid var(--qc-border);
+  border-radius: 14px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  max-height: 90%;
+  overflow-y: auto;
+}
+
+.qcard-math-title {
+  font-size: 14px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.qcard-math-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qcard-math-chip {
+  border: 1px solid var(--qc-border);
+  background: var(--qc-surface);
+  color: var(--qc-fg);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  cursor: pointer;
+}
+
+.qcard-math-input {
+  width: 100%;
+  min-height: 74px;
+  border: 1px solid var(--qc-border);
+  border-radius: 9px;
+  background: var(--qc-surface);
+  color: var(--qc-fg);
+  padding: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 14px;
+  line-height: 1.5;
+  box-sizing: border-box;
+  outline: none;
+  resize: vertical;
+}
+
+.qcard-math-input:focus {
+  border-color: var(--qc-primary);
+}
+
+.qcard-math-preview {
+  min-height: 54px;
+  border: 1px dashed var(--qc-border);
+  border-radius: 9px;
+  background: var(--qc-surface);
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow-x: auto;
+}
+
+.qcard-math-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.qcard-math-btn {
+  border: 1px solid var(--qc-border);
+  background: var(--qc-surface);
+  color: var(--qc-fg);
+  border-radius: 8px;
+  padding: 7px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.qcard-math-btn.is-primary {
+  background: var(--qc-primary);
+  border-color: var(--qc-primary);
+  color: #ffffff;
+}
+
+.qcard-math-btn.is-danger {
+  color: var(--qc-danger);
+  margin-right: auto;
+}

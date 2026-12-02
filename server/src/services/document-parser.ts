@@ -237,6 +237,17 @@ export function chunkMarkdown(
   return chunks
 }
 
+export function parseRawMarkdown(rawMarkdown: string): ParsedDocument {
+  const markdown = normalizeWhitespace(rawMarkdown)
+  if (!markdown) {
+    throw new Error('Markdown 内容不能为空')
+  }
+  return {
+    markdown,
+    chunks: chunkMarkdown(markdown),
+  }
+}
+
 export async function parseDocumentToMarkdown(options: {
   filename: string
   mimeType: string

@@ -409,6 +409,34 @@ export const api = {
     request<{ id: string; filename: string; markdownContent: string; charCount: number }>(
       `/projects/${projectId}/documents/${docId}/preview`
     ),
+  createMarkdownDocument: (
+    projectId: string,
+    data: { filename: string; markdownContent: string }
+  ) =>
+    request<{
+      document: { id: string; filename: string; charCount: number; chunkCount: number };
+    }>(`/projects/${projectId}/documents/markdown`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  updateDocument: (
+    projectId: string,
+    docId: string,
+    data: { filename?: string; markdownContent: string }
+  ) =>
+    request<{
+      document: {
+        id: string;
+        filename: string;
+        markdownContent: string;
+        charCount: number;
+        chunkCount: number;
+        createdAt: string;
+      };
+    }>(`/projects/${projectId}/documents/${docId}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
 
   listQuizzes: (projectId: string) =>
     request<{

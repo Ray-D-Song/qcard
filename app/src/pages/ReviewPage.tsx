@@ -738,6 +738,8 @@ export function ReviewPage() {
           paddingBottom: 36,
           paddingHorizontal: 16,
         }}
+        automaticallyAdjustKeyboardInsets
+        keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
       >
         <View className="w-full max-w-xl self-center gap-4">
@@ -993,10 +995,10 @@ export function ReviewPage() {
                   </View>
                 )}
 
-                <View className="flex-row flex-wrap gap-2">
+                <View className="flex-row items-center gap-2">
                   <Button
                     size="lg"
-                    className="flex-1 min-w-[180px]"
+                    className="flex-1 px-4"
                     disabled={evaluating}
                     onPress={() => void handleEvaluateAnswer()}
                   >
@@ -1006,21 +1008,27 @@ export function ReviewPage() {
                       ) : (
                         <Sparkles size={15} color="#ffffff" />
                       )}
-                      <Text className="text-sm font-semibold text-primary-foreground">
-                        {evaluating ? 'AI 正在评估...' : '提交 AI 评估并查看答案'}
+                      <Text
+                        className="text-sm font-semibold text-primary-foreground"
+                        numberOfLines={1}
+                      >
+                        {evaluating ? '评估中...' : 'AI 评估'}
                       </Text>
                     </View>
                   </Button>
                   <Button
                     size="lg"
                     variant="outline"
+                    className="px-4"
                     disabled={evaluating}
                     onPress={() => {
                       setEvalError('');
                       setFlipped(true);
                     }}
                   >
-                    直接查看答案
+                    <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
+                      直接看答案
+                    </Text>
                   </Button>
                 </View>
               </CardContent>

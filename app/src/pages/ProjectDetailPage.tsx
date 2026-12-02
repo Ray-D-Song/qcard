@@ -17,11 +17,13 @@ import {
   Bot,
   BrainCircuit,
   Download,
+  FilePlus2,
   FileText,
   History,
   Layers,
   Layers2,
   MessageSquare,
+  Pencil,
   Play,
   Search,
   Sparkles,
@@ -30,6 +32,8 @@ import {
 import { AgentTimeline } from '~/components/AgentTimeline';
 import { AnkiReviewHistory } from '~/components/AnkiReviewHistory';
 import { DiagnosticCoverageBar } from '~/components/DiagnosticCoverageBar';
+import { DocumentEditorModal } from '~/components/DocumentEditorModal';
+import type { EditableDocumentData } from '~/components/DocumentEditorModal.types';
 import { DocumentPreviewModal, type PreviewDocumentData } from '~/components/DocumentPreviewModal';
 import { QuestionFollowUpChat } from '~/components/FollowUpChat';
 import { MaterialUploader } from '~/components/MaterialUploader';
@@ -135,8 +139,36 @@ export function ProjectDetailPage() {
   const [cardSearch, setCardSearch] = useState('');
 
   const [previewDoc, setPreviewDoc] = useState<PreviewDocumentData | null>(null);
+  const [editingDoc, setEditingDoc] = useState<EditableDocumentData | null>(null);
+  const [loadingDocId, setLoadingDocId] = useState<string | null>(null);
   const [activeChatHistory, setActiveChatHistory] = useState<ProjectChatHistoryItem | null>(null);
   const [error, setError] = useState('');
+
+  const openDocumentModal = useCallback(
+    async (docId: string, target: 'view' | 'edit') => {
+      if (loadingDocId) return;
+      setLoadingDocId(docId);
+      setError('');
+      try {
+        const res = await api.previewDocument(projectId, docId);
+        const data = {
+          id: res.id,
+          filename: res.filename,
+          markdownContent: res.markdownContent,
+        };
+        if (target === 'edit') {
+          setEditingDoc(data);
+        } else {
+          setPreviewDoc(data);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '加载文档失败');
+      } finally {
+        setLoadingDocId(null);
+      }
+    },
+    [loadingDocId, projectId]
+  );
 
   const handleTabChange = useCallback(
     (nextTab: string) => {
@@ -641,6 +673,29 @@ export function ProjectDetailPage() {
                 onError={setError}
               />
 
+              <View className="flex-row items-center justify-between gap-2">
+                <Text className="text-xs text-muted-foreground">
+                  {documents.length > 0
+                    ? `共 ${documents.length} 份资料，支持在线查看与编辑公式`
+                    : '也可直接新建 Markdown 笔记，支持公式所见即所得'}
+                </Text>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onPress={() =>
+                    setEditingDoc({
+                      filename: '新建笔记.md',
+                      markdownContent: '',
+                    })
+                  }
+                >
+                  <View className="flex-row items-center gap-1.5">
+                    <FilePlus2 size={14} color="#0284c7" />
+                    <Text className="text-xs font-medium text-foreground">新建 Markdown</Text>
+                  </View>
+                </Button>
+              </View>
+
               {documents.length === 0 ? (
                 <Card className="border-dashed">
                   <CardContent className="py-8 items-center">
@@ -649,57 +704,64 @@ export function ProjectDetailPage() {
                 </Card>
               ) : (
                 <View className="gap-2.5">
-                  {documents.map((doc) => (
-                    <Card key={doc.id}>
-                      <CardContent className="p-3.5 flex-row items-center justify-between gap-3">
-                        <View className="flex-row items-center gap-2.5 flex-1 min-w-0">
-                          <FileText size={17} color="#0284c7" />
-                          <View className="flex-1 min-w-0">
-                            <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-                              {doc.filename}
-                            </Text>
-                            <Text className="text-xs text-muted-foreground">
-                              {doc.charCount.toLocaleString()} 字 ·{' '}
-                              {Math.max(1, Math.round(doc.fileSize / 1024))} KB
-                            </Text>
+                  {documents.map((doc) => {
+                    const isBusy = loadingDocId === doc.id;
+                    return (
+                      <Card key={doc.id}>
+                        <CardContent className="p-3.5 flex-row items-center justify-between gap-2.5">
+                          <View className="flex-row items-center gap-2.5 flex-1 min-w-0">
+                            <FileText size={17} color="#0284c7" />
+                            <View className="flex-1 min-w-0">
+                              <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
+                                {doc.filename}
+                              </Text>
+                              <Text className="text-xs text-muted-foreground">
+                                {doc.charCount.toLocaleString()} 字 ·{' '}
+                                {Math.max(1, Math.round(doc.fileSize / 1024))} KB
+                              </Text>
+                            </View>
                           </View>
-                        </View>
-                        <View className="flex-row items-center gap-1.5">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onPress={() =>
-                              void api.previewDocument(projectId, doc.id).then((res) =>
-                                setPreviewDoc({
-                                  id: res.id,
-                                  filename: res.filename,
-                                  markdownContent: res.markdownContent,
-                                })
-                              )
-                            }
-                          >
-                            预览
-                          </Button>
-                          <Pressable
-                            onPress={() =>
-                              confirmAction(
-                                '删除资料',
-                                `确定删除资料「${doc.filename}」吗？`,
-                                async () => {
-                                  await api.deleteDocument(projectId, doc.id);
-                                  invalidateCached('projects');
-                                  await loadAll();
-                                }
-                              )
-                            }
-                            className="p-2 rounded-lg dark:active:bg-red-950/40 active:bg-red-50"
-                          >
-                            <Trash2 size={15} color="#94a3b8" />
-                          </Pressable>
-                        </View>
-                      </CardContent>
-                    </Card>
-                  ))}
+                          <View className="flex-row items-center gap-1.5 shrink-0">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={Boolean(loadingDocId)}
+                              onPress={() => void openDocumentModal(doc.id, 'view')}
+                            >
+                              {isBusy ? '加载中...' : '查看'}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={Boolean(loadingDocId)}
+                              onPress={() => void openDocumentModal(doc.id, 'edit')}
+                            >
+                              <View className="flex-row items-center gap-1">
+                                <Pencil size={12} color="#0284c7" />
+                                <Text className="text-xs font-medium text-foreground">编辑</Text>
+                              </View>
+                            </Button>
+                            <Pressable
+                              onPress={() =>
+                                confirmAction(
+                                  '删除资料',
+                                  `确定删除资料「${doc.filename}」吗？`,
+                                  async () => {
+                                    await api.deleteDocument(projectId, doc.id);
+                                    invalidateCached('projects');
+                                    await loadAll();
+                                  }
+                                )
+                              }
+                              className="p-2 rounded-lg dark:active:bg-red-950/40 active:bg-red-50"
+                            >
+                              <Trash2 size={15} color="#94a3b8" />
+                            </Pressable>
+                          </View>
+                        </CardContent>
+                      </Card>
+                    );
+                  })}
                 </View>
               )}
             </TabsContent>
@@ -1036,6 +1098,14 @@ export function ProjectDetailPage() {
         projectId={projectId}
         projectTitle={project?.title}
         onClose={() => setPreviewDoc(null)}
+        onEdit={(docToEdit) => {
+          setPreviewDoc(null);
+          setEditingDoc({
+            id: docToEdit.id,
+            filename: docToEdit.filename,
+            markdownContent: docToEdit.markdownContent,
+          });
+        }}
         onCardsMutated={() => {
           invalidateCached('projects');
           invalidateCached(`project:${projectId}`);
@@ -1049,6 +1119,17 @@ export function ProjectDetailPage() {
             params: { projectId, scope: 'due' },
           })
         }
+      />
+
+      {/* Document WYSIWYG Markdown + Math Editor Modal */}
+      <DocumentEditorModal
+        visible={Boolean(editingDoc)}
+        doc={editingDoc}
+        projectId={projectId}
+        onClose={() => setEditingDoc(null)}
+        onSaved={() => {
+          void loadAll();
+        }}
       />
 
       {/* Follow-up Chat Modal / Drawer */}

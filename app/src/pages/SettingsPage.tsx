@@ -137,6 +137,9 @@ export function SettingsPage() {
         paddingBottom: 36,
         paddingHorizontal: 16,
       }}
+      automaticallyAdjustKeyboardInsets
+      keyboardDismissMode="interactive"
+      keyboardShouldPersistTaps="handled"
     >
       <View className="w-full max-w-2xl self-center gap-6">
         <Text className="text-2xl font-bold text-foreground tracking-tight">设置</Text>
@@ -259,11 +262,12 @@ export function SettingsPage() {
               <Text className="text-xs text-muted-foreground">
                 原生客户端默认 {DEFAULT_NATIVE_SERVER_URL}；Web 端留空即使用同源 /api
               </Text>
-              <View className="flex-row gap-2">
+              <View className="flex-row items-center gap-2">
                 <Input
-                  className="flex-1"
+                  className="flex-1 min-w-0 native:text-sm"
                   autoCapitalize="none"
                   autoCorrect={false}
+                  keyboardType="url"
                   placeholder={Platform.OS === 'web' ? '同源站点 (/api)' : DEFAULT_NATIVE_SERVER_URL}
                   value={serverDraft}
                   onChangeText={setServerDraft}

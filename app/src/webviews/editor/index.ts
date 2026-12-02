@@ -1,14 +1,8 @@
-import { AppRegistry } from 'react-native';
-import App from './App';
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import EditorWebViewApp from './App';
 
-AppRegistry.registerComponent('App', () => App);
-
-const rootTag = document.getElementById('root');
-if (rootTag) {
-  AppRegistry.runApplication('App', {
-    initialProps: {},
-    rootTag: rootTag as unknown as Parameters<
-      typeof AppRegistry.runApplication
-    >[1]['rootTag'],
-  });
+const rootEl = document.getElementById('root');
+if (rootEl) {
+  createRoot(rootEl).render(React.createElement(EditorWebViewApp));
 }

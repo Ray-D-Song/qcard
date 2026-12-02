@@ -353,3 +353,15 @@ export function computeConceptStatus(mastery: number, attempts: number): Concept
 }
 
 export const SUPPORTED_UPLOAD_EXTENSIONS = ['.md', '.markdown', '.txt', '.docx', '.pdf', '.zip'] as const
+
+export const CreateMarkdownDocumentInputSchema = z.object({
+  filename: z.string().trim().min(1, '请输入文档名称').max(180),
+  markdownContent: z.string().trim().min(1, 'Markdown 内容不能为空').max(2_000_000),
+})
+export type CreateMarkdownDocumentInput = z.infer<typeof CreateMarkdownDocumentInputSchema>
+
+export const UpdateMarkdownDocumentInputSchema = z.object({
+  filename: z.string().trim().min(1, '请输入文档名称').max(180).optional(),
+  markdownContent: z.string().trim().min(1, 'Markdown 内容不能为空').max(2_000_000),
+})
+export type UpdateMarkdownDocumentInput = z.infer<typeof UpdateMarkdownDocumentInputSchema>

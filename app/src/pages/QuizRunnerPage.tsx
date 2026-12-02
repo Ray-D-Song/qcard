@@ -421,6 +421,8 @@ export function QuizRunnerPage() {
           paddingBottom: Math.max(insets.bottom + 32, 40),
           paddingHorizontal: 16,
         }}
+        automaticallyAdjustKeyboardInsets
+        keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
       >
         <View className="w-full max-w-2xl self-center gap-5">
