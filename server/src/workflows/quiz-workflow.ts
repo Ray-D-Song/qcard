@@ -460,29 +460,65 @@ export async function executeGradeAgentJob(
   }
 }
 
-async function selectConceptContextChunks(
+function extractSearchKeywords(input: string): string[] {
+  const rawTokens = input
+    .toLowerCase()
+    .split(/[\s,，。、；;：:（）()【】[\]「」『』？?！!·/\\|+=]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2)
+  return Array.from(new Set(rawTokens)).slice(0, 10)
+}
+
+async function loadProjectKnowledgeForChat(
   db: RuntimeContextDeps['db'],
   projectId: string,
-  conceptName: string
+  conceptName: string,
+  latestUserText = ''
 ) {
-  const allChunks = await db
-    .select({
-      chunkIndex: documentChunks.chunkIndex,
-      heading: documentChunks.heading,
-      content: documentChunks.content,
-    })
-    .from(documentChunks)
-    .where(eq(documentChunks.projectId, projectId))
-    .orderBy(asc(documentChunks.chunkIndex))
-    .limit(60)
+  const [docRows, chunkRows] = await Promise.all([
+    db
+      .select({ id: documents.id, filename: documents.filename })
+      .from(documents)
+      .where(eq(documents.projectId, projectId)),
+    db
+      .select({
+        chunkIndex: documentChunks.chunkIndex,
+        documentId: documentChunks.documentId,
+        heading: documentChunks.heading,
+        content: documentChunks.content,
+      })
+      .from(documentChunks)
+      .where(eq(documentChunks.projectId, projectId))
+      .orderBy(asc(documentChunks.chunkIndex))
+      .limit(300),
+  ])
 
-  const conceptLower = conceptName.toLowerCase()
-  const matched = allChunks.filter(
-    (ch) =>
-      ch.heading.toLowerCase().includes(conceptLower) ||
-      ch.content.toLowerCase().includes(conceptLower)
-  )
-  return matched.length > 0 ? matched.slice(0, 4) : allChunks.slice(0, 3)
+  const docNameMap = new Map(docRows.map((d) => [d.id, d.filename]))
+  const knowledgeChunks = chunkRows.map((ch) => ({
+    chunkIndex: ch.chunkIndex,
+    heading: ch.heading,
+    content: ch.content,
+    filename: docNameMap.get(ch.documentId),
+  }))
+
+  const keywords = extractSearchKeywords(`${conceptName} ${latestUserText}`)
+  const scored = knowledgeChunks.map((ch) => {
+    const haystack = `${ch.heading} ${ch.content}`.toLowerCase()
+    let score = 0
+    if (conceptName && haystack.includes(conceptName.toLowerCase())) score += 5
+    for (const kw of keywords) {
+      if (haystack.includes(kw)) score += 1
+    }
+    return { ch, score }
+  })
+  const matched = scored
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score || a.ch.chunkIndex - b.ch.chunkIndex)
+    .slice(0, 4)
+    .map((item) => item.ch)
+
+  const contextChunks = matched.length > 0 ? matched : knowledgeChunks.slice(0, 3)
+  return { contextChunks, knowledgeChunks }
 }
 
 async function resolveTargetForChat(
@@ -604,8 +640,6 @@ export async function executeChatAgentJob(
         .where(and(eq(projects.id, card.projectId), eq(projects.userId, params.userId)))
         .limit(1)
 
-      const contextChunks = await selectConceptContextChunks(db, card.projectId, card.conceptName)
-
       const historyRows = await db
         .select()
         .from(cardChatMessages)
@@ -620,6 +654,14 @@ export async function executeChatAgentJob(
 
       const completedHistory = historyRows.filter(
         (m) => m.id !== pendingMsg.id && (m.role === 'user' || m.status === 'completed')
+      )
+      const latestUserQuery =
+        [...completedHistory].reverse().find((m) => m.role === 'user')?.content ?? ''
+      const { contextChunks, knowledgeChunks } = await loadProjectKnowledgeForChat(
+        db,
+        card.projectId,
+        card.conceptName,
+        latestUserQuery
       )
 
       const target = await resolveTargetForChat(db, params.userId, ai, aiToolRunner)
@@ -651,6 +693,7 @@ export async function executeChatAgentJob(
               back: card.back,
             },
             contextChunks,
+            knowledgeChunks,
             history: resolvedHistory,
             onProgress: flusher.onProgress,
           })
@@ -696,8 +739,6 @@ export async function executeChatAgentJob(
       .where(and(eq(projects.id, question.projectId), eq(projects.userId, params.userId)))
       .limit(1)
 
-    const contextChunks = await selectConceptContextChunks(db, question.projectId, question.conceptName)
-
     const historyRows = await db
       .select()
       .from(questionChatMessages)
@@ -712,6 +753,14 @@ export async function executeChatAgentJob(
 
     const completedHistory = historyRows.filter(
       (m) => m.id !== pendingMsg.id && (m.role === 'user' || m.status === 'completed')
+    )
+    const latestUserQuery =
+      [...completedHistory].reverse().find((m) => m.role === 'user')?.content ?? ''
+    const { contextChunks, knowledgeChunks } = await loadProjectKnowledgeForChat(
+      db,
+      question.projectId,
+      question.conceptName,
+      latestUserQuery
     )
 
     const target = await resolveTargetForChat(db, params.userId, ai, aiToolRunner)
@@ -761,6 +810,7 @@ export async function executeChatAgentJob(
             explanation: question.explanation ?? '',
           },
           contextChunks,
+          knowledgeChunks,
           history: resolvedHistory,
           onProgress: flusher.onProgress,
         })

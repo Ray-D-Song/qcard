@@ -31,6 +31,8 @@ const DEFAULT_CAPABILITIES: AuthCapabilities = {
   hasSystemOpenAi: false,
   supportsVision: false,
   systemSupportsVision: false,
+  followUpSuggestionsEnabled: true,
+  systemFollowUpSuggestionsEnabled: true,
 };
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);

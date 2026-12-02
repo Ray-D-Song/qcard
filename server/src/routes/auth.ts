@@ -1,7 +1,14 @@
 import { zValidator } from '@hono/zod-validator'
-import { LoginInputSchema, OpenAiTestInputSchema, RegisterInputSchema, UserAiConfigSchema } from '@qcard/shared'
+import {
+  FollowUpSuggestionsModeSchema,
+  LoginInputSchema,
+  OpenAiTestInputSchema,
+  RegisterInputSchema,
+  UserAiConfigSchema,
+} from '@qcard/shared'
 import { eq, sql } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
+import { z } from 'zod'
 import { deleteCookie, setCookie } from 'hono/cookie'
 import { sign } from 'hono/jwt'
 import type { AppVariables } from '../adapters/types.js'
@@ -27,6 +34,10 @@ function formatPublicAiConfig(rawJson: string | null | undefined) {
       model: typeof parsed.model === 'string' ? parsed.model : '',
       auxModel: typeof parsed.auxModel === 'string' ? parsed.auxModel : '',
       supportsVision: Boolean(parsed.supportsVision),
+      followUpSuggestions:
+        parsed.followUpSuggestions === 'enabled' || parsed.followUpSuggestions === 'disabled'
+          ? parsed.followUpSuggestions
+          : ('system' as const),
       hasApiKey: Boolean(parsed.apiKey),
       apiKey: parsed.apiKey ? '••••••••' : '',
     }
@@ -237,9 +248,14 @@ authRoutes.put('/me/ai-config', requireAuth, zValidator('json', UserAiConfigSche
     .limit(1)
 
   let previousApiKey = ''
+  let previousFollowUpSuggestions: 'system' | 'enabled' | 'disabled' = 'system'
   if (existing?.aiConfigJson) {
     try {
-      previousApiKey = JSON.parse(existing.aiConfigJson).apiKey ?? ''
+      const prevParsed = JSON.parse(existing.aiConfigJson) as Record<string, unknown>
+      previousApiKey = typeof prevParsed.apiKey === 'string' ? prevParsed.apiKey : ''
+      if (prevParsed.followUpSuggestions === 'enabled' || prevParsed.followUpSuggestions === 'disabled') {
+        previousFollowUpSuggestions = prevParsed.followUpSuggestions
+      }
     } catch {
       previousApiKey = ''
     }
@@ -256,6 +272,7 @@ authRoutes.put('/me/ai-config', requireAuth, zValidator('json', UserAiConfigSche
     model: input.model?.trim() ?? '',
     auxModel: input.auxModel?.trim() ?? '',
     supportsVision: Boolean(input.supportsVision),
+    followUpSuggestions: input.followUpSuggestions ?? previousFollowUpSuggestions,
   }
 
   await db
@@ -268,6 +285,56 @@ authRoutes.put('/me/ai-config', requireAuth, zValidator('json', UserAiConfigSche
 
   return c.json({
     aiConfig: formatPublicAiConfig(JSON.stringify(stored)),
+  })
+})
+
+const UpdatePreferencesSchema = z.object({
+  followUpSuggestions: FollowUpSuggestionsModeSchema,
+})
+
+authRoutes.patch('/me/preferences', requireAuth, zValidator('json', UpdatePreferencesSchema), async (c) => {
+  const { db, ai } = c.get('deps')
+  const authUser = c.get('user')
+  const body = c.req.valid('json')
+
+  const [existing] = await db
+    .select({ aiConfigJson: users.aiConfigJson })
+    .from(users)
+    .where(eq(users.id, authUser.id))
+    .limit(1)
+
+  let prev: Record<string, unknown> = {
+    mode: 'system',
+    baseUrl: '',
+    apiKey: '',
+    model: '',
+    auxModel: '',
+    supportsVision: false,
+  }
+  if (existing?.aiConfigJson) {
+    try {
+      prev = { ...prev, ...(JSON.parse(existing.aiConfigJson) as Record<string, unknown>) }
+    } catch {
+      // keep defaults
+    }
+  }
+  const nextJson = JSON.stringify({
+    ...prev,
+    followUpSuggestions: body.followUpSuggestions,
+  })
+
+  await db
+    .update(users)
+    .set({
+      aiConfigJson: nextJson,
+      updatedAt: nowIso(),
+    })
+    .where(eq(users.id, authUser.id))
+
+  const capabilities = await resolveEffectiveUserCapabilities(db, authUser.id, ai)
+  return c.json({
+    aiConfig: formatPublicAiConfig(nextJson),
+    capabilities,
   })
 })
 

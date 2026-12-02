@@ -11,6 +11,7 @@ import { type AiToolRunner, readSystemDefaultAiConfig, testOpenAiCompatibleConfi
 
 const UpdateAdminSettingsSchema = z.object({
   registrationEnabled: z.boolean().optional(),
+  followUpSuggestionsEnabled: z.boolean().optional(),
   systemAiMode: AiProviderModeSchema.optional(),
   systemAiBaseUrl: z.string().optional(),
   systemAiApiKey: z.string().optional(),
@@ -45,6 +46,7 @@ adminRoutes.get('/settings', async (c) => {
 
   return c.json({
     registrationEnabled: map.get('registration_enabled') !== 'false',
+    followUpSuggestionsEnabled: map.get('follow_up_suggestions_enabled') !== 'false',
     systemAi: {
       mode: resolvedSystemAi.mode,
       baseUrl: resolvedSystemAi.baseUrl,
@@ -68,6 +70,13 @@ adminRoutes.patch('/settings', zValidator('json', UpdateAdminSettingsSchema), as
 
   if (typeof body.registrationEnabled === 'boolean') {
     await upsertSetting(db, 'registration_enabled', body.registrationEnabled ? 'true' : 'false')
+  }
+  if (typeof body.followUpSuggestionsEnabled === 'boolean') {
+    await upsertSetting(
+      db,
+      'follow_up_suggestions_enabled',
+      body.followUpSuggestionsEnabled ? 'true' : 'false'
+    )
   }
   if (body.systemAiMode) {
     await upsertSetting(db, 'system_ai_mode', body.systemAiMode)

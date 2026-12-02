@@ -6,6 +6,7 @@ import {
   type ConceptMastery,
   DEFAULT_CF_AI_MODEL,
   DEFAULT_CF_AUX_MODEL,
+  type FollowUpSuggestionsMode,
   type MemoryProfileData,
   type OpenAiConfigTestResult,
   type OpenAiTestProbeResult,
@@ -436,10 +437,42 @@ export async function resolveEffectiveUserCapabilities(
   hasSystemOpenAi: boolean
   supportsVision: boolean
   systemSupportsVision: boolean
+  followUpSuggestionsEnabled: boolean
+  systemFollowUpSuggestionsEnabled: boolean
   effectiveMode: 'cloudflare_ai' | 'openai_compatible' | 'unconfigured'
   effectiveModel: string
 }> {
   const sys = await readSystemDefaultAiConfig(db, systemConfig)
+  const [sysSuggRow] = await db
+    .select({ value: systemSettings.value })
+    .from(systemSettings)
+    .where(eq(systemSettings.key, 'follow_up_suggestions_enabled'))
+    .limit(1)
+  const systemFollowUpSuggestionsEnabled = sysSuggRow ? sysSuggRow.value !== 'false' : true
+
+  const [userRow] = await db
+    .select({ aiConfigJson: users.aiConfigJson })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1)
+  let userSuggestionsPref: FollowUpSuggestionsMode = 'system'
+  if (userRow?.aiConfigJson) {
+    try {
+      const parsed = JSON.parse(userRow.aiConfigJson) as { followUpSuggestions?: unknown }
+      if (parsed.followUpSuggestions === 'enabled' || parsed.followUpSuggestions === 'disabled') {
+        userSuggestionsPref = parsed.followUpSuggestions
+      }
+    } catch {
+      // Ignore malformed JSON
+    }
+  }
+  const followUpSuggestionsEnabled =
+    userSuggestionsPref === 'enabled'
+      ? true
+      : userSuggestionsPref === 'disabled'
+        ? false
+        : systemFollowUpSuggestionsEnabled
+
   try {
     const target = await resolveUserAiTarget(db, userId, systemConfig, 'primary')
     return {
@@ -447,6 +480,8 @@ export async function resolveEffectiveUserCapabilities(
       hasSystemOpenAi: Boolean(systemConfig.aiBaseUrl && systemConfig.aiApiKey),
       supportsVision: target.supportsVision,
       systemSupportsVision: sys.supportsVision,
+      followUpSuggestionsEnabled,
+      systemFollowUpSuggestionsEnabled,
       effectiveMode: target.kind === 'openai_compatible' ? 'openai_compatible' : 'cloudflare_ai',
       effectiveModel: target.model,
     }
@@ -456,6 +491,8 @@ export async function resolveEffectiveUserCapabilities(
       hasSystemOpenAi: Boolean(systemConfig.aiBaseUrl && systemConfig.aiApiKey),
       supportsVision: false,
       systemSupportsVision: sys.supportsVision,
+      followUpSuggestionsEnabled,
+      systemFollowUpSuggestionsEnabled,
       effectiveMode: 'unconfigured',
       effectiveModel: '',
     }
@@ -2711,6 +2748,7 @@ async function runFollowUpChatStream(options: {
   runner: AiToolRunner
   systemPrompt: string
   history: Array<{ role: 'user' | 'assistant'; content: string; imageDataUris?: string[] }>
+  knowledgeChunks?: KnowledgeChunkItem[]
   initialUserImageUris?: string[]
   initialUserImageLabel?: string
   onProgress?: (progress: AiStreamProgress) => void | Promise<void>
@@ -2751,40 +2789,99 @@ async function runFollowUpChatStream(options: {
     return { role: 'user', content: parts }
   })
 
-  const messages: AgentChatMessage[] = [{ role: 'system', content: options.systemPrompt }, ...chatMessages]
+  const workMessages: AgentChatMessage[] = [{ role: 'system', content: options.systemPrompt }, ...chatMessages]
+  const allKnowledgeChunks = options.knowledgeChunks ?? []
+  const knowledgeTools = allKnowledgeChunks.length > 0 ? buildKnowledgeTools() : []
 
-  const runFollowUpTurn = (turnMessages: AgentChatMessage[], maxTokens: number, fixedReasoning?: string) =>
+  const runFollowUpTurn = (
+    turnMessages: AgentChatMessage[],
+    maxTokens: number,
+    turnTools: AgentToolDefinition[],
+    fixedReasoning?: string
+  ) =>
     options.onProgress && options.runner.runTurnStream
-      ? options.runner.runTurnStream(options.target, turnMessages, [], options.cfAiBinding, {
+      ? options.runner.runTurnStream(options.target, turnMessages, turnTools, options.cfAiBinding, {
           maxTokens,
           onProgress: (p) =>
             options.onProgress?.({
-              reasoning: fixedReasoning ?? p.reasoning,
+              reasoning: fixedReasoning ? `${fixedReasoning}\n${p.reasoning}`.trim() : p.reasoning,
               content: p.content,
             }),
         })
-      : options.runner.runTurn(options.target, turnMessages, [], options.cfAiBinding, { maxTokens })
+      : options.runner.runTurn(options.target, turnMessages, turnTools, options.cfAiBinding, { maxTokens })
 
-  const result = await runFollowUpTurn(messages, 8192)
-  let reply = result.assistantText.trim()
-  let reasoning = (result.reasoningText ?? result.reasoningSnippet ?? '').trim()
+  let reply = ''
+  let reasoning = ''
+  let retrievalLog = ''
+  let didToolCall = false
 
-  // If thinking tokens exhausted the first turn before outputting final text, prompt once for direct final answer
+  if (knowledgeTools.length > 0) {
+    for (let round = 0; round < 3; round++) {
+      const turn = await runFollowUpTurn(workMessages, 4096, knowledgeTools, retrievalLog || undefined)
+      const turnReasoning = (turn.reasoningText ?? turn.reasoningSnippet ?? '').trim()
+
+      if (turn.toolCalls.length > 0) {
+        didToolCall = true
+        const outputs: Array<{ id: string; name: string; output: string }> = []
+        const summaries: string[] = []
+        for (const tc of turn.toolCalls) {
+          const parsedArgs = parseToolArgs(tc.arguments)
+          const res = executeKnowledgeTool(tc.name, parsedArgs, allKnowledgeChunks)
+          outputs.push({
+            id: tc.id,
+            name: tc.name,
+            output: res.handled ? res.resultText : JSON.stringify({ error: '未知工具' }),
+          })
+          if (res.logSummary) summaries.push(res.logSummary)
+        }
+        if (summaries.length > 0) {
+          retrievalLog = [retrievalLog, `检索参考资料：${summaries.join('；')}`].filter(Boolean).join('\n')
+          await options.onProgress?.({ reasoning: retrievalLog, content: '' })
+        }
+        appendAssistantAndToolMessages(workMessages, turn, outputs)
+        continue
+      }
+
+      reply = turn.assistantText.trim()
+      reasoning = [retrievalLog, turnReasoning].filter(Boolean).join('\n').trim()
+      break
+    }
+
+    if (!reply) {
+      if (didToolCall) {
+        workMessages.push({
+          role: 'user',
+          content: '请严格基于以上检索到的参考资料原文，用清晰简洁的简体中文给出最终解答正文，不要再调用工具。',
+        })
+      }
+      const finalTurn = await runFollowUpTurn(workMessages, 4096, [], retrievalLog || undefined)
+      reply = finalTurn.assistantText.trim()
+      const finalReasoning = (finalTurn.reasoningText ?? finalTurn.reasoningSnippet ?? '').trim()
+      reasoning = [retrievalLog, finalReasoning].filter(Boolean).join('\n').trim()
+    }
+  } else {
+    const result = await runFollowUpTurn(workMessages, 8192, [])
+    reply = result.assistantText.trim()
+    reasoning = (result.reasoningText ?? result.reasoningSnippet ?? '').trim()
+  }
+
+  // If thinking tokens exhausted the turn before outputting final text, prompt once for direct final answer
   if (!reply && reasoning) {
     await options.onProgress?.({ reasoning, content: '' })
     const summaryTurn = await runFollowUpTurn(
       [
-        ...messages,
+        ...workMessages,
         {
           role: 'assistant',
           content: `（初步思考：\n${reasoning.slice(0, 2500)}\n）`,
         },
         {
           role: 'user',
-          content: '请直接根据以上分析，用清晰简洁的简体中文给出最终解答正文，不需要再输出思考过程。',
+          content: '请直接根据以上分析与参考资料，用清晰简洁的简体中文给出最终解答正文，不需要再输出思考过程。',
         },
       ],
       2048,
+      [],
       reasoning
     )
     reply = summaryTurn.assistantText.trim()
@@ -2821,11 +2918,13 @@ export async function aiFollowUpQuestionChat(options: {
     explanation: string
   }
   contextChunks: KnowledgeChunkItem[]
+  knowledgeChunks?: KnowledgeChunkItem[]
   history: Array<{ role: 'user' | 'assistant'; content: string; imageDataUris?: string[] }>
   onProgress?: (progress: AiStreamProgress) => void | Promise<void>
 }): Promise<{ reply: string; reasoning?: string }> {
   const runner = options.runner ?? defaultAiToolRunner
   const excerpt = formatKnowledgeExcerpt(options.contextChunks)
+  const hasTools = (options.knowledgeChunks?.length ?? 0) > 0
 
   const optionsText =
     options.question.options.length > 0
@@ -2834,7 +2933,7 @@ export async function aiFollowUpQuestionChat(options: {
 
   const submittedImgCount = options.question.userImageDataUris?.length ?? 0
 
-  const systemPrompt = `你是 QCard 的 AI 错题辅导助教。请围绕以下题目，结合学习资料，耐心、清晰、直击痛点地解答学生的追问。
+  const systemPrompt = `你是 QCard 的 AI 错题辅导助教。请严格结合当前项目的参考资料，耐心、清晰、直击痛点地解答学生的追问。
 
 项目：${options.projectTitle}
 知识点：${options.question.conceptName}
@@ -2847,8 +2946,9 @@ AI 批注：${options.question.aiGradingNote || '无'}
 原题解析：${options.question.explanation || '无'}
 
 ${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
-1. **直击重点、简洁高效**：先用 1~2 句话直接给出结论并点透核心因果，再聚焦回答学生当前提出的具体疑问；全文通常控制在 120~260 字以内，不要铺陈背景、完整真值表或多余对比大表（除非学生明确要求“详细推导/列完整表/展开讲”）。
-2. 用简体中文与简洁 Markdown 排版（重点加粗，数学公式/上下标/逻辑符号统一用 $...$ 或 $$...$$ 包裹）。`
+1. **严格依据参考资料**：优先以当前项目的参考资料为准；${hasTools ? '若上方摘录不足以确定细节、定义、公式约定或学生提到新概念，请主动调用 search_knowledge / read_knowledge_chunks / list_knowledge_sections 检索原文后再作答；若资料中未提及则如实说明，不要臆造。' : '若资料中未涵盖部分细节，请如实区分资料原文与补充解释。'}
+2. **直击重点、简洁高效**：先用 1~2 句话直接给出结论并点透核心因果，再聚焦回答学生当前提出的具体疑问；全文通常控制在 120~260 字以内，不要铺陈背景、完整真值表或多余对比大表（除非学生明确要求“详细推导/列完整表/展开讲”）。
+3. 用简体中文与简洁 Markdown 排版（重点加粗，数学公式/上下标/逻辑符号统一用 $...$ 或 $$...$$ 包裹）。`
 
   return runFollowUpChatStream({
     target: options.target,
@@ -2856,6 +2956,7 @@ ${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
     runner,
     systemPrompt,
     history: options.history,
+    knowledgeChunks: options.knowledgeChunks,
     initialUserImageUris: options.question.userImageDataUris,
     initialUserImageLabel: '[学生在本题原答卷上传的手写/作答图片]：',
     onProgress: options.onProgress,
@@ -2877,13 +2978,15 @@ export async function aiFollowUpCardChat(options: {
     back: string
   }
   contextChunks: KnowledgeChunkItem[]
+  knowledgeChunks?: KnowledgeChunkItem[]
   history: Array<{ role: 'user' | 'assistant'; content: string; imageDataUris?: string[] }>
   onProgress?: (progress: AiStreamProgress) => void | Promise<void>
 }): Promise<{ reply: string; reasoning?: string }> {
   const runner = options.runner ?? defaultAiToolRunner
   const excerpt = formatKnowledgeExcerpt(options.contextChunks)
+  const hasTools = (options.knowledgeChunks?.length ?? 0) > 0
 
-  const systemPrompt = `你是 QCard 的 Anki 记忆卡学习助教。学生正在复习这张记忆卡，请结合卡片正反面与知识库资料，用通俗透彻、启发思考的方式解答学生的追问与概念拓展需求。
+  const systemPrompt = `你是 QCard 的 Anki 记忆卡学习助教。学生正在复习这张记忆卡，请严格结合卡片正反面与当前项目参考资料，用通俗透彻、启发思考的方式解答学生的追问与概念拓展需求。
 
 项目：${options.projectTitle}
 知识点：${options.card.conceptName}
@@ -2892,8 +2995,9 @@ export async function aiFollowUpCardChat(options: {
 卡片背面（标准答案）：${options.card.back}
 
 ${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
-1. **简练直击痛点**：先用 1~2 句话正面给出结论并说明核心原因，再补充最多 2 条关键点或 1 句对比口诀；正文总长度控制在 120~250 字以内，不要罗列冗长推导、完整真值表或无关扩展（除非学生主动要求展开或举例）。
-2. 用简体中文与简洁 Markdown 排版（重点加粗，数学公式、上下标或逻辑表达式使用 $...$ / $$...$$ LaTeX 包裹）。`
+1. **严格依据参考资料**：优先对照项目参考资料中的定义、约定与推导逻辑作答；${hasTools ? '如果摘录内容不完整或涉及新名词/相邻章节，请主动调用 search_knowledge / read_knowledge_chunks / list_knowledge_sections 查阅参考资料后再回答；资料未提及的内容请如实注明。' : '资料未提及的补充解释请明确区分。'}
+2. **简练直击痛点**：先用 1~2 句话正面给出结论并说明核心原因，再补充最多 2 条关键点或 1 句对比口诀；正文总长度控制在 120~250 字以内，不要罗列冗长推导、完整真值表或无关扩展（除非学生主动要求展开或举例）。
+3. 用简体中文与简洁 Markdown 排版（重点加粗，数学公式、上下标或逻辑表达式使用 $...$ / $$...$$ LaTeX 包裹）。`
 
   return runFollowUpChatStream({
     target: options.target,
@@ -2901,6 +3005,7 @@ ${excerpt ? `相关知识库原文摘录：\n${excerpt}\n` : ''}要求：
     runner,
     systemPrompt,
     history: options.history,
+    knowledgeChunks: options.knowledgeChunks,
     onProgress: options.onProgress,
   })
 }

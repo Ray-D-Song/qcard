@@ -42,8 +42,11 @@ export function SettingsPage() {
   const [auxModel, setAuxModel] = useState(user?.aiConfig?.auxModel ?? DEFAULT_CF_AUX_MODEL);
   const [supportsVision, setSupportsVision] = useState(Boolean(user?.aiConfig?.supportsVision));
   const [saving, setSaving] = useState(false);
+  const [savingPref, setSavingPref] = useState(false);
   const [savedMsg, setSavedMsg] = useState('');
   const [error, setError] = useState('');
+
+  const followUpPref = user?.aiConfig?.followUpSuggestions ?? 'system';
 
   const cfVisionState = useCfModelVision(model, mode === 'cloudflare_ai');
 
@@ -69,6 +72,20 @@ export function SettingsPage() {
     await refresh();
   };
 
+  const handleChangeFollowUpPref = async (next: 'system' | 'enabled' | 'disabled') => {
+    if (savingPref || followUpPref === next) return;
+    setSavingPref(true);
+    setError('');
+    try {
+      await api.updateMyPreferences({ followUpSuggestions: next });
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存失败');
+    } finally {
+      setSavingPref(false);
+    }
+  };
+
   const handleSave = async () => {
     setSaving(true);
     setError('');
@@ -86,6 +103,7 @@ export function SettingsPage() {
             : mode === 'openai_compatible'
               ? supportsVision
               : false,
+        followUpSuggestions: followUpPref,
       });
       await refresh();
       setSavedMsg('个人 AI 模型设置已保存');
@@ -174,6 +192,46 @@ export function SettingsPage() {
                 </View>
               </View>
               <Switch checked={isDarkColorScheme} onCheckedChange={toggleColorScheme} />
+            </View>
+
+            <View className="rounded-xl border border-border p-3.5 gap-2.5">
+              <View className="flex-row items-center justify-between gap-2">
+                <Text className="text-sm font-medium text-foreground">对话推荐问题</Text>
+                <Text className="text-xs text-muted-foreground">
+                  {capabilities.followUpSuggestionsEnabled ? '已开启' : '已关闭'}
+                </Text>
+              </View>
+              <View className="flex-row gap-2">
+                {(
+                  [
+                    {
+                      id: 'system',
+                      label: `跟随全局（${capabilities.systemFollowUpSuggestionsEnabled ? '开' : '关'}）`,
+                    },
+                    { id: 'enabled', label: '开启' },
+                    { id: 'disabled', label: '关闭' },
+                  ] as const
+                ).map((opt) => (
+                  <Pressable
+                    key={opt.id}
+                    disabled={savingPref}
+                    onPress={() => void handleChangeFollowUpPref(opt.id)}
+                    className={cn(
+                      'flex-1 rounded-lg border py-2 px-2.5',
+                      followUpPref === opt.id ? 'border-primary bg-primary/5' : 'border-border'
+                    )}
+                  >
+                    <Text
+                      className={cn(
+                        'text-xs font-medium text-center',
+                        followUpPref === opt.id ? 'text-primary' : 'text-foreground'
+                      )}
+                    >
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
             </View>
 
             <View className="gap-2">

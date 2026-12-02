@@ -2696,4 +2696,284 @@ describe('QCard POC End-to-End', () => {
     const otherGlobalHist = await app.request('/api/cards/reviews', { headers: { Cookie: cookie2 } })
     expect(((await otherGlobalHist.json()) as typeof histData).logs).toHaveLength(0)
   })
+
+  it('supports tutor knowledge-tool retrieval and global/personal follow-up suggestion toggles', async () => {
+    const baseRunner = createMockToolRunner()
+    const capturedToolNames: string[] = []
+    const capturedToolResults: string[] = []
+    let suggestionCalls = 0
+
+    const runner: AiToolRunner = {
+      async runTurn(target, messages, tools, options) {
+        const sys = contentToString(messages[0]?.content as string | AgentContentPart[] | undefined)
+        const last = messages[messages.length - 1]
+        if (sys.includes('建议器')) {
+          suggestionCalls += 1
+          return {
+            assistantText: 'R-2R 梯形网络的优点？\n量化误差怎么算？',
+            reasoningSnippet: '',
+            toolCalls: [],
+          }
+        }
+        if (sys.includes('学习助教')) {
+          if (tools) {
+            for (const t of tools) capturedToolNames.push(t.name)
+          }
+          if (last?.role === 'user') {
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                {
+                  id: 'tc-search-r2r',
+                  name: 'search_knowledge',
+                  arguments: { keyword: 'R-2R' },
+                },
+              ],
+            }
+          }
+          if (last?.role === 'tool' && last.name === 'search_knowledge') {
+            capturedToolResults.push(contentToString(last.content))
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                {
+                  id: 'tc-read-r2r',
+                  name: 'read_knowledge_chunks',
+                  arguments: { indices: [0] },
+                },
+              ],
+            }
+          }
+          if (last?.role === 'tool' && last.name === 'read_knowledge_chunks') {
+            capturedToolResults.push(contentToString(last.content))
+            return {
+              assistantText: '根据项目资料（dac-notes.md），R-2R 梯形网络输出电压为 Vout = -Vref * D / 2^n。',
+              reasoningSnippet: '已检索参考资料并核对公式',
+              toolCalls: [],
+            }
+          }
+          return { assistantText: '未查到相关信息', reasoningSnippet: '', toolCalls: [] }
+        }
+        if (sys.includes('自主 Anki 制卡 Agent')) {
+          if (last?.role === 'user') {
+            return {
+              assistantText: '',
+              reasoningSnippet: '',
+              toolCalls: [
+                { id: 'p1', name: 'plan_flashcards', arguments: { plannedCount: 1, rationale: 'test' } },
+                {
+                  id: 'c1',
+                  name: 'create_flashcard',
+                  arguments: {
+                    conceptName: 'CAP 定理',
+                    cardType: 'basic',
+                    front: 'DAC 分辨率定义？',
+                    back: '最小分辨电压与满量程之比。',
+                    tags: ['dac'],
+                  },
+                },
+                { id: 'f1', name: 'finish_flashcards', arguments: { summary: 'done' } },
+              ],
+            }
+          }
+          return { assistantText: '', reasoningSnippet: '', toolCalls: [] }
+        }
+        return baseRunner.runTurn(target, messages, tools, options)
+      },
+      async runTurnStream(target, messages, tools, cfAiBinding, options) {
+        const res = await this.runTurn(target, messages, tools, cfAiBinding, options)
+        if (res.assistantText) {
+          await options?.onProgress?.({
+            content: res.assistantText,
+            reasoning: res.reasoningSnippet,
+          })
+        }
+        return res
+      },
+    }
+
+    const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
+    const app = createApp(deps, { aiRunner: runner })
+
+    const adminReg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin-pref@example.com', name: 'Admin', password: 'password123' }),
+    })
+    const adminCookie = extractCookie(adminReg)
+
+    const userReg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'member-pref@example.com', name: 'Member', password: 'password123' }),
+    })
+    const userCookie = extractCookie(userReg)
+
+    // Admin creates a project + quiz + card for testing retrieval & suggestions
+    const projRes = await app.request('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ title: 'DAC 资料检索项目' }),
+    })
+    const { project } = (await projRes.json()) as { project: { id: string } }
+
+    const form = new FormData()
+    form.append(
+      'files',
+      new File(['# R-2R 梯形电阻网络\nR-2R 梯形网络输出电压公式为 Vout = -Vref * D / 2^n。'], 'dac-notes.md', {
+        type: 'text/markdown',
+      })
+    )
+    await app.request(`/api/projects/${project.id}/documents`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie },
+      body: form,
+    })
+
+    const qRes = await app.request(`/api/projects/${project.id}/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ mode: 'diagnostic', questionCount: 3 }),
+    })
+    const qCreated = (await qRes.json()) as { session: { id: string } }
+    const qReady = await waitForQuizStatus(app, qCreated.session.id, adminCookie, 'generating')
+    await app.request(`/api/quizzes/${qCreated.session.id}/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ answers: qReady.questions.map((q) => ({ questionId: q.id, userAnswer: 'A' })) }),
+    })
+    await waitForQuizStatus(app, qCreated.session.id, adminCookie, 'grading')
+    const questionId = qReady.questions[0]!.id
+
+    const cardGenRes = await app.request(`/api/projects/${project.id}/cards/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ preferWeak: false, cardTypes: ['basic'] }),
+    })
+    expect(cardGenRes.status).toBe(202)
+    await waitForCardGenJob(app, project.id, adminCookie)
+    const dueRes = await app.request(`/api/projects/${project.id}/cards/due`, { headers: { Cookie: adminCookie } })
+    const cardId = ((await dueRes.json()) as { cards: Array<{ id: string }> }).cards[0]!.id
+
+    // 1. Follow-up tutor retrieves knowledge via tools and includes doc content in tool result
+    const chatRes = await app.request(`/api/cards/${cardId}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'R-2R 梯形网络的公式是什么？' }] }),
+    })
+    expect(chatRes.status).toBe(202)
+    const { assistantMessage } = (await chatRes.json()) as { assistantMessage: { id: string } }
+
+    let msgsSnapshot: Array<{ id: string; status: string; content: string; errorMessage?: string }> = []
+    let doneMsg: { id: string; status: string; content: string; errorMessage?: string } | undefined
+    for (let i = 0; i < 40; i++) {
+      const mRes = await app.request(`/api/cards/${cardId}/messages`, { headers: { Cookie: adminCookie } })
+      const body = (await mRes.json()) as { messages: typeof msgsSnapshot }
+      msgsSnapshot = body.messages
+      const hit = body.messages.find((m) => m.id === assistantMessage.id)
+      if (hit?.status === 'completed' || hit?.status === 'failed') {
+        doneMsg = hit
+        break
+      }
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    expect(doneMsg, JSON.stringify(msgsSnapshot)).toBeDefined()
+    expect(doneMsg?.status, doneMsg?.errorMessage).toBe('completed')
+    expect(doneMsg?.content).toContain('Vout = -Vref * D / 2^n')
+    expect(capturedToolNames).toContain('search_knowledge')
+    expect(capturedToolNames).toContain('read_knowledge_chunks')
+    expect(capturedToolNames).toContain('list_knowledge_sections')
+    expect(capturedToolResults.join('\n')).toContain('"keyword":"r-2r"')
+    expect(capturedToolResults.join('\n')).toContain('R-2R 梯形电阻网络')
+    expect(capturedToolResults.join('\n')).toContain('Vout = -Vref * D / 2^n')
+
+    // 2. Global + Personal followUpSuggestions toggles
+    // Member cannot change admin settings
+    const forbiddenAdmin = await app.request('/api/admin/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: userCookie },
+      body: JSON.stringify({ followUpSuggestionsEnabled: false }),
+    })
+    expect(forbiddenAdmin.status).toBe(403)
+
+    // Default ON -> question & card suggestions call AI
+    const qSugBefore = await app.request(`/api/quizzes/questions/${questionId}/suggestions`, {
+      headers: { Cookie: adminCookie },
+    })
+    expect(qSugBefore.status).toBe(200)
+    expect(((await qSugBefore.json()) as { suggestions: string[] }).suggestions).toHaveLength(2)
+    expect(suggestionCalls).toBe(1)
+
+    // Global OFF -> member + admin both inherit OFF, suggestions short-circuit with disabled: true
+    const patchOff = await app.request('/api/admin/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ followUpSuggestionsEnabled: false }),
+    })
+    expect(patchOff.status).toBe(200)
+
+    const adminSettingsOff = (await (
+      await app.request('/api/admin/settings', { headers: { Cookie: adminCookie } })
+    ).json()) as { followUpSuggestionsEnabled: boolean }
+    expect(adminSettingsOff.followUpSuggestionsEnabled).toBe(false)
+
+    const meOff = (await (await app.request('/api/auth/me', { headers: { Cookie: adminCookie } })).json()) as {
+      capabilities: { followUpSuggestionsEnabled: boolean; systemFollowUpSuggestionsEnabled: boolean }
+    }
+    expect(meOff.capabilities.followUpSuggestionsEnabled).toBe(false)
+    expect(meOff.capabilities.systemFollowUpSuggestionsEnabled).toBe(false)
+
+    const qSugDisabled = (await (
+      await app.request(`/api/quizzes/questions/${questionId}/suggestions`, { headers: { Cookie: adminCookie } })
+    ).json()) as { suggestions: string[]; disabled?: boolean }
+    expect(qSugDisabled.disabled).toBe(true)
+    expect(qSugDisabled.suggestions).toHaveLength(0)
+
+    const cSugDisabled = (await (
+      await app.request(`/api/cards/${cardId}/suggestions`, { headers: { Cookie: adminCookie } })
+    ).json()) as { suggestions: string[]; disabled?: boolean }
+    expect(cSugDisabled.disabled).toBe(true)
+    expect(cSugDisabled.suggestions).toHaveLength(0)
+    expect(suggestionCalls).toBe(1) // no AI call made while disabled
+
+    // Personal override ON while global OFF -> effective ON
+    const prefOn = await app.request('/api/auth/me/preferences', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ followUpSuggestions: 'enabled' }),
+    })
+    expect(prefOn.status).toBe(200)
+    const prefOnBody = (await prefOn.json()) as {
+      capabilities: { followUpSuggestionsEnabled: boolean; systemFollowUpSuggestionsEnabled: boolean }
+    }
+    expect(prefOnBody.capabilities.followUpSuggestionsEnabled).toBe(true)
+    expect(prefOnBody.capabilities.systemFollowUpSuggestionsEnabled).toBe(false)
+
+    const cSugOverrideOn = (await (
+      await app.request(`/api/cards/${cardId}/suggestions`, { headers: { Cookie: adminCookie } })
+    ).json()) as { suggestions: string[]; disabled?: boolean }
+    expect(cSugOverrideOn.disabled).toBeUndefined()
+    expect(cSugOverrideOn.suggestions).toHaveLength(2)
+    expect(suggestionCalls).toBe(2)
+
+    // Global ON + Personal OFF -> effective OFF
+    await app.request('/api/admin/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ followUpSuggestionsEnabled: true }),
+    })
+    const prefOff = (await (
+      await app.request('/api/auth/me/preferences', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({ followUpSuggestions: 'disabled' }),
+      })
+    ).json()) as {
+      capabilities: { followUpSuggestionsEnabled: boolean; systemFollowUpSuggestionsEnabled: boolean }
+    }
+    expect(prefOff.capabilities.followUpSuggestionsEnabled).toBe(false)
+    expect(prefOff.capabilities.systemFollowUpSuggestionsEnabled).toBe(true)
+  })
 })

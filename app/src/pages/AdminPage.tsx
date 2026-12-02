@@ -24,6 +24,7 @@ import { cn } from '~/lib/utils';
 
 interface AdminDashboardCache {
   registrationEnabled: boolean;
+  followUpSuggestionsEnabled: boolean;
   systemAi: {
     mode: 'system' | 'cloudflare_ai' | 'openai_compatible';
     baseUrl: string;
@@ -44,6 +45,9 @@ export function AdminPage() {
 
   const [registrationEnabled, setRegistrationEnabled] = useState(
     cached?.registrationEnabled ?? true
+  );
+  const [followUpSuggestionsEnabled, setFollowUpSuggestionsEnabled] = useState(
+    cached?.followUpSuggestionsEnabled ?? true
   );
   const [systemAiMode, setSystemAiMode] = useState<'system' | 'cloudflare_ai' | 'openai_compatible'>(
     cached?.systemAi.mode ?? 'cloudflare_ai'
@@ -72,6 +76,7 @@ export function AdminPage() {
       const [settingsRes, usersRes] = await Promise.all([api.adminSettings(), api.adminUsers()]);
       const next: AdminDashboardCache = {
         registrationEnabled: settingsRes.registrationEnabled,
+        followUpSuggestionsEnabled: settingsRes.followUpSuggestionsEnabled,
         systemAi: {
           mode: settingsRes.systemAi.mode,
           baseUrl: settingsRes.systemAi.baseUrl,
@@ -85,6 +90,7 @@ export function AdminPage() {
         users: usersRes.users,
       };
       setRegistrationEnabled(next.registrationEnabled);
+      setFollowUpSuggestionsEnabled(next.followUpSuggestionsEnabled);
       setSystemAiMode(next.systemAi.mode);
       setSystemAiBaseUrl(next.systemAi.baseUrl);
       setSystemAiApiKey(next.systemAi.apiKey);
@@ -108,6 +114,13 @@ export function AdminPage() {
     await api.updateAdminSettings({ registrationEnabled: checked });
     void load();
     setMsg(checked ? '已开启新用户注册' : '已关闭新用户注册');
+  };
+
+  const handleToggleFollowUpSuggestions = async (checked: boolean) => {
+    setFollowUpSuggestionsEnabled(checked);
+    await api.updateAdminSettings({ followUpSuggestionsEnabled: checked });
+    await Promise.all([load(), refreshAuth()]);
+    setMsg(checked ? '已全局开启对话推荐问题' : '已全局关闭对话推荐问题');
   };
 
   const handleSaveSystemAi = async () => {
@@ -174,9 +187,9 @@ export function AdminPage() {
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">注册管理</CardTitle>
+            <CardTitle className="text-base">系统设置</CardTitle>
           </CardHeader>
-          <CardContent>
+          <CardContent className="gap-4">
             <View className="flex-row items-center justify-between gap-3">
               <View className="flex-1">
                 <Text className="font-medium text-sm text-foreground">允许新用户注册</Text>
@@ -187,6 +200,20 @@ export function AdminPage() {
               <Switch
                 checked={registrationEnabled}
                 onCheckedChange={(checked) => void handleToggleRegistration(checked)}
+              />
+            </View>
+            <View className="flex-row items-center justify-between gap-3 pt-3 border-t border-border">
+              <View className="flex-1">
+                <Text className="font-medium text-sm text-foreground">对话推荐问题</Text>
+                <Text className="text-xs text-muted-foreground">
+                  {followUpSuggestionsEnabled
+                    ? '当前全局开启，成员可在个人设置中单独调整'
+                    : '当前全局关闭，成员可在个人设置中单独调整'}
+                </Text>
+              </View>
+              <Switch
+                checked={followUpSuggestionsEnabled}
+                onCheckedChange={(checked) => void handleToggleFollowUpSuggestions(checked)}
               />
             </View>
           </CardContent>

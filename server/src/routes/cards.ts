@@ -30,6 +30,7 @@ import {
   type AiToolRunner,
   aiEvaluateFlashcardAnswer,
   aiGenerateCardSuggestions,
+  resolveEffectiveUserCapabilities,
   resolveUserAiTarget,
 } from '../services/ai.js'
 import { executeCardGenAgentJob, executeChatAgentJob } from '../workflows/quiz-workflow.js'
@@ -836,6 +837,11 @@ export function createCardRoutes(aiRunner?: AiToolRunner) {
       .limit(1)
 
     if (!card) return c.json({ error: '卡片不存在' }, 404)
+
+    const capabilities = await resolveEffectiveUserCapabilities(db, user.id, ai)
+    if (!capabilities.followUpSuggestionsEnabled) {
+      return c.json({ suggestions: [], model: '', disabled: true })
+    }
 
     let target
     try {

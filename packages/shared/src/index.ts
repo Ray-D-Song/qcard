@@ -6,6 +6,9 @@ export type UserRole = z.infer<typeof UserRoleSchema>
 export const AiProviderModeSchema = z.enum(['system', 'cloudflare_ai', 'openai_compatible'])
 export type AiProviderMode = z.infer<typeof AiProviderModeSchema>
 
+export const FollowUpSuggestionsModeSchema = z.enum(['system', 'enabled', 'disabled'])
+export type FollowUpSuggestionsMode = z.infer<typeof FollowUpSuggestionsModeSchema>
+
 export const UserAiConfigSchema = z.object({
   mode: AiProviderModeSchema.default('system'),
   baseUrl: z.string().url().optional().or(z.literal('')),
@@ -13,6 +16,7 @@ export const UserAiConfigSchema = z.object({
   model: z.string().optional().or(z.literal('')),
   auxModel: z.string().optional().or(z.literal('')),
   supportsVision: z.boolean().optional().default(false),
+  followUpSuggestions: FollowUpSuggestionsModeSchema.optional().default('system'),
 })
 export type UserAiConfig = z.infer<typeof UserAiConfigSchema>
 

@@ -27,6 +27,7 @@ import {
   aiGenerateQuestionSuggestions,
   computeCoverageSignature,
   computeDeterministicChunkCoverage,
+  resolveEffectiveUserCapabilities,
   resolveUserAiTarget,
 } from '../services/ai.js'
 import { executeChatAgentJob, executeGradeAgentJob, executeQuizAgentJob } from '../workflows/quiz-workflow.js'
@@ -880,6 +881,11 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
     if (!session) return c.json({ error: '测验不存在' }, 404)
     if (session.status !== 'completed') {
       return c.json({ error: '测验尚未批改完成' }, 400)
+    }
+
+    const capabilities = await resolveEffectiveUserCapabilities(db, user.id, ai)
+    if (!capabilities.followUpSuggestionsEnabled) {
+      return c.json({ suggestions: [], model: '', disabled: true })
     }
 
     let target

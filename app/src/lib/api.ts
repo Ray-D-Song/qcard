@@ -27,6 +27,7 @@ export interface UserInfo {
     model: string;
     auxModel?: string;
     supportsVision?: boolean;
+    followUpSuggestions?: 'system' | 'enabled' | 'disabled';
     hasApiKey: boolean;
     apiKey: string;
   } | null;
@@ -38,6 +39,8 @@ export interface AuthCapabilities {
   hasSystemOpenAi: boolean;
   supportsVision: boolean;
   systemSupportsVision: boolean;
+  followUpSuggestionsEnabled: boolean;
+  systemFollowUpSuggestionsEnabled: boolean;
 }
 
 export interface ProjectSummary {
@@ -226,6 +229,14 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
+  updateMyPreferences: (data: { followUpSuggestions: 'system' | 'enabled' | 'disabled' }) =>
+    request<{ aiConfig: UserInfo['aiConfig']; capabilities: AuthCapabilities }>(
+      '/auth/me/preferences',
+      {
+        method: 'PATCH',
+        body: JSON.stringify(data),
+      }
+    ),
   testMyAiConfig: (data: OpenAiTestInput) =>
     request<OpenAiConfigTestResult>('/auth/me/ai-config/test', {
       method: 'POST',
@@ -235,6 +246,7 @@ export const api = {
   adminSettings: () =>
     request<{
       registrationEnabled: boolean;
+      followUpSuggestionsEnabled: boolean;
       systemAi: {
         mode: 'system' | 'cloudflare_ai' | 'openai_compatible';
         baseUrl: string;
@@ -249,6 +261,7 @@ export const api = {
     }>('/admin/settings'),
   updateAdminSettings: (data: {
     registrationEnabled?: boolean;
+    followUpSuggestionsEnabled?: boolean;
     systemAiMode?: 'system' | 'cloudflare_ai' | 'openai_compatible';
     systemAiBaseUrl?: string;
     systemAiApiKey?: string;

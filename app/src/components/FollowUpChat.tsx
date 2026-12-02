@@ -234,6 +234,7 @@ function FollowUpChatThread({
 }) {
   const { capabilities } = useAuth();
   const supportsVision = capabilities.supportsVision;
+  const suggestionsEnabled = capabilities.followUpSuggestionsEnabled;
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const authHeaders = useMemo(() => getAuthHeaders(), []);
 
@@ -254,7 +255,7 @@ function FollowUpChatThread({
     () => suggestionsCache.get(adapter.cacheKey) ?? []
   );
   const [loadingSuggestions, setLoadingSuggestions] = useState(
-    () => !suggestionsCache.has(adapter.cacheKey)
+    () => suggestionsEnabled && !suggestionsCache.has(adapter.cacheKey)
   );
 
   const adapterRef = useRef(adapter);
@@ -281,6 +282,11 @@ function FollowUpChatThread({
   }, [refreshMessages]);
 
   useEffect(() => {
+    if (!suggestionsEnabled) {
+      setSuggestions([]);
+      setLoadingSuggestions(false);
+      return;
+    }
     const cached = suggestionsCache.get(adapter.cacheKey);
     if (cached) {
       setSuggestions(cached);
@@ -292,6 +298,10 @@ function FollowUpChatThread({
     adapterRef.current
       .fetchSuggestions(controller.signal)
       .then((res) => {
+        if ((res as { disabled?: boolean }).disabled) {
+          setSuggestions([]);
+          return;
+        }
         const next =
           res.suggestions.length > 0 ? res.suggestions : adapterRef.current.getFallbackSuggestions();
         suggestionsCache.set(adapter.cacheKey, next);
@@ -305,7 +315,7 @@ function FollowUpChatThread({
         if (!controller.signal.aborted) setLoadingSuggestions(false);
       });
     return () => controller.abort();
-  }, [adapter.cacheKey]);
+  }, [adapter.cacheKey, suggestionsEnabled]);
 
   const generatingMsg = chatMessages.find((m) => m.status === 'generating');
   const isGenerating = Boolean(generatingMsg);
@@ -495,7 +505,6 @@ function FollowUpChatThread({
     <View className="flex-1 bg-background flex-col">
       <View className="px-4 py-3 border-b border-border flex-row items-center justify-between gap-2 bg-card">
         <View className="flex-row items-center gap-2 flex-1 min-w-0">
-          <Sparkles size={16} color="#0284c7" />
           <Text className="text-sm font-semibold text-foreground" numberOfLines={1}>
             拓展对话 · {adapter.conceptName}
           </Text>
@@ -534,26 +543,34 @@ function FollowUpChatThread({
             <Text className="text-xs text-muted-foreground">正在加载对话记录...</Text>
           </View>
         ) : chatMessages.length === 0 ? (
-          <View className="py-6 gap-4">
-            <Text className="text-xs text-muted-foreground text-center">
-              可以继续就细节或原理提问：
-            </Text>
-            <View className="gap-2">
-              {loadingSuggestions ? (
-                <Text className="text-xs text-muted-foreground text-center">正在生成推荐问题...</Text>
-              ) : (
-                suggestions.map((q) => (
-                  <Pressable
-                    key={q}
-                    onPress={() => void sendText(q)}
-                    className="rounded-xl border border-border bg-card px-3.5 py-2.5 active:bg-accent"
-                  >
-                    <Text className="text-xs text-foreground leading-relaxed">{q}</Text>
-                  </Pressable>
-                ))
-              )}
+          suggestionsEnabled && (loadingSuggestions || suggestions.length > 0) ? (
+            <View className="py-6 gap-4">
+              <Text className="text-xs text-muted-foreground text-center">
+                可以继续就细节或原理提问：
+              </Text>
+              <View className="gap-2">
+                {loadingSuggestions ? (
+                  <Text className="text-xs text-muted-foreground text-center">正在生成推荐问题...</Text>
+                ) : (
+                  suggestions.map((q) => (
+                    <Pressable
+                      key={q}
+                      onPress={() => void sendText(q)}
+                      className="rounded-xl border border-border bg-card px-3.5 py-2.5 active:bg-accent"
+                    >
+                      <Text className="text-xs text-foreground leading-relaxed">{q}</Text>
+                    </Pressable>
+                  ))
+                )}
+              </View>
             </View>
-          </View>
+          ) : (
+            <View className="py-10 items-center">
+              <Text className="text-xs text-muted-foreground text-center">
+                请输入你的问题开始对话
+              </Text>
+            </View>
+          )
         ) : (
           chatMessages.map((msg) => (
             <MessageBubble
