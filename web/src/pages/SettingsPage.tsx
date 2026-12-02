@@ -4,7 +4,7 @@ import {
   DEFAULT_CF_AI_MODEL,
   DEFAULT_CF_AUX_MODEL,
 } from '@qcard/shared'
-import { CheckCircle2, Cpu, Eye } from 'lucide-react'
+import { CheckCircle2, Cpu, Eye, LogOut, User } from 'lucide-react'
 import * as React from 'react'
 import { OpenAiCompatibleFields } from '@/components/OpenAiCompatibleFields'
 import { VisionCapabilityRow, useCfModelVision } from '@/components/VisionCapabilityRow'
@@ -17,7 +17,8 @@ import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
 export function SettingsPage() {
-  const { user, capabilities, refresh } = useAuth()
+  const { user, capabilities, refresh, logout } = useAuth()
+  const [loggingOut, setLoggingOut] = React.useState(false)
   const [mode, setMode] = React.useState<'system' | 'cloudflare_ai' | 'openai_compatible'>(
     user?.aiConfig?.mode ?? 'system'
   )
@@ -73,18 +74,55 @@ export function SettingsPage() {
   return (
     <div className="space-y-6 max-w-2xl">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">AI 模型设置</h1>
+        <h1 className="text-2xl font-bold tracking-tight">设置</h1>
         <p className="text-sm text-muted-foreground mt-0.5">
-          默认继承系统全局配置；你也可以随时切换为自选 Cloudflare AI 模型或填写自己的 OpenAI 兼容 API Key。
+          管理当前登录账号与个人 AI 模型配置
         </p>
       </div>
 
+      {/* Account Card */}
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <User className="h-4 w-4 text-primary" /> 账号信息
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-sm truncate">{user?.name}</span>
+              <Badge variant={user?.role === 'admin' ? 'default' : 'secondary'} className="text-[11px]">
+                {user?.role === 'admin' ? '管理员' : '成员'}
+              </Badge>
+            </div>
+            <div className="text-xs text-muted-foreground truncate">{user?.email}</div>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={loggingOut}
+            onClick={() => {
+              setLoggingOut(true)
+              void logout().finally(() => setLoggingOut(false))
+            }}
+            className="text-destructive border-destructive/30 hover:bg-destructive/10 hover:text-destructive shrink-0"
+          >
+            <LogOut className="h-4 w-4" />
+            {loggingOut ? '正在退出...' : '退出登录'}
+          </Button>
+        </CardContent>
+      </Card>
+
+      {/* AI Model Settings Card */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <Cpu className="h-4 w-4 text-primary" /> 模型来源模式
+            <Cpu className="h-4 w-4 text-primary" /> AI 模型设置
           </CardTitle>
-          <CardDescription>仅对当前登录账号（{user?.email}）生效</CardDescription>
+          <CardDescription>
+            默认继承系统全局配置；你也可以随时切换为自选 Cloudflare AI 模型或填写自己的 OpenAI 兼容 API Key（仅对当前账号生效）。
+          </CardDescription>
         </CardHeader>
 
         <CardContent>

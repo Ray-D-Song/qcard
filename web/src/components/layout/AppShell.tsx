@@ -38,7 +38,7 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
   const navItems = [
     { label: '项目库', href: '/', icon: BookOpen, active: path === '/' || path.startsWith('/projects') },
     { label: '今日复习', href: '/review', icon: Layers, active: path === '/review', badge: dueCount },
-    { label: 'AI 设置', href: '/settings', icon: Settings, active: path === '/settings' },
+    { label: '设置', href: '/settings', icon: Settings, active: path === '/settings' },
     ...(user?.role === 'admin'
       ? [{ label: '系统管理', href: '/admin', icon: ShieldCheck, active: path === '/admin' }]
       : []),
@@ -163,33 +163,13 @@ export function AppShell({ dueCount = 0, children }: AppShellProps) {
         </div>
       </aside>
 
-      {/* Mobile Header */}
-      <header className="md:hidden sticky top-0 z-30 bg-card/90 backdrop-blur-md border-b safe-pt">
-        <div className="flex items-center justify-between px-4 h-14">
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            className="flex items-center gap-2 cursor-pointer"
-          >
-            <BrandLogoMark size="sm" className="rounded-[9px]" />
-            <span className="font-bold text-base tracking-tight">QCard</span>
-          </button>
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-muted-foreground max-w-[140px] truncate">{user?.name}</span>
-            <button
-              type="button"
-              onClick={() => void logout()}
-              aria-label="退出登录"
-              className="p-2 rounded-lg text-muted-foreground hover:bg-secondary"
-            >
-              <LogOut className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-      </header>
-
       {/* Main Content */}
-      <main className={cn('flex-1 pb-24 md:pb-10 transition-[padding] duration-300 ease-out', collapsed ? 'md:pl-16' : 'md:pl-64')}>
+      <main
+        className={cn(
+          'flex-1 safe-pt pb-24 md:pt-0 md:pb-10 transition-[padding] duration-300 ease-out',
+          collapsed ? 'md:pl-16' : 'md:pl-64'
+        )}
+      >
         <div className="max-w-7xl mx-auto px-4 py-5 md:px-8 md:py-7">{children}</div>
       </main>
 
