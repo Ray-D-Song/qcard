@@ -1,0 +1,19 @@
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+def useMirror = { repositories ->
+    repositories.withType(MavenArtifactRepository).configureEach { repository ->
+        if (repository.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+            repository.setUrl('https://maven.aliyun.com/repository/central')
+        } else if (repository.url.host == 'plugins.gradle.org') {
+            repository.setUrl('https://maven.aliyun.com/repository/gradle-plugin')
+        }
+    }
+}
+gradle.beforeSettings { settings ->
+    useMirror(settings.pluginManagement.repositories)
+    useMirror(settings.dependencyResolutionManagement.repositories)
+}
+gradle.beforeProject { project ->
+    useMirror(project.buildscript.repositories)
+    useMirror(project.repositories)
+}

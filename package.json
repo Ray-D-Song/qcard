@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "android:build": "bash scripts/android.sh build",
+    "android:install": "bash scripts/android.sh install",
     "dev": "pnpm --parallel --filter server --filter @qcard/app dev:web",
     "dev:server": "pnpm --filter server dev",
     "dev:web": "pnpm --filter @qcard/app dev:web",

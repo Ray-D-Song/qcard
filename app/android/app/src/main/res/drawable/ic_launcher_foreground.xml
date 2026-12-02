@@ -1,0 +1,40 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <!-- Keep the card mark inside adaptive launcher masks. Artwork: app/public/icon.svg. -->
+    <group android:pivotX="256" android:pivotY="256" android:scaleX="0.88" android:scaleY="0.88">
+        <group android:pivotX="278" android:pivotY="258" android:rotation="11">
+            <path android:pathData="M202,104H354A40,40 0,0 1,394 144V336A40,40 0,0 1,354 376H202A40,40 0,0 1,162 336V144A40,40 0,0 1,202 104Z"
+                android:strokeColor="#57FFFFFF" android:strokeWidth="4">
+                <aapt:attr name="android:fillColor">
+                    <gradient android:startX="180" android:startY="90" android:endX="410" android:endY="390" android:type="linear">
+                        <item android:offset="0" android:color="#7AE0F2FE" />
+                        <item android:offset="1" android:color="#38BAE6FD" />
+                    </gradient>
+                </aapt:attr>
+            </path>
+        </group>
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M160,128H320A44,44 0,0 1,364 172V368A44,44 0,0 1,320 412H160A44,44 0,0 1,116 368V172A44,44 0,0 1,160 128Z" />
+        <path android:fillColor="#00000000" android:strokeWidth="32"
+            android:pathData="M298,264A62,62 0,1 1,174 264A62,62 0,1 1,298 264">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:startX="168" android:startY="186" android:endX="322" android:endY="348" android:type="linear">
+                    <item android:offset="0" android:color="#0284C7" />
+                    <item android:offset="1" android:color="#0C4A6E" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M278,306L318,346" android:strokeWidth="32" android:strokeLineCap="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:startX="168" android:startY="186" android:endX="322" android:endY="348" android:type="linear">
+                    <item android:offset="0" android:color="#0284C7" />
+                    <item android:offset="1" android:color="#0C4A6E" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

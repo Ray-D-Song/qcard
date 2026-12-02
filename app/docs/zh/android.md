@@ -1,4 +1,28 @@
 # Android
+
+## 构建、安装到真机
+
+在仓库根目录运行（Linux / WSL2，需先安装项目依赖、Java 和 Android SDK）：
+
+```bash
+pnpm android:build                  # 构建 ARM64 独立 APK，无需 Metro
+pnpm android:install                # 构建当前设备的架构、覆盖安装并启动
+pnpm android:install <设备序列号>     # 多台设备时显式选择
+```
+
+脚本优先通过 mise 使用工具链，SDK 从 `ANDROID_HOME`、`ANDROID_SDK_ROOT` 或 `mise where android-sdk` 获取。
+WSL 中需先通过 usbipd 接入设备，并在手机上授权 USB 调试；脚本不会猜测 USB bus ID 或卸载现有应用。
+构建失败时不会继续安装；安装使用 `--no-streaming -r` 保留现有数据，并在启动后检查进程。
+
+Maven / Gradle 插件仓库出现 TLS 连接问题时，可仅对本次构建启用阿里云镜像：
+
+```bash
+ANDROID_USE_MIRROR=1 pnpm android:install
+```
+
+APK 输出到 `app/android/app/build/outputs/apk/release/app-release.apk`。
+当前 Release 沿用项目的测试签名，仅用于开发测试。
+
 安卓部分的代码位于 `android` 目录下，由以下几个部分组成。  
 跨平台开发容易出问题，更难以 Debug，其中一个重要原因就是对于各平台的配置不了解。  
 比如 Android 使用 Gradle 来管理依赖和构建应用，这玩意严重违背了 less is more 的原则，臃肿无比。  
