@@ -44,6 +44,20 @@ jest.mock('react-native-blob-util', () => ({
   })),
 }));
 
+jest.mock('@hot-updater/react-native', () => ({
+  insights: () => ({ id: 'insights', name: 'insights' }),
+  HotUpdater: {
+    init: () => ({
+      wrap: () => (Component) => Component,
+      checkForUpdate: jest.fn(() => Promise.resolve(null)),
+      reload: jest.fn(() => Promise.resolve()),
+      getAppVersion: jest.fn(() => '1.0'),
+      getBundleId: jest.fn(() => '00000000-0000-0000-0000-000000000000'),
+      getChannel: jest.fn(() => 'production'),
+    }),
+  },
+}));
+
 if (typeof global.fetch === 'undefined') {
   global.fetch = jest.fn(() =>
     Promise.resolve({

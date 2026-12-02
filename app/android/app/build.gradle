@@ -7,6 +7,8 @@ apply plugin: "com.facebook.react"
  * By default you don't need to apply any configuration, just uncomment the lines you need.
  */
 react {
+    reactNativeDir = file("../../../node_modules/react-native")
+    cliFile = file("../../../node_modules/react-native/cli.js")
     codegenDir = file("../../../node_modules/@react-native/codegen")
     def hermescBinary = System.getProperty("os.name").startsWith("Windows") ? "hermesc.exe" : "hermesc"
     hermesCommand = file("../../../node_modules/hermes-compiler/hermesc/%OS-BIN%/${hermescBinary}").absolutePath

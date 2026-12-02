@@ -6,9 +6,10 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { PortalProvider } from '@gorhom/portal';
 import RootLayout from './src/components/layout';
+import { hotUpdater } from './src/hotUpdater';
 import { AuthProvider } from './src/hooks/useAuth';
 
-export default function App() {
+function App() {
   return (
     <SafeAreaProvider
       style={{ flex: 1 }}
@@ -33,3 +34,7 @@ export default function App() {
     </SafeAreaProvider>
   );
 }
+
+export default hotUpdater.wrap({
+  updateStrategy: 'appVersion',
+})(App);

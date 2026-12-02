@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "qcard-hot-updater",
+  "main": "./dist/index.js",
+  "compatibility_date": "2026-08-13",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "cache": {
+    "enabled": true
+  },
+  "observability": {
+    "enabled": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "3e20acc3-315f-489a-bec4-9fe033dfef95",
+      "database_name": "qcard-hot-updater-db"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      "bucket_name": "qcard-hot-updater-bundles"
+    }
+  ],
+  "vars": {
+    "ACCOUNT_ID": "3721d7b8abb227cd6e3058c0b147a0e7",
+    "BUCKET_NAME": "qcard-hot-updater-bundles"
+  },
+  "account_id": "3721d7b8abb227cd6e3058c0b147a0e7"
+}

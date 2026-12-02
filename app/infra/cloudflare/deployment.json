@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 1,
+  "provider": "cloudflare",
+  "resources": {
+    "workerName": "qcard-hot-updater",
+    "accountId": "3721d7b8abb227cd6e3058c0b147a0e7",
+    "d1DatabaseId": "3e20acc3-315f-489a-bec4-9fe033dfef95",
+    "d1DatabaseName": "qcard-hot-updater-db",
+    "bucketName": "qcard-hot-updater-bundles"
+  },
+  "baseUrl": "https://qcard-hot-updater.songraysmail.workers.dev",
+  "deployedServerVersion": "1.1.23",
+  "pendingStep": null,
+  "verifiedSteps": [
+    {
+      "id": "cf.account",
+      "target": {
+        "accountId": "3721d7b8abb227cd6e3058c0b147a0e7",
+        "workerName": "qcard-hot-updater",
+        "d1DatabaseName": "qcard-hot-updater-db",
+        "bucketName": "qcard-hot-updater-bundles"
+      },
+      "observation": "Verified Wrangler OAuth account 3721d7b8abb227cd6e3058c0b147a0e7 and confirmed no naming conflicts for qcard-hot-updater, qcard-hot-updater-db, or qcard-hot-updater-bundles.",
+      "checkedAt": "2026-12-02T08:47:15Z"
+    },
+    {
+      "id": "cf.storage",
+      "target": {
+        "accountId": "3721d7b8abb227cd6e3058c0b147a0e7",
+        "bucketName": "qcard-hot-updater-bundles"
+      },
+      "observation": "Created private R2 bucket qcard-hot-updater-bundles (location WNAM, Standard storage class) and verified via wrangler r2 bucket info.",
+      "checkedAt": "2026-12-02T08:47:28Z"
+    },
+    {
+      "id": "cf.database",
+      "target": {
+        "accountId": "3721d7b8abb227cd6e3058c0b147a0e7",
+        "databaseId": "3e20acc3-315f-489a-bec4-9fe033dfef95",
+        "databaseName": "qcard-hot-updater-db"
+      },
+      "observation": "Created D1 database qcard-hot-updater-db (uuid 3e20acc3-315f-489a-bec4-9fe033dfef95, region WNAM, num_tables 0).",
+      "checkedAt": "2026-12-02T08:48:06Z"
+    },
+    {
+      "id": "cf.schema",
+      "target": {
+        "accountId": "3721d7b8abb227cd6e3058c0b147a0e7",
+        "databaseId": "3e20acc3-315f-489a-bec4-9fe033dfef95",
+        "databaseName": "qcard-hot-updater-db"
+      },
+      "observation": "Applied migration 0001_hot-updater_1.0.0.sql; verified zero pending migrations and private_hot_updater_settings has schema.engine=1, schema.core=1.0.0, schema.insights=1.0.0, schema.apiKeys=1.0.0, schema.remoteConfig=1.0.0.",
+      "checkedAt": "2026-12-02T08:49:00Z"
+    },
+    {
+      "id": "cf.worker",
+      "target": {
+        "accountId": "3721d7b8abb227cd6e3058c0b147a0e7",
+        "workerName": "qcard-hot-updater",
+        "baseUrl": "https://qcard-hot-updater.songraysmail.workers.dev"
+      },
+      "observation": "Deployed worker qcard-hot-updater (version 070de81a-1840-48b1-9ba6-d30a86a841db) with DB and BUCKET bindings; GET /version returned version 1.1.23 and infrastructureGeneration 1.",
+      "checkedAt": "2026-12-02T08:49:33Z"
+    },
+    {
+      "id": "cf.presign",
+      "target": {
+        "accountId": "3721d7b8abb227cd6e3058c0b147a0e7",
+        "workerName": "qcard-hot-updater"
+      },
+      "observation": "Uploaded R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY secrets to worker qcard-hot-updater and verified both appear in wrangler secret list; verified local R2 S3 access via ListObjectsV2 (KeyCount=0).",
+      "checkedAt": "2026-12-02T09:10:20Z"
+    },
+    {
+      "id": "cf.client-credential",
+      "target": {
+        "accountId": "3721d7b8abb227cd6e3058c0b147a0e7",
+        "databaseId": "3e20acc3-315f-489a-bec4-9fe033dfef95"
+      },
+      "observation": "Registered client API key via provision-client-credential.mjs and stored privately in app/infra/cloudflare/app/client-credential.local and app/.env.hotupdater.",
+      "checkedAt": "2026-12-02T08:59:19Z"
+    },
+    {
+      "id": "common.verify",
+      "target": {
+        "baseUrl": "https://qcard-hot-updater.songraysmail.workers.dev",
+        "platform": "android",
+        "channel": "production",
+        "appVersion": "1.0.0"
+      },
+      "observation": "hot-updater doctor --scope infrastructure passed all checks (INFRA_MANIFEST, INFRA_SCAFFOLD, INFRA_DEPLOYMENT_TARGET, INFRA_SERVER_INPUTS, INFRA_SERVER_VERSION, INFRA_ANONYMOUS_CATALOG=401, INFRA_AUTHENTICATED_CATALOG=404 empty-catalog).",
+      "checkedAt": "2026-12-02T09:12:00Z"
+    }
+  ]
+}
