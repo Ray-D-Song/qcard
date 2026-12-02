@@ -1,6 +1,15 @@
 import { X } from 'lucide-react-native';
 import * as React from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, View } from 'react-native';
+import {
+  Animated,
+  Easing,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  View,
+} from 'react-native';
 import { Text } from '~/components/ui/text';
 import { cn } from '~/lib/utils';
 
@@ -34,26 +43,71 @@ function DialogContent({
   children: React.ReactNode;
 }) {
   const { open, onOpenChange } = React.useContext(DialogContext);
-  if (!open) return null;
+  const [mounted, setMounted] = React.useState(open);
+  const mountedRef = React.useRef(open);
+  const anim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
+  const lastChildrenRef = React.useRef(children);
+  if (open) {
+    lastChildrenRef.current = children;
+  }
+
+  React.useEffect(() => {
+    if (open) {
+      mountedRef.current = true;
+      setMounted(true);
+      const timing = Animated.timing(anim, {
+        toValue: 1,
+        duration: 200,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: false,
+      });
+      timing.start();
+      return () => timing.stop();
+    }
+    if (!mountedRef.current) return;
+    const timing = Animated.timing(anim, {
+      toValue: 0,
+      duration: 160,
+      easing: Easing.in(Easing.cubic),
+      useNativeDriver: false,
+    });
+    timing.start(({ finished }) => {
+      if (finished) {
+        mountedRef.current = false;
+        setMounted(false);
+      }
+    });
+    return () => timing.stop();
+  }, [open, anim]);
+
+  if (!mounted) return null;
+
+  const scale = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.96, 1],
+  });
 
   return (
     <Modal
-      visible={open}
+      visible={mounted}
       transparent
-      animationType="fade"
+      animationType="none"
       statusBarTranslucent
       onRequestClose={() => onOpenChange(false)}
     >
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        className="flex-1 justify-center items-center bg-black/50 p-4"
+        className="flex-1 justify-center items-center p-4"
       >
-        <Pressable
-          className="absolute inset-0"
-          onPress={() => onOpenChange(false)}
-          accessibilityLabel="关闭弹窗"
-        />
-        <View
+        <Animated.View style={{ opacity: anim }} className="absolute inset-0 bg-black/50">
+          <Pressable
+            className="flex-1"
+            onPress={() => onOpenChange(false)}
+            accessibilityLabel="关闭弹窗"
+          />
+        </Animated.View>
+        <Animated.View
+          style={{ opacity: anim, transform: [{ scale }] }}
           className={cn(
             'w-full max-w-lg max-h-[88%] rounded-2xl border border-border bg-card p-5 shadow-xl',
             className
@@ -64,12 +118,12 @@ function DialogContent({
             className="absolute right-3.5 top-3.5 z-10 p-1.5 rounded-lg web:hover:bg-secondary"
             accessibilityLabel="关闭"
           >
-            <X size={18} className="text-muted-foreground" />
+            <X size={18} color="#64748b" />
           </Pressable>
           <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-            <View className="gap-4 pr-1">{children}</View>
+            <View className="gap-4 pr-1">{open ? children : lastChildrenRef.current}</View>
           </ScrollView>
-        </View>
+        </Animated.View>
       </KeyboardAvoidingView>
     </Modal>
   );

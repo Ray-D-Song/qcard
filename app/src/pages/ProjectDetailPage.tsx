@@ -5,7 +5,6 @@ import type { CardGenerationJobItem, QuizStatus } from '@qcard/shared';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -35,6 +34,7 @@ import { DiagnosticCoverageBar } from '~/components/DiagnosticCoverageBar';
 import { QuestionFollowUpChat } from '~/components/FollowUpChat';
 import { MaterialUploader } from '~/components/MaterialUploader';
 import { RichContent } from '~/components/RichContent';
+import { SlideSheetModal } from '~/components/ui/animated-panels';
 import { Badge, type BadgeVariant } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '~/components/ui/card';
@@ -43,6 +43,7 @@ import { Progress } from '~/components/ui/progress';
 import { Skeleton } from '~/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '~/components/ui/tabs';
 import { Text } from '~/components/ui/text';
+import { useColorScheme } from '~/hooks/useColorScheme';
 import { useDueCount } from '~/hooks/useDueCount';
 import {
   api,
@@ -97,6 +98,8 @@ export function ProjectDetailPage() {
   const route = useRoute<RouteProp<RootStackParamList, 'ProjectDetail'>>();
   const { projectId, tab: initialTab } = route.params;
   const insets = useSafeAreaInsets();
+  const { isDarkColorScheme } = useColorScheme();
+  const iconFg = isDarkColorScheme ? '#f8fafc' : '#0f172a';
   const { refreshDueCount } = useDueCount();
 
   const cacheKey = `project:${projectId}`;
@@ -424,7 +427,7 @@ export function ProjectDetailPage() {
                     }
                   >
                     <View className="flex-row items-center gap-1.5">
-                      <Play size={14} color="#0f172a" />
+                      <Play size={14} color={iconFg} />
                       <Text className="text-xs font-medium text-foreground">
                         自由练习全部 ({stats.cardCount})
                       </Text>
@@ -435,7 +438,7 @@ export function ProjectDetailPage() {
                 {documents.length > 0 && (
                   <Button variant="outline" onPress={() => handleTabChange('quiz')}>
                     <View className="flex-row items-center gap-1.5">
-                      <BrainCircuit size={14} color="#0f172a" />
+                      <BrainCircuit size={14} color={iconFg} />
                       <Text className="text-xs font-medium text-foreground">做题测验</Text>
                     </View>
                   </Button>
@@ -448,7 +451,7 @@ export function ProjectDetailPage() {
                     onPress={() => void handleExportApkg()}
                   >
                     <View className="flex-row items-center gap-1.5">
-                      <Download size={14} color="#0f172a" />
+                      <Download size={14} color={iconFg} />
                       <Text className="text-xs font-medium text-foreground">
                         {exportingApkg ? '导出中...' : '导出 .apkg'}
                       </Text>
@@ -482,9 +485,9 @@ export function ProjectDetailPage() {
           )}
 
           {Boolean(error) && (
-            <View className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 flex-row items-start gap-2">
+            <View className="rounded-xl bg-red-50 border border-red-200 dark:bg-red-950/40 dark:border-red-800/70 px-4 py-3 flex-row items-start gap-2">
               <AlertTriangle size={16} color="#dc2626" />
-              <Text className="text-sm text-red-800 flex-1">{error}</Text>
+              <Text className="text-sm text-red-800 dark:text-red-300 flex-1">{error}</Text>
             </View>
           )}
 
@@ -616,7 +619,7 @@ export function ProjectDetailPage() {
                               </Text>
                             )}
                             {c.misconceptions.length > 0 && (
-                              <Text className="text-xs text-amber-700">
+                              <Text className="text-xs text-amber-700 dark:text-amber-400">
                                 易错点：{c.misconceptions.join('；')}
                               </Text>
                             )}
@@ -688,7 +691,7 @@ export function ProjectDetailPage() {
                                 }
                               )
                             }
-                            className="p-2 rounded-lg active:bg-red-50"
+                            className="p-2 rounded-lg dark:active:bg-red-950/40 active:bg-red-50"
                           >
                             <Trash2 size={15} color="#94a3b8" />
                           </Pressable>
@@ -811,7 +814,7 @@ export function ProjectDetailPage() {
                                 await loadAll();
                               })
                             }
-                            className="p-1.5 rounded-lg active:bg-red-50"
+                            className="p-1.5 rounded-lg dark:active:bg-red-950/40 active:bg-red-50"
                           >
                             <Trash2 size={15} color="#94a3b8" />
                           </Pressable>
@@ -834,7 +837,7 @@ export function ProjectDetailPage() {
                       cardsSubView === 'list' ? 'bg-card' : ''
                     )}
                   >
-                    <Layers size={14} color={cardsSubView === 'list' ? '#0f172a' : '#64748b'} />
+                    <Layers size={14} color={cardsSubView === 'list' ? iconFg : '#64748b'} />
                     <Text className="text-xs font-medium text-foreground">
                       卡片库 ({cards.length})
                     </Text>
@@ -846,7 +849,7 @@ export function ProjectDetailPage() {
                       cardsSubView === 'history' ? 'bg-card' : ''
                     )}
                   >
-                    <History size={14} color={cardsSubView === 'history' ? '#0f172a' : '#64748b'} />
+                    <History size={14} color={cardsSubView === 'history' ? iconFg : '#64748b'} />
                     <Text className="text-xs font-medium text-foreground">复习历史</Text>
                   </Pressable>
                 </View>
@@ -966,7 +969,7 @@ export function ProjectDetailPage() {
                                   await loadAll();
                                 })
                               }
-                              className="p-1.5 rounded-lg active:bg-red-50"
+                              className="p-1.5 rounded-lg dark:active:bg-red-950/40 active:bg-red-50"
                             >
                               <Trash2 size={15} color="#94a3b8" />
                             </Pressable>
@@ -1026,63 +1029,51 @@ export function ProjectDetailPage() {
       </ScrollView>
 
       {/* Document Preview Modal */}
-      <Modal
+      <SlideSheetModal
         visible={Boolean(previewDoc)}
-        animationType="slide"
-        presentationStyle="pageSheet"
         onRequestClose={() => setPreviewDoc(null)}
+        contentStyle={{
+          paddingTop: Platform.OS === 'android' ? insets.top : 0,
+          paddingBottom: insets.bottom,
+        }}
       >
-        <View
-          className="flex-1 bg-background"
-          style={{
-            paddingTop: Platform.OS === 'android' ? insets.top : 0,
-            paddingBottom: insets.bottom,
-          }}
-        >
-          <View className="px-4 py-3 border-b border-border flex-row items-center justify-between bg-card">
-            <View className="flex-row items-center gap-2 flex-1 min-w-0">
-              <Eye size={16} color="#0284c7" />
-              <Text className="text-sm font-semibold text-foreground" numberOfLines={1}>
-                {previewDoc?.filename}
-              </Text>
-            </View>
-            <Pressable onPress={() => setPreviewDoc(null)} className="p-1.5 rounded-lg">
-              <X size={18} color="#64748b" />
-            </Pressable>
+        <View className="px-4 py-3 border-b border-border flex-row items-center justify-between bg-card">
+          <View className="flex-row items-center gap-2 flex-1 min-w-0">
+            <Eye size={16} color="#0284c7" />
+            <Text className="text-sm font-semibold text-foreground" numberOfLines={1}>
+              {previewDoc?.filename}
+            </Text>
           </View>
-          <ScrollView contentContainerStyle={{ padding: 16 }}>
-            {previewDoc && <RichContent text={previewDoc.markdownContent} />}
-          </ScrollView>
+          <Pressable onPress={() => setPreviewDoc(null)} className="p-1.5 rounded-lg">
+            <X size={18} color="#64748b" />
+          </Pressable>
         </View>
-      </Modal>
+        <ScrollView contentContainerStyle={{ padding: 16 }}>
+          {previewDoc && <RichContent text={previewDoc.markdownContent} />}
+        </ScrollView>
+      </SlideSheetModal>
 
       {/* Follow-up Chat Modal / Drawer */}
-      <Modal
+      <SlideSheetModal
         visible={Boolean(activeChatHistory)}
-        animationType="slide"
-        presentationStyle="pageSheet"
         onRequestClose={() => setActiveChatHistory(null)}
+        contentStyle={{
+          paddingTop: Platform.OS === 'android' ? insets.top : 0,
+          paddingBottom: insets.bottom,
+        }}
       >
-        <View
-          className="flex-1 bg-background"
-          style={{
-            paddingTop: Platform.OS === 'android' ? insets.top : 0,
-            paddingBottom: insets.bottom,
-          }}
-        >
-          {activeChatHistory && (
-            <QuestionFollowUpChat
-              projectId={projectId}
-              question={activeChatHistory.question as unknown as QuizQuestionItem}
-              questionIndex={1}
-              onClose={() => {
-                setActiveChatHistory(null);
-                void loadAll();
-              }}
-            />
-          )}
-        </View>
-      </Modal>
+        {activeChatHistory && (
+          <QuestionFollowUpChat
+            projectId={projectId}
+            question={activeChatHistory.question as unknown as QuizQuestionItem}
+            questionIndex={1}
+            onClose={() => {
+              setActiveChatHistory(null);
+              void loadAll();
+            }}
+          />
+        )}
+      </SlideSheetModal>
     </View>
   );
 }

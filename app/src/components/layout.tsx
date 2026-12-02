@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Platform,
   Pressable,
   useWindowDimensions,
@@ -22,11 +24,9 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import {
   BookOpen,
   Layers,
-  LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   Settings,
-  ShieldCheck,
 } from 'lucide-react-native';
 import { BrandLogoMark } from '~/components/BrandLogo';
 import { Text } from '~/components/ui/text';
@@ -80,8 +80,29 @@ function DesktopSidebar({
   currentRoute: string;
   dueCount: number;
 }) {
-  const { user, logout } = useAuth();
   const [collapsed, setCollapsed] = useState<boolean>(readStoredSidebarCollapsed);
+  const widthAnim = useRef(new Animated.Value(collapsed ? 64 : 256)).current;
+  const labelOpacity = widthAnim.interpolate({
+    inputRange: [120, 220],
+    outputRange: [0, 1],
+    extrapolate: 'clamp',
+  });
+  const isFirstRender = useRef(true);
+
+  useEffect(() => {
+    if (isFirstRender.current) {
+      isFirstRender.current = false;
+      return;
+    }
+    const anim = Animated.timing(widthAnim, {
+      toValue: collapsed ? 64 : 256,
+      duration: 220,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [collapsed, widthAnim]);
 
   const toggleCollapsed = useCallback(() => {
     setCollapsed((prev) => {
@@ -118,24 +139,14 @@ function DesktopSidebar({
         active: currentRoute === 'Review',
         badge: dueCount,
       },
-      ...(user?.role === 'admin'
-        ? [
-            {
-              key: 'Admin' as const,
-              label: '系统管理',
-              icon: ShieldCheck,
-              active: currentRoute === 'Admin',
-            },
-          ]
-        : []),
       {
         key: 'Settings' as const,
         label: '设置',
         icon: Settings,
-        active: currentRoute === 'Settings',
+        active: currentRoute === 'Settings' || currentRoute === 'Admin',
       },
     ],
-    [currentRoute, dueCount, user?.role]
+    [currentRoute, dueCount]
   );
 
   const handleNavigate = (screen: keyof MainTabParamList) => {
@@ -144,11 +155,9 @@ function DesktopSidebar({
   };
 
   return (
-    <View
-      className={cn(
-        'border-r border-border bg-card flex-col justify-between shrink-0',
-        collapsed ? 'w-16' : 'w-64'
-      )}
+    <Animated.View
+      style={{ width: widthAnim, overflow: 'hidden' }}
+      className="border-r border-border bg-card flex-col justify-between shrink-0"
     >
       <View>
         <View
@@ -158,18 +167,25 @@ function DesktopSidebar({
           )}
         >
           {!collapsed && (
-            <Pressable
-              onPress={() => handleNavigate('Projects')}
-              className="flex-row items-center gap-2.5 min-w-0"
-            >
-              <BrandLogoMark size="md" />
-              <Text className="font-bold text-base text-foreground tracking-tight">QCard</Text>
-            </Pressable>
+            <Animated.View style={{ opacity: labelOpacity }} className="min-w-0">
+              <Pressable
+                onPress={() => handleNavigate('Projects')}
+                className="flex-row items-center gap-2.5 min-w-0"
+              >
+                <BrandLogoMark size="md" />
+                <Text
+                  className="font-bold text-base text-foreground tracking-tight"
+                  numberOfLines={1}
+                >
+                  QCard
+                </Text>
+              </Pressable>
+            </Animated.View>
           )}
           <Pressable
             onPress={toggleCollapsed}
             accessibilityLabel={collapsed ? '展开侧边栏' : '收起侧边栏'}
-            className="p-2 rounded-lg active:bg-accent"
+            className="p-2 rounded-lg active:bg-accent shrink-0"
           >
             {collapsed ? (
               <PanelLeftOpen size={18} color="#64748b" />
@@ -192,17 +208,20 @@ function DesktopSidebar({
                   item.active ? 'bg-primary' : 'active:bg-accent'
                 )}
               >
-                <View className="flex-row items-center min-w-0">
+                <View className="flex-row items-center min-w-0 flex-1">
                   <Icon size={17} color={item.active ? '#ffffff' : '#64748b'} />
                   {!collapsed && (
-                    <Text
-                      className={cn(
-                        'ml-2.5 text-sm font-medium',
-                        item.active ? 'text-primary-foreground' : 'text-muted-foreground'
-                      )}
-                    >
-                      {item.label}
-                    </Text>
+                    <Animated.View style={{ opacity: labelOpacity }} className="ml-2.5 min-w-0">
+                      <Text
+                        numberOfLines={1}
+                        className={cn(
+                          'text-sm font-medium',
+                          item.active ? 'text-primary-foreground' : 'text-muted-foreground'
+                        )}
+                      >
+                        {item.label}
+                      </Text>
+                    </Animated.View>
                   )}
                 </View>
                 {typeof item.badge === 'number' &&
@@ -231,32 +250,7 @@ function DesktopSidebar({
           })}
         </View>
       </View>
-
-      <View
-        className={cn(
-          'border-t border-border flex-row items-center',
-          collapsed ? 'p-2 justify-center' : 'p-4 justify-between gap-2'
-        )}
-      >
-        {!collapsed && (
-          <View className="flex-1 min-w-0">
-            <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-              {user?.name}
-            </Text>
-            <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-              {user?.role === 'admin' ? '管理员' : '成员'} · {user?.email}
-            </Text>
-          </View>
-        )}
-        <Pressable
-          onPress={() => void logout()}
-          accessibilityLabel="退出登录"
-          className="p-2 rounded-lg active:bg-accent shrink-0"
-        >
-          <LogOut size={17} color="#64748b" />
-        </Pressable>
-      </View>
-    </View>
+    </Animated.View>
   );
 }
 
@@ -375,7 +369,6 @@ function MainTabsNavigator({
   isDesktopWeb: boolean;
   dueCount: number;
 }) {
-  const { user } = useAuth();
   const { isDarkColorScheme } = useColorScheme();
 
   const renderTabBar = useCallback(
@@ -417,16 +410,6 @@ function MainTabsNavigator({
           tabBarIcon: ({ color, size }) => <Layers size={size ?? 20} color={color} />,
         }}
       />
-      {user?.role === 'admin' && (
-        <Tab.Screen
-          name="Admin"
-          component={AdminPage}
-          options={{
-            title: '系统管理',
-            tabBarIcon: ({ color, size }) => <ShieldCheck size={size ?? 20} color={color} />,
-          }}
-        />
-      )}
       <Tab.Screen
         name="Settings"
         component={SettingsPage}
@@ -481,6 +464,7 @@ function AuthenticatedNavigator() {
             <Stack.Screen name="MainTabs">
               {() => <MainTabsNavigator isDesktopWeb={isDesktopWeb} dueCount={dueCount} />}
             </Stack.Screen>
+            <Stack.Screen name="Admin" component={AdminPage} />
             <Stack.Screen name="ProjectDetail" component={ProjectDetailPage} />
             <Stack.Screen name="QuizRunner" component={QuizRunnerPage} />
           </Stack.Navigator>

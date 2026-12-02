@@ -9,6 +9,7 @@ import { Card, CardContent } from '~/components/ui/card';
 import { Input } from '~/components/ui/input';
 import { Skeleton } from '~/components/ui/skeleton';
 import { Text } from '~/components/ui/text';
+import { useColorScheme } from '~/hooks/useColorScheme';
 import { api } from '~/lib/api';
 import { getCached, setCached } from '~/lib/cache';
 import { cn } from '~/lib/utils';
@@ -72,6 +73,8 @@ export function AnkiReviewHistory({
   refreshSignal?: number;
   onNavigateProject?: (pid: string) => void;
 }) {
+  const { isDarkColorScheme } = useColorScheme();
+  const iconFg = isDarkColorScheme ? '#f8fafc' : '#0f172a';
   const cacheKey = `reviewHistory:${projectId ?? 'all'}`;
   const cached = getCached<ReviewHistoryCachePayload>(cacheKey);
 
@@ -169,7 +172,7 @@ export function AnkiReviewHistory({
         <Card className="flex-1 min-w-[140px]">
           <CardContent className="p-3.5 gap-1">
             <Text className="text-[11px] text-muted-foreground">通过率</Text>
-            <Text className="text-xl font-bold text-emerald-600">{summary.passRate}%</Text>
+            <Text className="text-xl font-bold text-emerald-600 dark:text-emerald-400">{summary.passRate}%</Text>
           </CardContent>
         </Card>
         <Card className="flex-1 min-w-[140px]">
@@ -238,7 +241,7 @@ export function AnkiReviewHistory({
             />
           </View>
           <Button size="sm" variant="outline" onPress={() => void loadHistory()}>
-            <RotateCcw size={14} color="#0f172a" />
+            <RotateCcw size={14} color={iconFg} />
           </Button>
         </View>
       </View>

@@ -7,6 +7,7 @@ import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Input } from '~/components/ui/input';
 import { Text } from '~/components/ui/text';
+import { useColorScheme } from '~/hooks/useColorScheme';
 import { cn } from '~/lib/utils';
 
 interface OpenAiCompatibleFieldsProps {
@@ -38,7 +39,9 @@ function ProbeResultRow({
     <View
       className={cn(
         'rounded-lg border px-3 py-2 gap-1',
-        probe.ok ? 'border-emerald-200 bg-emerald-50/70' : 'border-red-200 bg-red-50/70'
+        probe.ok
+          ? 'border-emerald-200 bg-emerald-50/70 dark:border-emerald-800/70 dark:bg-emerald-950/30'
+          : 'border-red-200 bg-red-50/70 dark:border-red-800/70 dark:bg-red-950/30'
       )}
     >
       <View className="flex-row flex-wrap items-center justify-between gap-2">
@@ -68,7 +71,7 @@ function ProbeResultRow({
         </Text>
       )}
       {Boolean(probe.error) && (
-        <Text className="text-[11px] text-red-700">{probe.error}</Text>
+        <Text className="text-[11px] text-red-700 dark:text-red-300">{probe.error}</Text>
       )}
     </View>
   );
@@ -89,6 +92,8 @@ export function OpenAiCompatibleFields({
   modelPlaceholder = 'gpt-4o / deepseek-chat / gemini-2.5-flash',
   auxModelPlaceholder = 'gpt-4o-mini / qwen-turbo（留空则回退主模型）',
 }: OpenAiCompatibleFieldsProps) {
+  const { isDarkColorScheme } = useColorScheme();
+  const iconFg = isDarkColorScheme ? '#f8fafc' : '#0f172a';
   const [testingMode, setTestingMode] = useState<'connection' | 'vision' | null>(null);
   const [testResult, setTestResult] = useState<OpenAiConfigTestResult | null>(null);
   const [testError, setTestError] = useState('');
@@ -208,7 +213,7 @@ export function OpenAiCompatibleFields({
               {testingMode === 'connection' ? (
                 <ActivityIndicator size="small" color="#0284c7" />
               ) : (
-                <PlugZap size={14} color="#0f172a" />
+                <PlugZap size={14} color={iconFg} />
               )}
               <Text className="text-xs font-medium text-foreground">
                 {testingMode === 'connection' ? '测试中...' : '测试连接'}
@@ -225,7 +230,7 @@ export function OpenAiCompatibleFields({
               {testingMode === 'vision' ? (
                 <ActivityIndicator size="small" color="#0284c7" />
               ) : (
-                <Eye size={14} color="#0f172a" />
+                <Eye size={14} color={iconFg} />
               )}
               <Text className="text-xs font-medium text-secondary-foreground">
                 {testingMode === 'vision' ? '测试中...' : '测试连接与识图'}
@@ -235,9 +240,9 @@ export function OpenAiCompatibleFields({
         </View>
 
         {Boolean(testError) && (
-          <View className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 flex-row items-center gap-1.5">
+          <View className="rounded-lg border border-red-200 bg-red-50 dark:border-red-800/70 dark:bg-red-950/40 px-3 py-2 flex-row items-center gap-1.5">
             <XCircle size={14} color="#dc2626" />
-            <Text className="text-xs text-red-700 flex-1">{testError}</Text>
+            <Text className="text-xs text-red-700 dark:text-red-300 flex-1">{testError}</Text>
           </View>
         )}
 

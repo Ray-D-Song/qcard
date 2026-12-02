@@ -4,10 +4,23 @@ import {
   DEFAULT_CF_AI_MODEL,
   DEFAULT_CF_AUX_MODEL,
 } from '@qcard/shared';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import React, { useEffect, useState } from 'react';
 import { Platform, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { CheckCircle2, Cpu, Eye, Globe, LogOut, Moon, Sun, User } from 'lucide-react-native';
+import {
+  CheckCircle2,
+  ChevronRight,
+  Cpu,
+  Eye,
+  Globe,
+  LogOut,
+  Moon,
+  ShieldCheck,
+  Sun,
+  User,
+} from 'lucide-react-native';
 import { OpenAiCompatibleFields } from '~/components/OpenAiCompatibleFields';
 import { VisionCapabilityRow, useCfModelVision } from '~/components/VisionCapabilityRow';
 import { Badge } from '~/components/ui/badge';
@@ -19,10 +32,12 @@ import { Text } from '~/components/ui/text';
 import { useAuth } from '~/hooks/useAuth';
 import { useColorScheme } from '~/hooks/useColorScheme';
 import { api } from '~/lib/api';
+import type { RootStackParamList } from '~/lib/navigation';
 import { DEFAULT_NATIVE_SERVER_URL } from '~/lib/server-config';
 import { cn } from '~/lib/utils';
 
 export function SettingsPage() {
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { user, capabilities, refresh, logout, serverUrl, updateServerUrl } = useAuth();
   const { isDarkColorScheme, toggleColorScheme } = useColorScheme();
   const insets = useSafeAreaInsets();
@@ -126,7 +141,7 @@ export function SettingsPage() {
       <View className="w-full max-w-2xl self-center gap-6">
         <Text className="text-2xl font-bold text-foreground tracking-tight">设置</Text>
 
-        {/* Account Card (logout inside Settings for mobile parity) */}
+        {/* Account Card */}
         <Card>
           <CardHeader className="pb-3">
             <View className="flex-row items-center gap-2">
@@ -134,39 +149,44 @@ export function SettingsPage() {
               <CardTitle className="text-base">账号信息</CardTitle>
             </View>
           </CardHeader>
-          <CardContent className="flex-row flex-wrap items-center justify-between gap-3">
-            <View className="flex-1 min-w-[180px] gap-1">
-              <View className="flex-row items-center gap-2">
-                <Text className="font-semibold text-sm text-foreground" numberOfLines={1}>
-                  {user?.name}
-                </Text>
-                <Badge variant={user?.role === 'admin' ? 'default' : 'secondary'}>
-                  {user?.role === 'admin' ? '管理员' : '成员'}
-                </Badge>
-              </View>
-              <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-                {user?.email}
+          <CardContent className="gap-1">
+            <View className="flex-row items-center gap-2">
+              <Text className="font-semibold text-sm text-foreground" numberOfLines={1}>
+                {user?.name}
               </Text>
+              <Badge variant={user?.role === 'admin' ? 'default' : 'secondary'}>
+                {user?.role === 'admin' ? '管理员' : '成员'}
+              </Badge>
             </View>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={loggingOut}
-              onPress={() => {
-                setLoggingOut(true);
-                void logout().finally(() => setLoggingOut(false));
-              }}
-              className="border-red-200"
-            >
-              <View className="flex-row items-center gap-1.5">
-                <LogOut size={15} color="#dc2626" />
-                <Text className="text-xs font-medium text-destructive">
-                  {loggingOut ? '正在退出...' : '退出登录'}
-                </Text>
-              </View>
-            </Button>
+            <Text className="text-xs text-muted-foreground" numberOfLines={1}>
+              {user?.email}
+            </Text>
           </CardContent>
         </Card>
+
+        {user?.role === 'admin' && (
+          <Pressable
+            onPress={() => navigation.navigate('Admin')}
+            className="active:opacity-90"
+          >
+            <Card>
+              <CardContent className="p-5 pt-5 flex-row items-center justify-between gap-3">
+                <View className="flex-row items-center gap-3 flex-1 min-w-0">
+                  <View className="h-9 w-9 rounded-xl bg-sky-50 border border-sky-200 dark:bg-sky-950/50 dark:border-sky-800/70 items-center justify-center shrink-0">
+                    <ShieldCheck size={18} color="#0284c7" />
+                  </View>
+                  <View className="flex-1 min-w-0 gap-0.5">
+                    <Text className="text-sm font-semibold text-foreground">系统管理</Text>
+                    <Text className="text-xs text-muted-foreground" numberOfLines={1}>
+                      管理开放注册、默认模型与成员账号
+                    </Text>
+                  </View>
+                </View>
+                <ChevronRight size={18} color="#64748b" />
+              </CardContent>
+            </Card>
+          </Pressable>
+        )}
 
         {/* Theme & Server URL */}
         <Card>
@@ -252,7 +272,7 @@ export function SettingsPage() {
                   更新地址
                 </Button>
               </View>
-              {Boolean(serverMsg) && <Text className="text-xs text-emerald-700">{serverMsg}</Text>}
+              {Boolean(serverMsg) && <Text className="text-xs text-emerald-700 dark:text-emerald-400">{serverMsg}</Text>}
             </View>
           </CardContent>
         </Card>
@@ -340,7 +360,7 @@ export function SettingsPage() {
                         <Text className="text-xs text-muted-foreground mt-0.5">
                           {preset.description}
                         </Text>
-                        <Text className="text-[11px] text-slate-500 mt-1">{preset.id}</Text>
+                        <Text className="text-[11px] text-muted-foreground mt-1">{preset.id}</Text>
                       </Pressable>
                     ))}
                   </View>
@@ -369,7 +389,7 @@ export function SettingsPage() {
                         <Text className="text-xs text-muted-foreground mt-0.5">
                           {preset.description}
                         </Text>
-                        <Text className="text-[11px] text-slate-500 mt-1">{preset.id}</Text>
+                        <Text className="text-[11px] text-muted-foreground mt-1">{preset.id}</Text>
                       </Pressable>
                     ))}
                   </View>
@@ -400,7 +420,7 @@ export function SettingsPage() {
             {Boolean(savedMsg) && (
               <View className="flex-row items-center gap-1.5">
                 <CheckCircle2 size={16} color="#059669" />
-                <Text className="text-sm text-emerald-700">{savedMsg}</Text>
+                <Text className="text-sm text-emerald-700 dark:text-emerald-400">{savedMsg}</Text>
               </View>
             )}
 
@@ -409,6 +429,23 @@ export function SettingsPage() {
             </Button>
           </CardContent>
         </Card>
+
+        <Button
+          variant="outline"
+          disabled={loggingOut}
+          onPress={() => {
+            setLoggingOut(true);
+            void logout().finally(() => setLoggingOut(false));
+          }}
+          className="border-red-200 dark:border-red-900/70 bg-card active:bg-red-50 dark:active:bg-red-950/30"
+        >
+          <View className="flex-row items-center gap-2">
+            <LogOut size={16} color="#dc2626" />
+            <Text className="text-sm font-medium text-destructive">
+              {loggingOut ? '正在退出...' : '退出登录'}
+            </Text>
+          </View>
+        </Button>
       </View>
     </ScrollView>
   );

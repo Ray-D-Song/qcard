@@ -4,11 +4,11 @@ export type MainTabParamList = {
   Projects: undefined;
   Review: { projectId?: string; scope?: 'due' | 'all' | 'mixed' } | undefined;
   Settings: undefined;
-  Admin: undefined;
 };
 
 export type RootStackParamList = {
   MainTabs: NavigatorScreenParams<MainTabParamList> | undefined;
+  Admin: undefined;
   ProjectDetail: {
     projectId: string;
     tab?: 'profile' | 'docs' | 'quiz' | 'cards' | 'chats';
@@ -29,9 +29,9 @@ export const WEB_LINKING: LinkingOptions<RootStackParamList> = {
           Projects: '',
           Review: 'review',
           Settings: 'settings',
-          Admin: 'admin',
         },
       },
+      Admin: 'admin',
       ProjectDetail: 'projects/:projectId',
       QuizRunner: 'projects/:projectId/quiz/:sessionId',
     },

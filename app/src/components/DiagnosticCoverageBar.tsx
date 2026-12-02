@@ -19,44 +19,37 @@ export function DiagnosticCoverageBar({
   note,
   evaluating = false,
   onReevaluate,
-  compact = false,
   className,
 }: DiagnosticCoverageBarProps) {
   const clamped = Math.max(0, Math.min(100, Math.round(coverage || 0)));
 
   return (
-    <View
-      className={cn(
-        'rounded-xl border border-indigo-200/80 bg-indigo-50/60 p-3 gap-2',
-        compact && 'p-2.5 gap-1.5',
-        className
-      )}
-    >
+    <View className={cn('gap-1', className)}>
       <View className="flex-row items-center justify-between gap-2">
-        <Text className="text-xs font-medium text-foreground">摸底进度</Text>
+        <Text className="text-xs text-muted-foreground">摸底进度</Text>
 
         <View className="flex-row items-center gap-2 shrink-0">
-          <Text className="text-xs font-semibold text-indigo-700">{clamped}%</Text>
           {onReevaluate && (
             <Pressable
               disabled={evaluating}
               onPress={onReevaluate}
-              className="flex-row items-center gap-1 px-2 py-1 rounded-md active:bg-indigo-100"
+              className="flex-row items-center gap-1 px-1.5 py-0.5 rounded-md active:bg-primary/10"
             >
               {evaluating ? (
-                <ActivityIndicator size="small" color="#4338ca" />
+                <ActivityIndicator size="small" color="#0284c7" />
               ) : (
-                <RefreshCw size={12} color="#4338ca" />
+                <RefreshCw size={11} color="#0284c7" />
               )}
-              <Text className="text-[11px] font-medium text-indigo-700">
+              <Text className="text-[11px] font-medium text-primary">
                 {evaluating ? '评估中...' : '重新评估'}
               </Text>
             </Pressable>
           )}
+          <Text className="text-xs font-semibold text-primary">{clamped}%</Text>
         </View>
       </View>
 
-      <Progress value={clamped} className="bg-indigo-100" indicatorClassName="bg-indigo-600" />
+      <Progress value={clamped} />
 
       {Boolean(note) && (
         <Text className="text-[11px] text-muted-foreground leading-relaxed">{note}</Text>

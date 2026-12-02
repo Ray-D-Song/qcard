@@ -82,7 +82,9 @@ export function VisionCapabilityRow({
     <View
       className={cn(
         'rounded-xl border p-3.5 flex-row items-center justify-between gap-3',
-        effectiveChecked ? 'border-emerald-200 bg-emerald-50/40' : 'border-border bg-background'
+        effectiveChecked
+          ? 'border-emerald-200 bg-emerald-50/40 dark:border-emerald-800/70 dark:bg-emerald-950/30'
+          : 'border-border bg-background'
       )}
     >
       <View className="gap-1 flex-1 min-w-0">

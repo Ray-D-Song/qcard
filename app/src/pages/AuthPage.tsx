@@ -139,7 +139,7 @@ export function AuthPage() {
                   <Badge variant="success">
                     <View className="flex-row items-center gap-1">
                       <UserPlus size={12} color="#047857" />
-                      <Text className="text-xs font-medium text-emerald-700">管理员初始化</Text>
+                      <Text className="text-xs font-medium text-emerald-700 dark:text-emerald-300">管理员初始化</Text>
                     </View>
                   </Badge>
                 )}
@@ -151,12 +151,12 @@ export function AuthPage() {
 
             <CardContent className="gap-4">
               {registrationClosed && mode === 'register' ? (
-                <View className="rounded-xl bg-amber-50 border border-amber-200 p-4 gap-2.5">
+                <View className="rounded-xl bg-amber-50 border border-amber-200 dark:bg-amber-950/40 dark:border-amber-800/70 p-4 gap-2.5">
                   <View className="flex-row items-center gap-1.5">
-                    <Lock size={15} color="#78350f" />
-                    <Text className="text-sm font-semibold text-amber-900">当前已关闭新用户注册</Text>
+                    <Lock size={15} color="#d97706" />
+                    <Text className="text-sm font-semibold text-amber-900 dark:text-amber-200">当前已关闭新用户注册</Text>
                   </View>
-                  <Text className="text-sm text-amber-900">
+                  <Text className="text-sm text-amber-900 dark:text-amber-200">
                     管理员已关闭公开注册功能，请使用已有账号登录。
                   </Text>
                   <Button variant="outline" size="sm" onPress={() => setMode('login')}>
@@ -201,8 +201,8 @@ export function AuthPage() {
                   </View>
 
                   {Boolean(error) && (
-                    <View className="rounded-lg bg-red-50 border border-red-200 px-3 py-2">
-                      <Text className="text-xs text-red-700">{error}</Text>
+                    <View className="rounded-lg bg-red-50 border border-red-200 dark:bg-red-950/40 dark:border-red-800/70 px-3 py-2">
+                      <Text className="text-xs text-red-700 dark:text-red-300">{error}</Text>
                     </View>
                   )}
 
@@ -294,7 +294,7 @@ export function AuthPage() {
                       </Button>
                     </View>
                     {Boolean(serverSavedMsg) && (
-                      <Text className="text-xs text-emerald-700">{serverSavedMsg}</Text>
+                      <Text className="text-xs text-emerald-700 dark:text-emerald-400">{serverSavedMsg}</Text>
                     )}
                   </View>
                 )}

@@ -108,7 +108,7 @@ export function RichContent({
             return (
               <View
                 key={idx}
-                className="self-start rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1"
+                className="self-start rounded-md border border-emerald-300 bg-emerald-50 dark:border-emerald-700 dark:bg-emerald-950/60 px-2.5 py-1"
               >
                 {renderMarkdownBlock(answer, idx)}
               </View>

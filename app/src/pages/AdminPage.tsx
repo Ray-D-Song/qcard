@@ -4,10 +4,12 @@ import {
   DEFAULT_CF_AI_MODEL,
   DEFAULT_CF_AUX_MODEL,
 } from '@qcard/shared';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Platform, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { CheckCircle2, ShieldCheck, Users } from 'lucide-react-native';
+import { ArrowLeft, CheckCircle2, ShieldCheck, Users } from 'lucide-react-native';
 import { OpenAiCompatibleFields } from '~/components/OpenAiCompatibleFields';
 import { VisionCapabilityRow, useCfModelVision } from '~/components/VisionCapabilityRow';
 import { Badge } from '~/components/ui/badge';
@@ -20,6 +22,7 @@ import { Text } from '~/components/ui/text';
 import { useAuth } from '~/hooks/useAuth';
 import { api } from '~/lib/api';
 import { getCached, setCached } from '~/lib/cache';
+import type { RootStackParamList } from '~/lib/navigation';
 import { cn } from '~/lib/utils';
 
 interface AdminDashboardCache {
@@ -39,7 +42,8 @@ interface AdminDashboardCache {
 }
 
 export function AdminPage() {
-  const { refresh: refreshAuth } = useAuth();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const { user, refresh: refreshAuth } = useAuth();
   const insets = useSafeAreaInsets();
   const cached = getCached<AdminDashboardCache>('admin:dashboard');
 
@@ -145,6 +149,25 @@ export function AdminPage() {
     }
   };
 
+  const goBackToSettings = () => {
+    if (navigation.canGoBack()) {
+      navigation.goBack();
+    } else {
+      navigation.navigate('MainTabs', { screen: 'Settings' });
+    }
+  };
+
+  if (user?.role !== 'admin') {
+    return (
+      <View className="flex-1 bg-background items-center justify-center p-6 gap-4">
+        <Text className="text-base text-muted-foreground">仅管理员可访问系统管理</Text>
+        <Button variant="outline" onPress={goBackToSettings}>
+          返回设置
+        </Button>
+      </View>
+    );
+  }
+
   if (loading) {
     return (
       <View className="flex-1 bg-background p-4 gap-4 max-w-3xl self-center w-full">
@@ -165,9 +188,18 @@ export function AdminPage() {
       }}
     >
       <View className="w-full max-w-3xl self-center gap-6">
-        <View className="flex-row items-center gap-2">
-          <ShieldCheck size={22} color="#0284c7" />
-          <Text className="text-2xl font-bold text-foreground tracking-tight">系统管理</Text>
+        <View className="gap-2">
+          <Pressable
+            onPress={goBackToSettings}
+            className="flex-row items-center gap-1 self-start py-1"
+          >
+            <ArrowLeft size={15} color="#64748b" />
+            <Text className="text-xs text-muted-foreground">返回设置</Text>
+          </Pressable>
+          <View className="flex-row items-center gap-2">
+            <ShieldCheck size={22} color="#0284c7" />
+            <Text className="text-2xl font-bold text-foreground tracking-tight">系统管理</Text>
+          </View>
         </View>
 
         <View className="flex-row gap-3">
@@ -310,7 +342,7 @@ export function AdminPage() {
             {Boolean(msg) && (
               <View className="flex-row items-center gap-1.5">
                 <CheckCircle2 size={16} color="#059669" />
-                <Text className="text-sm text-emerald-700">{msg}</Text>
+                <Text className="text-sm text-emerald-700 dark:text-emerald-400">{msg}</Text>
               </View>
             )}
 

@@ -31,6 +31,7 @@ import { Progress } from '~/components/ui/progress';
 import { Skeleton } from '~/components/ui/skeleton';
 import { Text } from '~/components/ui/text';
 import { Textarea } from '~/components/ui/textarea';
+import { useColorScheme } from '~/hooks/useColorScheme';
 import { useDueCount } from '~/hooks/useDueCount';
 import { api, type ProjectSummary } from '~/lib/api';
 import { getCached, invalidateCached, setCached } from '~/lib/cache';
@@ -41,6 +42,8 @@ export function ProjectsPage() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
+  const { isDarkColorScheme } = useColorScheme();
+  const iconFg = isDarkColorScheme ? '#f8fafc' : '#0f172a';
   const { refreshDueCount } = useDueCount();
 
   const initialProjects = getCached<ProjectSummary[]>('projects');
@@ -195,7 +198,7 @@ export function ProjectsPage() {
                       </View>
                       <Pressable
                         onPress={() => confirmDelete(project.id, project.title)}
-                        className="p-2 rounded-lg active:bg-red-50"
+                        className="p-2 rounded-lg active:bg-red-50 dark:active:bg-red-950/40"
                         accessibilityLabel="删除项目"
                       >
                         <Trash2 size={16} color="#94a3b8" />
@@ -227,7 +230,7 @@ export function ProjectsPage() {
                     </View>
 
                     {project.memoryProfile ? (
-                      <View className="gap-2">
+                      <View className="gap-2.5">
                         <View className="gap-1">
                           <View className="flex-row justify-between items-center">
                             <Text className="text-xs text-muted-foreground">知识掌握度</Text>
@@ -269,7 +272,7 @@ export function ProjectsPage() {
                           <View className="flex-row items-center gap-1">
                             <Play
                               size={12}
-                              color={project.dueCount > 0 ? '#ffffff' : '#0f172a'}
+                              color={project.dueCount > 0 ? '#ffffff' : iconFg}
                             />
                             <Text
                               className={cn(

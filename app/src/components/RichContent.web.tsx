@@ -149,7 +149,7 @@ export function RichContent({
         return (
           <span
             key={idx}
-            className="inline-block px-2 py-0.5 mx-0.5 rounded-md bg-emerald-100 text-emerald-800 font-semibold border border-emerald-300"
+            className="inline-block px-2 py-0.5 mx-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-700 font-semibold"
           >
             <ReactMarkdown
               remarkPlugins={REMARK_PLUGINS}

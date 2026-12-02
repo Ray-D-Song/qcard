@@ -15,7 +15,7 @@ export function AgentTimeline({ logs }: { logs: AgentStepLog[] }) {
           className={cn(
             'rounded-xl border p-3.5 bg-card',
             step.status === 'running' && 'border-primary/60',
-            step.status === 'error' && 'border-red-300 bg-red-50/50',
+            step.status === 'error' && 'border-red-300 bg-red-50/50 dark:border-red-800/70 dark:bg-red-950/30',
             step.status !== 'running' && step.status !== 'error' && 'border-border'
           )}
         >

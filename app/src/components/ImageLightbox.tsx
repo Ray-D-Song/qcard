@@ -25,7 +25,7 @@ export function ImageLightbox({ src, onClose, title = '图片预览' }: ImageLig
             </Pressable>
           </View>
           {Boolean(fullUri) && (
-            <View className="bg-slate-50 p-3 items-center justify-center">
+            <View className="bg-slate-50 dark:bg-slate-900 p-3 items-center justify-center">
               <Image
                 source={{ uri: fullUri, headers: authHeaders }}
                 className="w-full h-96 rounded-lg"

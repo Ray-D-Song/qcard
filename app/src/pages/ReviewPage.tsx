@@ -6,7 +6,6 @@ import type { CardAnswerEvaluationResult, ReviewRating } from '@qcard/shared';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -32,6 +31,7 @@ import { AnkiReviewHistory } from '~/components/AnkiReviewHistory';
 import { CardFollowUpChat } from '~/components/FollowUpChat';
 import { QuestionImageUploader } from '~/components/QuestionImageUploader';
 import { RichContent } from '~/components/RichContent';
+import { DockedSidePanel, SlideSheetModal } from '~/components/ui/animated-panels';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '~/components/ui/card';
@@ -40,6 +40,7 @@ import { Skeleton } from '~/components/ui/skeleton';
 import { Text } from '~/components/ui/text';
 import { Textarea } from '~/components/ui/textarea';
 import { useAuth } from '~/hooks/useAuth';
+import { useColorScheme } from '~/hooks/useColorScheme';
 import { useDueCount } from '~/hooks/useDueCount';
 import { api, type FlashcardItem, type ProjectSummary } from '~/lib/api';
 import { getCached, invalidateCached, setCached } from '~/lib/cache';
@@ -65,6 +66,8 @@ export function ReviewPage() {
   const isTwoCol = width >= 680;
 
   const { capabilities } = useAuth();
+  const { isDarkColorScheme } = useColorScheme();
+  const iconFg = isDarkColorScheme ? '#f8fafc' : '#0f172a';
   const { refreshDueCount } = useDueCount();
   const supportsVision = capabilities.supportsVision;
 
@@ -346,7 +349,7 @@ export function ReviewPage() {
             </View>
             <Button variant="outline" size="sm" onPress={() => setView('review')}>
               <View className="flex-row items-center gap-1.5">
-                <Layers size={15} color="#0f172a" />
+                <Layers size={15} color={iconFg} />
                 <Text className="text-xs font-medium text-foreground">
                   {isHub ? '返回按项目复习' : `返回复习队列 (${queue.length})`}
                 </Text>
@@ -403,7 +406,7 @@ export function ReviewPage() {
             <View className="flex-row flex-wrap gap-2">
               <Button variant="outline" size="sm" onPress={() => setView('history')}>
                 <View className="flex-row items-center gap-1.5">
-                  <History size={15} color="#0f172a" />
+                  <History size={15} color={iconFg} />
                   <Text className="text-xs font-medium text-foreground">复习历史</Text>
                 </View>
               </Button>
@@ -416,7 +419,7 @@ export function ReviewPage() {
                   }
                 >
                   <View className="flex-row items-center gap-1.5">
-                    <Play size={14} color="#0f172a" />
+                    <Play size={14} color={iconFg} />
                     <Text className="text-xs font-medium text-secondary-foreground">
                       全部混合复习 ({totalDue})
                     </Text>
@@ -541,7 +544,7 @@ export function ReviewPage() {
                           }
                         >
                           <View className="flex-row items-center gap-1.5">
-                            <Layers size={13} color="#0f172a" />
+                            <Layers size={13} color={iconFg} />
                             <Text className="text-xs font-medium text-foreground">
                               提前自由练习全部 ({project.cardCount})
                             </Text>
@@ -594,7 +597,7 @@ export function ReviewPage() {
       >
         <Card className="w-full max-w-xl self-center">
           <CardContent className="py-12 items-center gap-4">
-            <View className="h-14 w-14 rounded-2xl bg-emerald-100 items-center justify-center">
+            <View className="h-14 w-14 rounded-2xl bg-emerald-100 dark:bg-emerald-950/60 items-center justify-center">
               <CheckCircle2 size={28} color="#059669" />
             </View>
             <Text className="text-xl font-bold text-foreground">
@@ -609,7 +612,7 @@ export function ReviewPage() {
                 onPress={() => navigation.setParams({ projectId: undefined, scope: undefined })}
               >
                 <View className="flex-row items-center gap-1.5">
-                  <ArrowLeft size={14} color="#0f172a" />
+                  <ArrowLeft size={14} color="#64748b" />
                   <Text className="text-xs font-medium text-foreground">选择其他项目</Text>
                 </View>
               </Button>
@@ -623,13 +626,13 @@ export function ReviewPage() {
               )}
               <Button variant="outline" onPress={() => setView('history')}>
                 <View className="flex-row items-center gap-1.5">
-                  <History size={14} color="#0f172a" />
+                  <History size={14} color="#64748b" />
                   <Text className="text-xs font-medium text-foreground">复习历史</Text>
                 </View>
               </Button>
               <Button variant="outline" onPress={() => void loadQueue()}>
                 <View className="flex-row items-center gap-1.5">
-                  <RotateCcw size={14} color="#0f172a" />
+                  <RotateCcw size={14} color="#64748b" />
                   <Text className="text-xs font-medium text-foreground">刷新队列</Text>
                 </View>
               </Button>
@@ -641,10 +644,30 @@ export function ReviewPage() {
   }
 
   const ratings: Array<{ rating: ReviewRating; label: string; boxClass: string; textClass: string }> = [
-    { rating: 1, label: '重来', boxClass: 'border-red-300 bg-red-50', textClass: 'text-red-700' },
-    { rating: 2, label: '困难', boxClass: 'border-amber-300 bg-amber-50', textClass: 'text-amber-800' },
-    { rating: 3, label: '良好', boxClass: 'border-sky-300 bg-sky-50', textClass: 'text-sky-800' },
-    { rating: 4, label: '简单', boxClass: 'border-emerald-300 bg-emerald-50', textClass: 'text-emerald-800' },
+    {
+      rating: 1,
+      label: '重来',
+      boxClass: 'border-red-300 bg-red-50 dark:border-red-800/80 dark:bg-red-950/40',
+      textClass: 'text-red-700 dark:text-red-300',
+    },
+    {
+      rating: 2,
+      label: '困难',
+      boxClass: 'border-amber-300 bg-amber-50 dark:border-amber-800/80 dark:bg-amber-950/40',
+      textClass: 'text-amber-800 dark:text-amber-300',
+    },
+    {
+      rating: 3,
+      label: '良好',
+      boxClass: 'border-sky-300 bg-sky-50 dark:border-sky-800/80 dark:bg-sky-950/40',
+      textClass: 'text-sky-800 dark:text-sky-300',
+    },
+    {
+      rating: 4,
+      label: '简单',
+      boxClass: 'border-emerald-300 bg-emerald-50 dark:border-emerald-800/80 dark:bg-emerald-950/40',
+      textClass: 'text-emerald-800 dark:text-emerald-300',
+    },
   ];
   const suggestedRatingMeta = evaluation
     ? ratings.find((r) => r.rating === evaluation.suggestedRating)
@@ -708,7 +731,7 @@ export function ReviewPage() {
                     mode === 'recite' ? 'bg-card' : ''
                   )}
                 >
-                  <Eye size={13} color={mode === 'recite' ? '#0f172a' : '#64748b'} />
+                  <Eye size={13} color={mode === 'recite' ? iconFg : '#64748b'} />
                   <Text
                     className={cn(
                       'text-xs font-medium',
@@ -738,7 +761,7 @@ export function ReviewPage() {
               </View>
 
               <Button variant="outline" size="sm" onPress={() => setView('history')}>
-                <History size={14} color="#0f172a" />
+                <History size={14} color={iconFg} />
               </Button>
 
               <Button
@@ -755,7 +778,7 @@ export function ReviewPage() {
                   <MessageSquare
                     size={14}
                     color={
-                      (isWideSplit ? desktopChatOpen : mobileChatOpen) ? '#ffffff' : '#0f172a'
+                      (isWideSplit ? desktopChatOpen : mobileChatOpen) ? '#ffffff' : iconFg
                     }
                   />
                   <Text
@@ -879,8 +902,8 @@ export function ReviewPage() {
                 )}
 
                 {Boolean(evalError) && (
-                  <View className="rounded-lg bg-red-50 px-3 py-2">
-                    <Text className="text-xs text-red-700">{evalError}</Text>
+                  <View className="rounded-lg bg-red-50 dark:bg-red-950/40 px-3 py-2">
+                    <Text className="text-xs text-red-700 dark:text-red-300">{evalError}</Text>
                   </View>
                 )}
 
@@ -923,8 +946,8 @@ export function ReviewPage() {
             <Card
               className={cn(
                 evaluation.isCorrect
-                  ? 'border-emerald-200 bg-emerald-50/50'
-                  : 'border-amber-200 bg-amber-50/60'
+                  ? 'border-emerald-200 bg-emerald-50/50 dark:border-emerald-800/70 dark:bg-emerald-950/30'
+                  : 'border-amber-200 bg-amber-50/60 dark:border-amber-800/70 dark:bg-amber-950/30'
               )}
             >
               <CardContent className="p-4 gap-2.5">
@@ -1005,39 +1028,31 @@ export function ReviewPage() {
       </ScrollView>
 
       {/* Desktop Docked Follow-up Chat */}
-      {isWideSplit && desktopChatOpen && (
-        <View className="w-[380px] border-l border-border bg-card h-full">
-          <CardFollowUpChat
-            card={current}
-            flipped={flipped}
-            onClose={() => toggleDesktopChat(false)}
-            onMessageCountChange={handleCardMessageCountChange}
-          />
-        </View>
-      )}
+      <DockedSidePanel open={isWideSplit && desktopChatOpen} width={380}>
+        <CardFollowUpChat
+          card={current}
+          flipped={flipped}
+          onClose={() => toggleDesktopChat(false)}
+          onMessageCountChange={handleCardMessageCountChange}
+        />
+      </DockedSidePanel>
 
       {/* Mobile / Native Modal Sheet Follow-up Chat */}
-      <Modal
+      <SlideSheetModal
         visible={mobileChatOpen}
-        animationType="slide"
-        presentationStyle="pageSheet"
         onRequestClose={() => setMobileChatOpen(false)}
+        contentStyle={{
+          paddingTop: Platform.OS === 'android' ? insets.top : 0,
+          paddingBottom: insets.bottom,
+        }}
       >
-        <View
-          className="flex-1 bg-background"
-          style={{
-            paddingTop: Platform.OS === 'android' ? insets.top : 0,
-            paddingBottom: insets.bottom,
-          }}
-        >
-          <CardFollowUpChat
-            card={current}
-            flipped={flipped}
-            onClose={() => setMobileChatOpen(false)}
-            onMessageCountChange={handleCardMessageCountChange}
-          />
-        </View>
-      </Modal>
+        <CardFollowUpChat
+          card={current}
+          flipped={flipped}
+          onClose={() => setMobileChatOpen(false)}
+          onMessageCountChange={handleCardMessageCountChange}
+        />
+      </SlideSheetModal>
     </View>
   );
 }

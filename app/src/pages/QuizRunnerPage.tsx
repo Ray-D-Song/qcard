@@ -6,7 +6,6 @@ import {
   ActivityIndicator,
   Alert,
   Image,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -33,6 +32,7 @@ import { QuestionFollowUpChat } from '~/components/FollowUpChat';
 import { ImageLightbox } from '~/components/ImageLightbox';
 import { QuestionImageUploader } from '~/components/QuestionImageUploader';
 import { RichContent } from '~/components/RichContent';
+import { DockedSidePanel, SlideSheetModal } from '~/components/ui/animated-panels';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '~/components/ui/card';
@@ -441,7 +441,7 @@ export function QuizRunnerPage() {
               {!isCompleted && (
                 <Pressable
                   onPress={() => handleDeleteQuiz(true)}
-                  className="flex-row items-center gap-1 px-2 py-1 rounded-md active:bg-red-50"
+                  className="flex-row items-center gap-1 px-2 py-1 rounded-md active:bg-red-50 dark:active:bg-red-950/40"
                 >
                   <Trash2 size={14} color="#64748b" />
                   <Text className="text-xs text-muted-foreground">删除测验</Text>
@@ -460,7 +460,7 @@ export function QuizRunnerPage() {
                       <Text className="text-[11px] text-muted-foreground">保存中...</Text>
                     )}
                     {draftStatus === 'saved' && (
-                      <Text className="text-[11px] text-emerald-600">已保存</Text>
+                      <Text className="text-[11px] text-emerald-600 dark:text-emerald-400">已保存</Text>
                     )}
                   </View>
                   <Text className="text-xs font-semibold text-primary">
@@ -473,9 +473,9 @@ export function QuizRunnerPage() {
           )}
 
           {Boolean(error) && (
-            <View className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 flex-row items-center gap-2">
+            <View className="rounded-xl bg-red-50 border border-red-200 dark:bg-red-950/40 dark:border-red-800/70 px-4 py-3 flex-row items-center gap-2">
               <AlertTriangle size={16} color="#dc2626" />
-              <Text className="text-xs text-red-700 flex-1">{error}</Text>
+              <Text className="text-xs text-red-700 dark:text-red-300 flex-1">{error}</Text>
             </View>
           )}
 
@@ -567,7 +567,7 @@ export function QuizRunnerPage() {
                             <Badge variant="success">
                               <View className="flex-row items-center gap-1">
                                 <CheckCircle2 size={12} color="#059669" />
-                                <Text className="text-xs text-emerald-700">正确</Text>
+                                <Text className="text-xs text-emerald-700 dark:text-emerald-300">正确</Text>
                               </View>
                             </Badge>
                           ) : (
@@ -621,8 +621,8 @@ export function QuizRunnerPage() {
                                 'rounded-xl border px-4 py-3 min-h-[44px]',
                                 !isCompleted && selected && 'border-primary bg-primary/10',
                                 !isCompleted && !selected && 'border-border bg-card',
-                                isCompleted && isAnswer && 'border-emerald-500 bg-emerald-50',
-                                isCompleted && isWrongSelected && 'border-red-400 bg-red-50'
+                                isCompleted && isAnswer && 'border-emerald-500 bg-emerald-50 dark:border-emerald-600 dark:bg-emerald-950/40',
+                                isCompleted && isWrongSelected && 'border-red-400 bg-red-50 dark:border-red-600 dark:bg-red-950/40'
                               )}
                             >
                               <RichContent text={opt} />
@@ -737,41 +737,35 @@ export function QuizRunnerPage() {
       </ScrollView>
 
       {/* Desktop Split Follow-up Chat */}
-      {isWideSplit && activeChatQuestion && (
-        <View className="w-[400px] border-l border-border bg-card h-full">
+      <DockedSidePanel open={isWideSplit && Boolean(activeChatQuestion)} width={400}>
+        {activeChatQuestion && (
           <QuestionFollowUpChat
             projectId={projectId}
             question={activeChatQuestion}
             questionIndex={activeChatIdx + 1}
             onClose={() => setActiveChatQuestionId(null)}
           />
-        </View>
-      )}
+        )}
+      </DockedSidePanel>
 
       {/* Mobile / Native Modal Chat */}
-      <Modal
+      <SlideSheetModal
         visible={!isWideSplit && Boolean(activeChatQuestion)}
-        animationType="slide"
-        presentationStyle="pageSheet"
         onRequestClose={() => setActiveChatQuestionId(null)}
+        contentStyle={{
+          paddingTop: Platform.OS === 'android' ? insets.top : 0,
+          paddingBottom: insets.bottom,
+        }}
       >
-        <View
-          className="flex-1 bg-background"
-          style={{
-            paddingTop: Platform.OS === 'android' ? insets.top : 0,
-            paddingBottom: insets.bottom,
-          }}
-        >
-          {activeChatQuestion && (
-            <QuestionFollowUpChat
-              projectId={projectId}
-              question={activeChatQuestion}
-              questionIndex={activeChatIdx + 1}
-              onClose={() => setActiveChatQuestionId(null)}
-            />
-          )}
-        </View>
-      </Modal>
+        {activeChatQuestion && (
+          <QuestionFollowUpChat
+            projectId={projectId}
+            question={activeChatQuestion}
+            questionIndex={activeChatIdx + 1}
+            onClose={() => setActiveChatQuestionId(null)}
+          />
+        )}
+      </SlideSheetModal>
 
       {/* Hint Dialog */}
       <Dialog
