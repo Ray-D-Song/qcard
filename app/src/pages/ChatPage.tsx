@@ -126,8 +126,10 @@ export function ChatPage() {
       const touchedProjects = new Set<string>();
       for (const m of items) {
         for (const card of m.createdCards ?? []) {
-          if (!seenCreatedCardIdsRef.current.has(card.id)) {
-            seenCreatedCardIdsRef.current.add(card.id);
+          if (card.status === 'pending') continue;
+          const sig = `${card.id}:${card.status ?? 'added'}:${card.action ?? 'created'}:${card.front}:${card.back}`;
+          if (!seenCreatedCardIdsRef.current.has(sig)) {
+            seenCreatedCardIdsRef.current.add(sig);
             hasNewCards = true;
             touchedProjects.add(card.projectId);
           }
@@ -274,7 +276,7 @@ export function ChatPage() {
         const next =
           res.suggestions.length > 0
             ? res.suggestions
-            : ['梳理当前知识库的核心考点框架', '帮我对比几个最容易混淆的概念', '根据重点内容制作 3 张 Anki 记忆卡'];
+            : ['梳理当前知识库的核心考点框架', '帮我对比几个最容易混淆的概念', '根据重点内容制作 Anki 记忆卡'];
         STARTER_SUGGESTION_CACHE.set(key, next);
         setSuggestions(next);
       })
@@ -283,7 +285,7 @@ export function ChatPage() {
         setSuggestions([
           '梳理当前知识库的核心考点框架',
           '帮我对比几个最容易混淆的概念',
-          '根据重点内容制作 3 张 Anki 记忆卡',
+          '根据重点内容制作 Anki 记忆卡',
         ]);
       })
       .finally(() => {
@@ -476,6 +478,25 @@ export function ChatPage() {
     void sendText(draft);
   };
 
+  const handleConfirmCard = useCallback(
+    async (messageId: string, cardId: string) => {
+      if (!activeThreadId) return;
+      await api.confirmChatCard(activeThreadId, messageId, cardId);
+      setMessages((prev) => {
+        const next = prev.map((m) => ({
+          ...m,
+          createdCards: (m.createdCards ?? []).map((c) =>
+            c.id === cardId ? { ...c, status: 'added' as const } : c
+          ),
+        }));
+        setCached(`chat:msgs:${activeThreadId}`, next);
+        syncCreatedCardsSideEffects(next);
+        return next;
+      });
+    },
+    [activeThreadId, syncCreatedCardsSideEffects]
+  );
+
   const handleRetry = async (messageId: string) => {
     if (!activeThreadId || isGenerating) return;
     setMessages((prev) =>
@@ -615,6 +636,7 @@ export function ChatPage() {
                       msg.role === 'assistant' && msg.createdCards?.length > 0 ? (
                         <InlineCreatedCards
                           cards={msg.createdCards}
+                          onConfirmCard={(card) => handleConfirmCard(msg.id, card.id)}
                           onOpenProjectCards={(pid) =>
                             navigation.navigate('ProjectDetail', { projectId: pid, tab: 'cards' })
                           }

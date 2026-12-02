@@ -1,7 +1,7 @@
 import type { ChatCreatedCardSummary } from '@qcard/shared';
 import React, { useState } from 'react';
-import { Pressable, View } from 'react-native';
-import { ChevronRight, Layers, Play } from 'lucide-react-native';
+import { ActivityIndicator, Pressable, View } from 'react-native';
+import { Check, ChevronRight, Layers, Play, Plus } from 'lucide-react-native';
 import { RichContent } from '~/components/RichContent';
 import { Badge } from '~/components/ui/badge';
 import { Text } from '~/components/ui/text';
@@ -12,24 +12,43 @@ export function InlineCreatedCards({
   hideProjectLink = false,
   onOpenProjectCards,
   onStartReview,
+  onConfirmCard,
 }: {
   cards: ChatCreatedCardSummary[];
   defaultRevealed?: boolean;
   hideProjectLink?: boolean;
   onOpenProjectCards?: (projectId: string) => void;
   onStartReview?: (projectId: string) => void;
+  onConfirmCard?: (card: ChatCreatedCardSummary) => Promise<void> | void;
 }) {
   const [revealedOverrides, setRevealedOverrides] = useState<Record<string, boolean>>({});
+  const [confirmingIds, setConfirmingIds] = useState<Record<string, boolean>>({});
   if (cards.length === 0) return null;
 
-  const updatedCount = cards.filter((c) => c.action === 'updated').length;
-  const createdCount = cards.length - updatedCount;
+  const pendingCount = cards.filter((c) => c.status === 'pending').length;
+  const addedCards = cards.filter((c) => c.status !== 'pending');
+  const updatedCount = addedCards.filter((c) => c.action === 'updated').length;
+  const addedCount = addedCards.length - updatedCount;
   const summaryLabel =
-    createdCount > 0 && updatedCount > 0
-      ? `已制作 ${createdCount} 张 · 更新 ${updatedCount} 张 Anki 记忆卡`
-      : updatedCount > 0
-        ? `已更新 ${updatedCount} 张 Anki 记忆卡`
-        : `已制作 ${createdCount} 张 Anki 记忆卡`;
+    pendingCount === cards.length
+      ? `已制作 ${pendingCount} 张待确认卡片`
+      : pendingCount > 0
+        ? `${pendingCount} 张待确认 · ${addedCards.length} 张已加入卡片库`
+        : addedCount > 0 && updatedCount > 0
+          ? `已添加 ${addedCount} 张 · 更新 ${updatedCount} 张 Anki 记忆卡`
+          : updatedCount > 0
+            ? `已更新 ${updatedCount} 张 Anki 记忆卡`
+            : `已添加 ${addedCount} 张 Anki 记忆卡`;
+
+  const handleConfirm = async (card: ChatCreatedCardSummary) => {
+    if (!onConfirmCard || confirmingIds[card.id]) return;
+    setConfirmingIds((prev) => ({ ...prev, [card.id]: true }));
+    try {
+      await onConfirmCard(card);
+    } finally {
+      setConfirmingIds((prev) => ({ ...prev, [card.id]: false }));
+    }
+  };
 
   return (
     <View className="mt-1 rounded-xl border border-emerald-200 bg-emerald-50/50 dark:border-emerald-800/70 dark:bg-emerald-950/30 p-3 gap-2.5">
@@ -45,6 +64,8 @@ export function InlineCreatedCards({
       <View className="gap-2">
         {cards.map((card) => {
           const revealed = revealedOverrides[card.id] ?? defaultRevealed;
+          const isPending = card.status === 'pending';
+          const isConfirming = Boolean(confirmingIds[card.id]);
           return (
             <View
               key={card.id}
@@ -56,7 +77,7 @@ export function InlineCreatedCards({
                     {card.cardType === 'cloze' ? 'Cloze 填空' : '问答卡'}
                   </Badge>
                   {card.action === 'updated' && (
-                    <Badge variant="success">已更新</Badge>
+                    <Badge variant="outline">已修改</Badge>
                   )}
                   <Text className="text-xs font-semibold text-foreground" numberOfLines={1}>
                     {card.conceptName}
@@ -90,7 +111,7 @@ export function InlineCreatedCards({
                 </View>
               ) : null}
 
-              <View className="flex-row items-center justify-between gap-2 pt-1 border-t border-border/60">
+              <View className="flex-row items-center justify-between gap-2 pt-1.5 border-t border-border/60">
                 <Pressable
                   onPress={() =>
                     setRevealedOverrides((prev) => ({
@@ -105,22 +126,49 @@ export function InlineCreatedCards({
                   </Text>
                 </Pressable>
                 <View className="flex-row items-center gap-1.5">
-                  {hideProjectLink && onOpenProjectCards && (
-                    <Pressable
-                      onPress={() => onOpenProjectCards(card.projectId)}
-                      className="rounded-md border border-border px-2 py-1 active:bg-accent"
-                    >
-                      <Text className="text-[11px] font-medium text-foreground">查看卡组</Text>
-                    </Pressable>
-                  )}
-                  {onStartReview && (
-                    <Pressable
-                      onPress={() => onStartReview(card.projectId)}
-                      className="flex-row items-center gap-1 rounded-md bg-primary/10 px-2 py-1 active:opacity-80"
-                    >
-                      <Play size={11} color="#0284c7" />
-                      <Text className="text-[11px] font-medium text-primary">去复习</Text>
-                    </Pressable>
+                  {isPending ? (
+                    onConfirmCard && (
+                      <Pressable
+                        disabled={isConfirming}
+                        onPress={() => void handleConfirm(card)}
+                        className="flex-row items-center gap-1 rounded-md bg-primary px-2.5 py-1 active:opacity-85"
+                      >
+                        {isConfirming ? (
+                          <ActivityIndicator size="small" color="#ffffff" />
+                        ) : (
+                          <Plus size={12} color="#ffffff" />
+                        )}
+                        <Text className="text-[11px] font-semibold text-primary-foreground">
+                          {isConfirming ? '添加中...' : '确认添加'}
+                        </Text>
+                      </Pressable>
+                    )
+                  ) : (
+                    <>
+                      <View className="flex-row items-center gap-1 rounded-md bg-emerald-500/10 px-2 py-1">
+                        <Check size={11} color="#059669" />
+                        <Text className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                          已添加
+                        </Text>
+                      </View>
+                      {hideProjectLink && onOpenProjectCards && (
+                        <Pressable
+                          onPress={() => onOpenProjectCards(card.projectId)}
+                          className="rounded-md border border-border px-2 py-1 active:bg-accent"
+                        >
+                          <Text className="text-[11px] font-medium text-foreground">查看卡组</Text>
+                        </Pressable>
+                      )}
+                      {onStartReview && (
+                        <Pressable
+                          onPress={() => onStartReview(card.projectId)}
+                          className="flex-row items-center gap-1 rounded-md bg-primary/10 px-2 py-1 active:opacity-80"
+                        >
+                          <Play size={11} color="#0284c7" />
+                          <Text className="text-[11px] font-medium text-primary">去复习</Text>
+                        </Pressable>
+                      )}
+                    </>
                   )}
                 </View>
               </View>

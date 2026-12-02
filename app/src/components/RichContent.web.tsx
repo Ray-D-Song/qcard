@@ -149,6 +149,10 @@ function buildMarkdownComponents(options: {
 export function RichContent({
   text,
   clozeMode = 'none',
+  clozeInputs,
+  onClozeInputChange,
+  clozeInputEditable = true,
+  onClozeSubmit,
   inline = false,
   preserveNewlines = true,
   variant = 'compact',
@@ -197,6 +201,7 @@ export function RichContent({
 
   const parts = text.split(CLOZE_SPLIT_RE);
   const Wrapper = inlineMode ? 'span' : 'div';
+  let clozeBlankIdx = 0;
   return (
     <Wrapper onCopy={handleMathAwareCopy} className={cn('break-words', className)}>
       {parts.map((part, idx) => {
@@ -218,7 +223,36 @@ export function RichContent({
             </ReactMarkdown>
           );
         }
+        const currentBlankIdx = clozeBlankIdx++;
         const { answer, hint } = splitClozeAnswerAndHint(match[1] ?? '');
+        if (clozeMode === 'input') {
+          const val = clozeInputs?.[currentBlankIdx] ?? '';
+          const charSpan = Math.max(val.length + 2, (hint?.length ?? 0) + 2, 8);
+          return (
+            <input
+              key={idx}
+              type="text"
+              value={val}
+              disabled={!clozeInputEditable}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => onClozeInputChange?.(currentBlankIdx, e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && onClozeSubmit) {
+                  e.preventDefault();
+                  onClozeSubmit();
+                }
+              }}
+              placeholder={hint || `第 ${currentBlankIdx + 1} 空`}
+              aria-label={hint ? `填空 ${currentBlankIdx + 1}: ${hint}` : `填空 ${currentBlankIdx + 1}`}
+              style={{
+                width: `${Math.min(34, charSpan)}ch`,
+                minWidth: 78,
+                maxWidth: '100%',
+              }}
+              className="inline-block align-baseline mx-1 px-2 py-0.5 rounded-md border border-primary/50 bg-primary/5 text-foreground placeholder:text-primary/60 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary disabled:opacity-60"
+            />
+          );
+        }
         if (clozeMode === 'hidden') {
           return (
             <span

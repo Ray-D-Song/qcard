@@ -46,6 +46,7 @@ import { useColorScheme } from '~/hooks/useColorScheme';
 import { useDueCount } from '~/hooks/useDueCount';
 import { api, type FlashcardItem, type ProjectSummary } from '~/lib/api';
 import { getCached, invalidateCached, setCached } from '~/lib/cache';
+import { countClozeBlanks, formatClozeUserAnswer } from '~/lib/markdown-math';
 import { extractImageFilesFromDataTransfer, prepareImageForUpload } from '~/lib/media-adapter';
 import type { MainTabParamList, RootStackParamList } from '~/lib/navigation';
 import { cn } from '~/lib/utils';
@@ -101,6 +102,7 @@ export function ReviewPage() {
   const [deletingCard, setDeletingCard] = useState(false);
 
   const [userAnswer, setUserAnswer] = useState('');
+  const [clozeAnswers, setClozeAnswers] = useState<string[]>([]);
   const [userImages, setUserImages] = useState<string[]>([]);
   const [evaluating, setEvaluating] = useState(false);
   const [evaluation, setEvaluation] = useState<CardAnswerEvaluationResult | null>(null);
@@ -134,6 +136,7 @@ export function ReviewPage() {
   const resetCardInteraction = useCallback(() => {
     setFlipped(false);
     setUserAnswer('');
+    setClozeAnswers([]);
     setUserImages([]);
     setEvaluation(null);
     setEvalError('');
@@ -227,18 +230,27 @@ export function ReviewPage() {
 
   const current = queue[0];
   const doneCount = Math.max(0, totalInitial - queue.length);
+  const clozeCount = current?.cardType === 'cloze' ? countClozeBlanks(current.front) : 0;
+  const hasInlineClozeInputs = mode === 'ai_eval' && current?.cardType === 'cloze' && clozeCount > 0;
+  const effectiveUserAnswer = hasInlineClozeInputs
+    ? formatClozeUserAnswer(clozeCount, clozeAnswers)
+    : userAnswer.trim();
 
   const handleEvaluateAnswer = async () => {
     if (!current || evaluating) return;
-    if (!userAnswer.trim() && userImages.length === 0) {
-      setEvalError('请先输入你的回答，或上传手写图片后再提交 AI 评估');
+    if (!effectiveUserAnswer && userImages.length === 0) {
+      setEvalError(
+        hasInlineClozeInputs
+          ? '请先在上方空格中填写答案，或上传手写图片后再提交 AI 评估'
+          : '请先输入你的回答，或上传手写图片后再提交 AI 评估'
+      );
       return;
     }
     setEvaluating(true);
     setEvalError('');
     try {
       const result = await api.evaluateCardAnswer(current.id, {
-        userAnswer: userAnswer.trim(),
+        userAnswer: effectiveUserAnswer,
         ...(userImages.length > 0 ? { userImages } : {}),
       });
       setEvaluation(result);
@@ -259,7 +271,7 @@ export function ReviewPage() {
         reviewMode: evaluation ? 'ai_eval' : mode,
         ...(evaluation
           ? {
-              userAnswer: userAnswer.trim(),
+              userAnswer: effectiveUserAnswer,
               aiAccuracyScore: evaluation.accuracyScore,
               aiFeedback: evaluation.feedback,
             }
@@ -871,8 +883,24 @@ export function ReviewPage() {
                   <RichContent
                     text={current.front}
                     clozeMode={
-                      current.cardType === 'cloze' ? (flipped ? 'revealed' : 'hidden') : 'none'
+                      current.cardType === 'cloze'
+                        ? flipped
+                          ? 'revealed'
+                          : hasInlineClozeInputs
+                            ? 'input'
+                            : 'hidden'
+                        : 'none'
                     }
+                    clozeInputs={clozeAnswers}
+                    onClozeInputChange={(blankIdx, val) =>
+                      setClozeAnswers((prev) => {
+                        const next = [...prev];
+                        next[blankIdx] = val;
+                        return next;
+                      })
+                    }
+                    clozeInputEditable={!evaluating}
+                    onClozeSubmit={() => void handleEvaluateAnswer()}
                   />
 
                   {flipped && (
@@ -931,19 +959,23 @@ export function ReviewPage() {
                 <View className="flex-row items-center justify-between gap-2">
                   <View className="flex-row items-center gap-1.5">
                     <Sparkles size={14} color="#0284c7" />
-                    <Text className="text-xs font-medium text-foreground">主动回忆作答</Text>
+                    <Text className="text-xs font-medium text-foreground">
+                      {hasInlineClozeInputs ? '请直接在上方空格填写答案' : '主动回忆作答'}
+                    </Text>
                   </View>
                   {supportsVision && (
                     <Text className="text-[11px] text-muted-foreground">支持上传手写图片</Text>
                   )}
                 </View>
 
-                <Textarea
-                  value={userAnswer}
-                  editable={!evaluating}
-                  onChangeText={setUserAnswer}
-                  placeholder="输入你回忆出的核心结论、公式或关键步骤..."
-                />
+                {!hasInlineClozeInputs && (
+                  <Textarea
+                    value={userAnswer}
+                    editable={!evaluating}
+                    onChangeText={setUserAnswer}
+                    placeholder="输入你回忆出的核心结论、公式或关键步骤..."
+                  />
+                )}
 
                 {supportsVision && (
                   <QuestionImageUploader
@@ -1024,10 +1056,10 @@ export function ReviewPage() {
                   )}
                 </View>
 
-                {Boolean(userAnswer.trim()) && (
+                {Boolean(effectiveUserAnswer) && (
                   <View className="rounded-lg bg-card border border-border px-2.5 py-1.5">
                     <Text className="text-xs text-muted-foreground">
-                      你的回答：{userAnswer.trim()}
+                      你的回答：{effectiveUserAnswer}
                     </Text>
                   </View>
                 )}

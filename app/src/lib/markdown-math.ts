@@ -44,6 +44,19 @@ const INDENTED_LINK_LINE_RE = /^[ \t]{4,}(\[[^\]\n]+\]\([^)\n]+\)\s*)$/;
 export const CLOZE_SPLIT_RE = /(\{\{c\d+::[\s\S]*?\}\}(?!\}))/g;
 export const CLOZE_MATCH_RE = /^\{\{c\d+::([\s\S]*?)\}\}$/;
 
+export function countClozeBlanks(text: string): number {
+  if (!text) return 0;
+  return text.split(CLOZE_SPLIT_RE).filter((part) => CLOZE_MATCH_RE.test(part)).length;
+}
+
+export function formatClozeUserAnswer(clozeCount: number, answers: string[]): string {
+  if (clozeCount <= 0) return '';
+  const cleaned = Array.from({ length: clozeCount }, (_, idx) => (answers[idx] ?? '').trim());
+  if (cleaned.every((val) => val.length === 0)) return '';
+  if (clozeCount === 1) return cleaned[0] ?? '';
+  return cleaned.map((val, idx) => `第 ${idx + 1} 空：${val || '（未填）'}`).join('；');
+}
+
 export function splitClozeAnswerAndHint(inner: string): { answer: string; hint?: string } {
   let depth = 0;
   for (let i = 0; i < inner.length - 1; i++) {

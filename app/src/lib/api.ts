@@ -615,6 +615,11 @@ export const api = {
       `/chat/threads/${threadId}/messages/${messageId}/retry`,
       { method: 'POST' }
     ),
+  confirmChatCard: (threadId: string, messageId: string, cardId: string) =>
+    request<{ ok: boolean; alreadyAdded: boolean; card: ChatCreatedCardSummary }>(
+      `/chat/threads/${threadId}/messages/${messageId}/cards/${cardId}/confirm`,
+      { method: 'POST' }
+    ),
   getChatSuggestions: (projectId?: string | null, signal?: AbortSignal) => {
     const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
     return request<{ suggestions: string[]; model: string; disabled?: boolean }>(

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Linking, Modal, Platform, Pressable, View, Image } from 'react-native';
+import { Linking, Modal, Platform, Pressable, TextInput, View, Image } from 'react-native';
 import {
   EnrichedMarkdownText,
   type MarkdownStyle,
@@ -21,6 +21,10 @@ import { cn } from '~/lib/utils';
 export function RichContent({
   text,
   clozeMode = 'none',
+  clozeInputs,
+  onClozeInputChange,
+  clozeInputEditable = true,
+  onClozeSubmit,
   preserveNewlines = true,
   variant = 'compact',
   className,
@@ -162,34 +166,53 @@ export function RichContent({
         renderMarkdownBlock(text)
       ) : (
         <View className="gap-1.5">
-          {text.split(CLOZE_SPLIT_RE).map((part, idx) => {
-            if (!part) return null;
-            const match = part.match(CLOZE_MATCH_RE);
-            if (!match) {
-              return renderMarkdownBlock(part, idx);
-            }
-            const { answer, hint } = splitClozeAnswerAndHint(match[1] ?? '');
-            if (clozeMode === 'hidden') {
+          {(() => {
+            let clozeBlankIdx = 0;
+            return text.split(CLOZE_SPLIT_RE).map((part, idx) => {
+              if (!part) return null;
+              const match = part.match(CLOZE_MATCH_RE);
+              if (!match) {
+                return renderMarkdownBlock(part, idx);
+              }
+              const currentBlankIdx = clozeBlankIdx++;
+              const { answer, hint } = splitClozeAnswerAndHint(match[1] ?? '');
+              if (clozeMode === 'input') {
+                return (
+                  <TextInput
+                    key={idx}
+                    value={clozeInputs?.[currentBlankIdx] ?? ''}
+                    editable={clozeInputEditable}
+                    onChangeText={(val) => onClozeInputChange?.(currentBlankIdx, val)}
+                    placeholder={hint || `第 ${currentBlankIdx + 1} 空`}
+                    placeholderTextColor={isDarkColorScheme ? '#7dd3fc' : '#0284c7'}
+                    returnKeyType="done"
+                    onSubmitEditing={() => onClozeSubmit?.()}
+                    className="min-w-[140px] self-start rounded-lg border border-primary/50 bg-primary/10 px-3 py-1.5 text-sm font-medium text-foreground"
+                  />
+                );
+              }
+              if (clozeMode === 'hidden') {
+                return (
+                  <View
+                    key={idx}
+                    className="self-start rounded-md border border-primary/25 bg-primary/10 px-2.5 py-1"
+                  >
+                    <Text className="text-sm font-semibold text-primary">
+                      [{hint || '...'}]
+                    </Text>
+                  </View>
+                );
+              }
               return (
                 <View
                   key={idx}
-                  className="self-start rounded-md border border-primary/25 bg-primary/10 px-2.5 py-1"
+                  className="self-start rounded-md border border-emerald-300 bg-emerald-50 dark:border-emerald-700 dark:bg-emerald-950/60 px-2.5 py-1"
                 >
-                  <Text className="text-sm font-semibold text-primary">
-                    [{hint || '...'}]
-                  </Text>
+                  {renderMarkdownBlock(answer, idx)}
                 </View>
               );
-            }
-            return (
-              <View
-                key={idx}
-                className="self-start rounded-md border border-emerald-300 bg-emerald-50 dark:border-emerald-700 dark:bg-emerald-950/60 px-2.5 py-1"
-              >
-                {renderMarkdownBlock(answer, idx)}
-              </View>
-            );
-          })}
+            });
+          })()}
         </View>
       )}
 

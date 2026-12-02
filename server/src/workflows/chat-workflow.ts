@@ -330,6 +330,7 @@ export async function executeChatAgentJob(
 
       const imageRefToSourceUrl = new Map<string, string>()
       const sourceUrlToImageRef = new Map<string, string>()
+      const pendingDraftsById = new Map<string, ChatCreatedCardSummary>()
       let nextImageRefNum = 1
 
       const resolvedHistory = completedHistory.map((m, msgIdx) => {
@@ -352,10 +353,18 @@ export async function executeChatAgentJob(
           try {
             const prevCards = JSON.parse(m.createdCardsJson) as ChatCreatedCardSummary[]
             if (Array.isArray(prevCards) && prevCards.length > 0) {
+              for (const c of prevCards) {
+                if (c.status === 'pending') {
+                  pendingDraftsById.set(c.id, c)
+                  const set = existingFrontsByProject.get(c.projectId) ?? new Set<string>()
+                  set.add(c.front.trim().toLowerCase())
+                  existingFrontsByProject.set(c.projectId, set)
+                }
+              }
               const cardsBlock = prevCards
                 .map(
                   (c) =>
-                    `- cardId="${c.id}" | projectId="${c.projectId}" | 知识点="${c.conceptName}" | 类型=${c.cardType}\n  front: ${JSON.stringify(c.front)}\n  back: ${JSON.stringify(c.back)}`
+                    `- cardId="${c.id}" | projectId="${c.projectId}" | 知识点="${c.conceptName}" | 类型=${c.cardType} | 状态=${c.status === 'pending' ? '待确认' : '已入库'}\n  front: ${JSON.stringify(c.front)}\n  back: ${JSON.stringify(c.back)}`
                 )
                 .join('\n')
               contentText = `${contentText}\n\n[本轮已制作/更新的 Anki 卡片记录（用户追问修改时请直接传 cardId 调用 update_flashcard）：\n${cardsBlock}]`
@@ -472,30 +481,7 @@ export async function executeChatAgentJob(
                 }
               }
 
-              const now = nowIso()
               const cardId = newId()
-              await db.insert(flashcards).values({
-                id: cardId,
-                projectId: resolvedProj.id,
-                userId: params.userId,
-                conceptName: cardInput.conceptName.trim(),
-                cardType: cardInput.cardType,
-                front: materializedFront,
-                back: materializedBack,
-                tagsJson: JSON.stringify(cardInput.tags ?? []),
-                dueAt: now,
-                stability: 0,
-                difficulty: 0,
-                elapsedDays: 0,
-                scheduledDays: 0,
-                reps: 0,
-                lapses: 0,
-                state: 0,
-                lastReviewAt: null,
-                suspended: false,
-                createdAt: now,
-                updatedAt: now,
-              })
               frontSet.add(normalizedFront)
               existingFrontsByProject.set(resolvedProj.id, frontSet)
 
@@ -507,13 +493,20 @@ export async function executeChatAgentJob(
                 cardType: cardInput.cardType,
                 front: materializedFront,
                 back: materializedBack,
+                tags: cardInput.tags ?? [],
                 action: 'created',
+                status: 'pending',
               }
+              pendingDraftsById.set(cardId, summary)
               createdCards.push(summary)
               return {
                 ok: true,
-                resultText: JSON.stringify({ ok: true, card: summary }),
-                logSummary: `制作 Anki 卡片「${summary.conceptName}」→ ${resolvedProj.title}`,
+                resultText: JSON.stringify({
+                  ok: true,
+                  pendingConfirmation: true,
+                  card: summary,
+                }),
+                logSummary: `草拟待确认 Anki 卡片「${summary.conceptName}」→ ${resolvedProj.title}`,
               }
             },
             onUpdateFlashcard: async (cardInput) => {
@@ -522,7 +515,8 @@ export async function executeChatAgentJob(
                 .from(flashcards)
                 .where(and(eq(flashcards.id, cardInput.cardId), eq(flashcards.userId, params.userId)))
                 .limit(1)
-              if (!existing) {
+              const existingDraft = !existing ? pendingDraftsById.get(cardInput.cardId) : undefined
+              if (!existing && !existingDraft) {
                 return {
                   ok: false,
                   resultText: JSON.stringify({
@@ -531,8 +525,12 @@ export async function executeChatAgentJob(
                 }
               }
 
-              const nextConcept = cardInput.conceptName?.trim() || existing.conceptName
-              const nextCardType = cardInput.cardType ?? existing.cardType
+              const targetProjectId = existing?.projectId ?? existingDraft!.projectId
+              const nextConcept =
+                cardInput.conceptName?.trim() ||
+                (existing?.conceptName ?? existingDraft!.conceptName)
+              const nextCardType =
+                cardInput.cardType ?? (existing?.cardType ?? existingDraft!.cardType)
               const rawFront = cardInput.front?.trim()
               const rawBack = cardInput.back?.trim()
               const nextFront = rawFront
@@ -540,59 +538,70 @@ export async function executeChatAgentJob(
                     db,
                     storage,
                     userId: params.userId,
-                    targetProjectId: existing.projectId,
+                    targetProjectId,
                     content: rawFront,
                     refToSourceUrl: imageRefToSourceUrl,
                     transferredCache: transferredAssetCache,
                   })
-                : existing.front
+                : (existing?.front ?? existingDraft!.front)
               const nextBack = rawBack
                 ? await materializeCardAssetReferences({
                     db,
                     storage,
                     userId: params.userId,
-                    targetProjectId: existing.projectId,
+                    targetProjectId,
                     content: rawBack,
                     refToSourceUrl: imageRefToSourceUrl,
                     transferredCache: transferredAssetCache,
                   })
-                : existing.back
-              const nextTagsJson =
-                cardInput.tags !== undefined ? JSON.stringify(cardInput.tags) : existing.tagsJson
-              const now = nowIso()
+                : (existing?.back ?? existingDraft!.back)
+              const prevTags = existing
+                ? parseJsonStringArray(existing.tagsJson)
+                : (existingDraft!.tags ?? [])
+              const nextTags = cardInput.tags !== undefined ? cardInput.tags : prevTags
+              const prevFront = existing?.front ?? existingDraft!.front
 
-              await db
-                .update(flashcards)
-                .set({
-                  conceptName: nextConcept,
-                  cardType: nextCardType,
-                  front: nextFront,
-                  back: nextBack,
-                  tagsJson: nextTagsJson,
-                  updatedAt: now,
-                })
-                .where(and(eq(flashcards.id, existing.id), eq(flashcards.userId, params.userId)))
+              if (existing) {
+                const now = nowIso()
+                await db
+                  .update(flashcards)
+                  .set({
+                    conceptName: nextConcept,
+                    cardType: nextCardType,
+                    front: nextFront,
+                    back: nextBack,
+                    tagsJson: JSON.stringify(nextTags),
+                    updatedAt: now,
+                  })
+                  .where(and(eq(flashcards.id, existing.id), eq(flashcards.userId, params.userId)))
+              }
 
-              const frontSet = existingFrontsByProject.get(existing.projectId) ?? new Set<string>()
-              frontSet.delete(existing.front.trim().toLowerCase())
+              const frontSet = existingFrontsByProject.get(targetProjectId) ?? new Set<string>()
+              frontSet.delete(prevFront.trim().toLowerCase())
               frontSet.add(nextFront.trim().toLowerCase())
-              existingFrontsByProject.set(existing.projectId, frontSet)
+              existingFrontsByProject.set(targetProjectId, frontSet)
 
               const projTitle =
-                userProjects.find((p) => p.id === existing.projectId)?.title ??
+                userProjects.find((p) => p.id === targetProjectId)?.title ??
+                existingDraft?.projectTitle ??
                 scopeProject?.title ??
                 '知识库项目'
               const summary: ChatCreatedCardSummary = {
-                id: existing.id,
-                projectId: existing.projectId,
+                id: existing?.id ?? existingDraft!.id,
+                projectId: targetProjectId,
                 projectTitle: projTitle,
                 conceptName: nextConcept,
                 cardType: nextCardType,
                 front: nextFront,
                 back: nextBack,
+                tags: nextTags,
                 action: 'updated',
+                status: existing ? 'added' : 'pending',
               }
-              const existingIdx = createdCards.findIndex((c) => c.id === existing.id)
+              if (!existing) {
+                pendingDraftsById.set(summary.id, summary)
+              }
+              const existingIdx = createdCards.findIndex((c) => c.id === summary.id)
               if (existingIdx >= 0) {
                 createdCards[existingIdx] = summary
               } else {
@@ -600,7 +609,11 @@ export async function executeChatAgentJob(
               }
               return {
                 ok: true,
-                resultText: JSON.stringify({ ok: true, card: summary }),
+                resultText: JSON.stringify({
+                  ok: true,
+                  pendingConfirmation: !existing,
+                  card: summary,
+                }),
                 logSummary: `更新 Anki 卡片「${summary.conceptName}」`,
               }
             },

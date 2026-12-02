@@ -8,7 +8,7 @@ import {
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import type { AppVariables, QCardDb } from '../adapters/types.js'
-import { chatAssets, chatMessages, chatThreads, documentChunks, projects } from '../db/schema.js'
+import { chatAssets, chatMessages, chatThreads, documentChunks, flashcards, projects } from '../db/schema.js'
 import {
   MAX_IMAGE_ASSET_BYTES,
   base64ToBytes,
@@ -562,6 +562,117 @@ export function createChatRoutes(aiRunner?: AiToolRunner) {
         },
       },
       202
+    )
+  })
+
+  routes.post('/threads/:threadId/messages/:messageId/cards/:cardId/confirm', async (c) => {
+    const { db } = c.get('deps')
+    const user = c.get('user')
+    const threadId = c.req.param('threadId')
+    const messageId = c.req.param('messageId')
+    const cardId = c.req.param('cardId')
+
+    const [thread] = await db
+      .select({ id: chatThreads.id })
+      .from(chatThreads)
+      .where(and(eq(chatThreads.id, threadId), eq(chatThreads.userId, user.id)))
+      .limit(1)
+    if (!thread) return c.json({ error: '对话不存在' }, 404)
+
+    const [msg] = await db
+      .select()
+      .from(chatMessages)
+      .where(
+        and(
+          eq(chatMessages.id, messageId),
+          eq(chatMessages.threadId, threadId),
+          eq(chatMessages.userId, user.id)
+        )
+      )
+      .limit(1)
+    if (!msg || msg.role !== 'assistant') return c.json({ error: '消息不存在' }, 404)
+
+    const msgCards = safeParseJsonArray<ChatCreatedCardSummary>(msg.createdCardsJson)
+    const targetCard = msgCards.find((item) => item.id === cardId)
+    if (!targetCard) return c.json({ error: '待确认卡片不存在' }, 404)
+
+    const [proj] = await db
+      .select({ id: projects.id, title: projects.title })
+      .from(projects)
+      .where(and(eq(projects.id, targetCard.projectId), eq(projects.userId, user.id)))
+      .limit(1)
+    if (!proj) return c.json({ error: '目标知识库项目不存在' }, 404)
+
+    const [existingCard] = await db
+      .select({ id: flashcards.id })
+      .from(flashcards)
+      .where(and(eq(flashcards.id, cardId), eq(flashcards.userId, user.id)))
+      .limit(1)
+
+    const now = nowIso()
+    let alreadyAdded = Boolean(existingCard)
+    if (!existingCard) {
+      await db.insert(flashcards).values({
+        id: cardId,
+        projectId: proj.id,
+        userId: user.id,
+        conceptName: targetCard.conceptName.trim(),
+        cardType: targetCard.cardType,
+        front: targetCard.front.trim(),
+        back: targetCard.back.trim(),
+        tagsJson: JSON.stringify(targetCard.tags ?? []),
+        dueAt: now,
+        stability: 0,
+        difficulty: 0,
+        elapsedDays: 0,
+        scheduledDays: 0,
+        reps: 0,
+        lapses: 0,
+        state: 0,
+        lastReviewAt: null,
+        suspended: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+    } else if (targetCard.status !== 'pending') {
+      alreadyAdded = true
+    }
+
+    const threadMsgs = await db
+      .select({ id: chatMessages.id, createdCardsJson: chatMessages.createdCardsJson })
+      .from(chatMessages)
+      .where(and(eq(chatMessages.threadId, threadId), eq(chatMessages.userId, user.id)))
+
+    for (const row of threadMsgs) {
+      if (!row.createdCardsJson || !row.createdCardsJson.includes(cardId)) continue
+      const cardsList = safeParseJsonArray<ChatCreatedCardSummary>(row.createdCardsJson)
+      let mutated = false
+      const nextCards = cardsList.map((item) => {
+        if (item.id === cardId && item.status !== 'added') {
+          mutated = true
+          return { ...item, status: 'added' as const }
+        }
+        return item
+      })
+      if (mutated) {
+        await db
+          .update(chatMessages)
+          .set({ createdCardsJson: JSON.stringify(nextCards), updatedAt: now })
+          .where(eq(chatMessages.id, row.id))
+      }
+    }
+
+    return c.json(
+      {
+        ok: true,
+        alreadyAdded,
+        card: {
+          ...targetCard,
+          projectTitle: proj.title,
+          status: 'added' as const,
+        },
+      },
+      alreadyAdded ? 200 : 201
     )
   })
 

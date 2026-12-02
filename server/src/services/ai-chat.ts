@@ -88,6 +88,7 @@ ${imgCount > 0 ? `学生上传作答图片数：${imgCount} 张` : ''}`
     {
       role: 'system',
       content: `你是 QCard 的 Anki 主动回忆评估助教。请将学生的回答与标准答案进行**语义等价比对**（不必逐字一致，重点看核心概念、逻辑因果与公式推导是否准确），然后调用 submit_card_evaluation 提交评估结果。若反馈（feedback）中包含数学公式、上下标或逻辑表达式，请使用 Markdown LaTeX 格式包裹（如 $g_i = b_i \\oplus b_{i+1}$）。
+对于 Cloze 填空卡，请逐空核对学生填写的答案（如“第 1 空：…；第 2 空：…”或单空回答）与正面对应 {{cN::...}} 挖空标准答案是否语义等价。
 FSRS 评分参考：
 - 1（重来）：明显错误、概念混淆或未命中核心答案；
 - 2（困难）：答对一部分但遗漏关键点或条件模糊；
@@ -147,7 +148,7 @@ function buildInteractiveFlashcardTool(): AgentToolDefinition {
   return {
     name: 'create_flashcard',
     description:
-      '创建并保存一张 Anki 记忆卡到指定项目卡组中。可在单轮或连续多轮调用多次；正反面支持 Markdown、LaTeX（$...$ / $$...$$）与原样保留关联图片（资料配图或 qcard-img://N 用户附图），cloze 卡使用 {{c1::答案}} 语法。',
+      '生成一张待用户确认添加的 Anki 记忆卡预览（属于指定项目卡组）。可在单轮或连续多轮调用多次；正反面支持 Markdown、LaTeX（$...$ / $$...$$）与原样保留关联图片（资料配图或 qcard-img://N 用户附图），cloze 卡使用 {{c1::答案}} 语法。',
     parameters: {
       type: 'object',
       properties: {
@@ -738,12 +739,12 @@ ${projectListText}
 ${excerpt ? `与当前问题最相关的知识库摘录：\n${excerpt}\n` : ''}核心规范：
 1. **严格依据参考资料**：优先对照知识库原文中的定义、结论与推导逻辑回答；${hasKnowledge ? '若上方摘录不足或涉及新概念/跨章节细节，请主动调用 search_knowledge、read_knowledge_chunks 或 list_knowledge_sections 查阅原文后再回答；若资料未提及则如实注明。' : '当前范围内暂无上传文档，若资料未涵盖请明确说明。'}
 2. **动态制作与修改 Anki 记忆卡**：
-   - 当用户要求制作记忆卡/Anki 卡/抽认卡、整理知识点成卡或对错题做卡（含划词摘录制卡）时，请直接调用 create_flashcard 工具创建（支持同轮或连续创建多张）。
-   - ${options.scopeProject ? `默认写入当前项目「${options.scopeProject.title}」（projectId: ${options.scopeProject.id}）。` : '处于全局知识库模式时，请根据检索命中的参考资料所属 projectId 或用户指定的项目填写 projectId（若存在多个项目且无法判断归属，先向用户确认目标项目）。'}
-   - 当用户对对话中已生成的卡片提出修改、精简、补充推导/例子、调整挖空或改换题型等追问时，请直接根据历史记录中的 cardId 调用 update_flashcard 更新原卡片，不要重复新建相同卡片（仅当用户明确要求拆卡或新增卡片时再调用 create_flashcard）。
+   - 当用户要求制作记忆卡/Anki 卡/抽认卡、整理知识点成卡或对错题做卡（含划词摘录制卡）时，请根据知识点密度与信息量自主决定最合理的卡片数量（遵循最小信息与原子化原则），直接调用 create_flashcard 工具生成卡片（支持同轮或连续创建多张）。
+   - ${options.scopeProject ? `默认归属当前项目「${options.scopeProject.title}」（projectId: ${options.scopeProject.id}）。` : '处于全局知识库模式时，请根据检索命中的参考资料所属 projectId 或用户指定的项目填写 projectId（若存在多个项目且无法判断归属，先向用户确认目标项目）。'}
+   - 生成的新卡片会先作为待确认卡片展示给用户，由用户手动点击「确认添加」后正式加入卡片库；在用户追问修改、精简、补充推导/例子、调整挖空或改换题型时，请直接根据历史记录中的 cardId 调用 update_flashcard 更新原卡片，不要重复新建相同卡片（仅当用户明确要求拆卡或新增卡片时再调用 create_flashcard）。
    - 概念卡片聚焦单点记忆；填空卡（cloze）使用 {{c1::答案}} 语法；数学公式或上下标统一使用 Markdown LaTeX（$...$ / $$...$$）。
    - **保留原图与引用用户附图**：若资料分块、划词附带配图或上下文中包含 Markdown 图片链接（如 \`![描述](/api/projects/.../assets/...)\`），且该图有助于题目理解或答案记忆，请在 \`front\` 或 \`back\` 中原样保留对应的图片链接，**严禁自行编造或改写图片 URL**；若用户随消息上传或划词附带了图片并标明了安全引用（如 \`![附图1](qcard-img://1)\`），制卡或改卡需要入卡时同样直接在 \`front\`/\`back\` 中写入该 Markdown 图片即可（\`qcard-img://\` 仅用于制卡/改卡工具参数，不要在普通文字回复中输出）。
-   - 调用 create_flashcard 或 update_flashcard 完成后，向用户简要说明卡片要点、归属项目或修改内容（卡片预览会直接呈现在界面中，无需逐字冗余抄录全文）。
+   - 调用 create_flashcard 或 update_flashcard 完成后，向用户简要说明卡片要点、归属项目或修改内容（卡片预览与确认添加按钮会直接呈现在界面中，无需逐字冗余抄录全文）。
 3. 使用清晰简洁的简体中文 Markdown 排版。`
 
   return runFollowUpChatStream({

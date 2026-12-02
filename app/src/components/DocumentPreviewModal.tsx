@@ -168,7 +168,8 @@ export function DocumentPreviewModal({
     let changed = false;
     for (const m of items) {
       for (const c of m.createdCards ?? []) {
-        const sig = `${c.id}:${c.action ?? 'created'}:${c.conceptName}:${c.cardType}:${c.front}:${c.back}`;
+        if (c.status === 'pending') continue;
+        const sig = `${c.id}:${c.status ?? 'added'}:${c.action ?? 'created'}:${c.conceptName}:${c.cardType}:${c.front}:${c.back}`;
         if (!syncedCardSigsRef.current.has(sig)) {
           syncedCardSigsRef.current.add(sig);
           changed = true;
@@ -342,7 +343,7 @@ export function DocumentPreviewModal({
               .map((img, idx) => `- ![${img.alt || `配图${idx + 1}`}](${img.url})`)
               .join('\n')}`
           : '';
-      const prompt = `请根据我在资料《${doc.filename}》中划选的这段内容制作 Anki 记忆卡（提炼核心考点，制作 1~3 张高质量卡片）：\n\n「${snippet}」${assetNote}${externalNote}`;
+      const prompt = `请根据我在资料《${doc.filename}》中划选的这段内容制作 Anki 记忆卡（提炼核心考点，卡片数量由你根据内容信息量与知识点密度自主决定）：\n\n「${snippet}」${assetNote}${externalNote}`;
       const now = new Date().toISOString();
       const pendingTempUser: GlobalChatMessageItem = {
         id: 'init-u',
@@ -401,6 +402,23 @@ export function DocumentPreviewModal({
     if (!tooltip) return;
     await startSelectionToCard(tooltip.text, tooltip.images);
   }, [tooltip, startSelectionToCard]);
+
+  const handleConfirmCard = useCallback(
+    async (messageId: string, cardId: string) => {
+      if (!threadId) return;
+      await api.confirmChatCard(threadId, messageId, cardId);
+      setMessages((prev) =>
+        prev.map((m) => ({
+          ...m,
+          createdCards: (m.createdCards ?? []).map((c) =>
+            c.id === cardId ? { ...c, status: 'added' as const } : c
+          ),
+        }))
+      );
+      onCardsMutatedRef.current?.();
+    },
+    [threadId]
+  );
 
   const handleFollowUpSend = useCallback(
     (rawText?: string) => {
@@ -647,6 +665,7 @@ export function DocumentPreviewModal({
                           cards={msg.createdCards}
                           defaultRevealed
                           hideProjectLink
+                          onConfirmCard={(card) => handleConfirmCard(msg.id, card.id)}
                           onOpenProjectCards={
                             onOpenProjectCards
                               ? () => {

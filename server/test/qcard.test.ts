@@ -3211,7 +3211,7 @@ describe('QCard POC End-to-End', () => {
     const sendGlobalBody = (await sendGlobal.json()) as { assistantMessage: { id: string } }
 
     let globalDone:
-      | { status: string; content: string; createdCards: Array<{ id: string; projectId: string; projectTitle: string; conceptName: string }> }
+      | { status: string; content: string; createdCards: Array<{ id: string; projectId: string; projectTitle: string; conceptName: string; status?: string }> }
       | undefined
     for (let i = 0; i < 40; i++) {
       const mRes = await app.request(`/api/chat/threads/${thread.id}/messages`, { headers: { Cookie: cookie1 } })
@@ -3228,15 +3228,16 @@ describe('QCard POC End-to-End', () => {
     expect(globalDone?.createdCards[0]?.projectId).toBe(p2.id)
     expect(globalDone?.createdCards[0]?.projectTitle).toBe('高数')
     expect(globalDone?.createdCards[0]?.conceptName).toBe('泰勒展开余项')
+    expect(globalDone?.createdCards[0]?.status).toBe('pending')
     expect(capturedScopes[0]?.toolNames).toContain('create_flashcard')
     expect(capturedScopes[0]?.sectionResult).toContain('项目：数电')
     expect(capturedScopes[0]?.sectionResult).toContain('项目：高数')
 
-    // Newly created card appears immediately in /api/cards/due and p2 dueCount
-    const dueRes = (await (await app.request('/api/cards/due', { headers: { Cookie: cookie1 } })).json()) as {
+    // Pending draft cards are NOT added to /api/cards/due until user confirms
+    const dueBeforeConfirm = (await (await app.request('/api/cards/due', { headers: { Cookie: cookie1 } })).json()) as {
       cards: Array<{ id: string; projectId: string }>
     }
-    expect(dueRes.cards.some((c) => c.id === globalDone?.createdCards[0]?.id)).toBe(true)
+    expect(dueBeforeConfirm.cards.some((c) => c.id === globalDone?.createdCards[0]?.id)).toBe(false)
 
     // Switch scope to 数电 (p1) -> next turn only sees 数电 chunks
     const sendScoped = await app.request(`/api/chat/threads/${thread.id}/messages`, {
@@ -3258,7 +3259,7 @@ describe('QCard POC End-to-End', () => {
     expect(capturedScopes[1]?.sectionResult).toContain('项目：数电')
     expect(capturedScopes[1]?.sectionResult).not.toContain('项目：高数')
 
-    // Follow-up modification updates the existing card via update_flashcard
+    // Follow-up modification updates the pending draft card via update_flashcard (still pending until confirm)
     const cardId = globalDone?.createdCards[0]?.id!
     const followUpUpdate = await app.request(`/api/chat/threads/${thread.id}/messages`, {
       method: 'POST',
@@ -3271,7 +3272,7 @@ describe('QCard POC End-to-End', () => {
     expect(followUpUpdate.status).toBe(202)
     const followUpBody = (await followUpUpdate.json()) as { assistantMessage: { id: string } }
     let updateDone:
-      | { status: string; createdCards: Array<{ id: string; front: string; action?: string }> }
+      | { status: string; createdCards: Array<{ id: string; front: string; action?: string; status?: string }> }
       | undefined
     for (let i = 0; i < 40; i++) {
       const mRes = await app.request(`/api/chat/threads/${thread.id}/messages`, { headers: { Cookie: cookie1 } })
@@ -3286,12 +3287,37 @@ describe('QCard POC End-to-End', () => {
     expect(updateDone?.createdCards).toHaveLength(1)
     expect(updateDone?.createdCards[0]?.id).toBe(cardId)
     expect(updateDone?.createdCards[0]?.action).toBe('updated')
+    expect(updateDone?.createdCards[0]?.status).toBe('pending')
     expect(updateDone?.createdCards[0]?.front).toContain('泰勒展开中，皮亚诺余项的形式是')
 
-    const dueAfterUpdate = (await (await app.request('/api/cards/due', { headers: { Cookie: cookie1 } })).json()) as {
+    // Tenant isolation on confirm endpoint
+    const confirmBlocked = await app.request(
+      `/api/chat/threads/${thread.id}/messages/${followUpBody.assistantMessage.id}/cards/${cardId}/confirm`,
+      { method: 'POST', headers: { Cookie: cookie2 } }
+    )
+    expect(confirmBlocked.status).toBe(404)
+
+    // User manually confirms the updated card -> enters flashcards DB and is idempotent on repeat
+    const confirmRes = await app.request(
+      `/api/chat/threads/${thread.id}/messages/${followUpBody.assistantMessage.id}/cards/${cardId}/confirm`,
+      { method: 'POST', headers: { Cookie: cookie1 } }
+    )
+    expect(confirmRes.status).toBe(201)
+    const confirmBody = (await confirmRes.json()) as { ok: boolean; card: { status?: string } }
+    expect(confirmBody.ok).toBe(true)
+    expect(confirmBody.card.status).toBe('added')
+
+    const confirmRepeat = await app.request(
+      `/api/chat/threads/${thread.id}/messages/${followUpBody.assistantMessage.id}/cards/${cardId}/confirm`,
+      { method: 'POST', headers: { Cookie: cookie1 } }
+    )
+    expect(confirmRepeat.status).toBe(200)
+    expect(((await confirmRepeat.json()) as { alreadyAdded: boolean }).alreadyAdded).toBe(true)
+
+    const dueAfterConfirm = (await (await app.request('/api/cards/due', { headers: { Cookie: cookie1 } })).json()) as {
       cards: Array<{ id: string; front: string }>
     }
-    expect(dueAfterUpdate.cards.find((c) => c.id === cardId)?.front).toContain('泰勒展开中，皮亚诺余项的形式是')
+    expect(dueAfterConfirm.cards.find((c) => c.id === cardId)?.front).toContain('泰勒展开中，皮亚诺余项的形式是')
 
     // Starter suggestions
     const sugRes = await app.request('/api/chat/suggestions', { headers: { Cookie: cookie1 } })
@@ -3433,9 +3459,17 @@ describe('QCard POC End-to-End', () => {
     expect(doneMsg?.status).toBe('completed')
     expect(capturedPromptWithImg).toContain('qcard-img://1')
     expect(doneMsg?.createdCards).toHaveLength(1)
+    expect(doneMsg?.createdCards[0]?.status).toBe('pending')
     const cardFront = doneMsg?.createdCards[0]?.front ?? ''
     expect(cardFront).toContain(`/api/projects/${p1.id}/assets/`)
     expect(cardFront).not.toContain('qcard-img://')
+
+    // Confirm the drafted card before exporting .apkg
+    const imgCardConfirm = await app.request(
+      `/api/chat/threads/${thread.id}/messages/${sendBody.assistantMessage.id}/cards/${doneMsg?.createdCards[0]?.id}/confirm`,
+      { method: 'POST', headers: { Cookie: cookie1 } }
+    )
+    expect(imgCardConfirm.status).toBe(201)
 
     // Export .apkg and verify transferred chat image is bundled as Anki media
     const apkgRes = await app.request(`/api/projects/${p1.id}/cards/export.apkg`, {
