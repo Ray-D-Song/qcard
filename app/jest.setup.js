@@ -50,6 +50,13 @@ jest.mock('react-native-blob-util', () => ({
 
 jest.mock('@hot-updater/react-native', () => ({
   insights: () => ({ id: 'insights', name: 'insights' }),
+  useHotUpdaterStore: (selector = (s) => s) =>
+    selector({
+      progress: 0,
+      isUpdateDownloaded: false,
+      artifactType: null,
+      details: null,
+    }),
   HotUpdater: {
     init: () => ({
       wrap: () => (Component) => Component,
@@ -57,6 +64,7 @@ jest.mock('@hot-updater/react-native', () => ({
       reload: jest.fn(() => Promise.resolve()),
       getAppVersion: jest.fn(() => '1.0'),
       getBundleId: jest.fn(() => '00000000-0000-0000-0000-000000000000'),
+      getMinBundleId: jest.fn(() => '00000000-0000-0000-0000-000000000000'),
       getChannel: jest.fn(() => 'production'),
     }),
   },

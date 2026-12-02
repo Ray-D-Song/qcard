@@ -1,4 +1,9 @@
-import { HotUpdater, insights } from "@hot-updater/react-native";
+import { HotUpdater, insights, useHotUpdaterStore } from "@hot-updater/react-native";
+
+export type {
+  HotUpdaterFallbackComponentProps,
+  RunUpdateProcessResponse,
+} from "@hot-updater/react-native";
 
 export const hotUpdater = HotUpdater.init({
   baseURL: "https://qcard-hot-updater.songraysmail.workers.dev",
@@ -7,3 +12,12 @@ export const hotUpdater = HotUpdater.init({
   },
   plugins: [insights()],
 });
+
+export function useHotUpdaterProgress(): {
+  progress: number;
+  isUpdateDownloaded: boolean;
+} {
+  const progress = useHotUpdaterStore((s) => s.progress);
+  const isUpdateDownloaded = useHotUpdaterStore((s) => s.isUpdateDownloaded);
+  return { progress, isUpdateDownloaded };
+}

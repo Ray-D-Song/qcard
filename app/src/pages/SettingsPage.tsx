@@ -22,6 +22,7 @@ import {
   User,
 } from 'lucide-react-native';
 import { OpenAiCompatibleFields } from '~/components/OpenAiCompatibleFields';
+import { OtaUpdateSettingsCard } from '~/components/OtaUpdatePrompt';
 import { VisionCapabilityRow, useCfModelVision } from '~/components/VisionCapabilityRow';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
@@ -433,6 +434,8 @@ export function SettingsPage() {
             </Button>
           </CardContent>
         </Card>
+
+        <OtaUpdateSettingsCard />
 
         <Button
           variant="outline"

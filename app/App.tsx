@@ -6,6 +6,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { PortalProvider } from '@gorhom/portal';
 import RootLayout from './src/components/layout';
+import { OtaUpdatePromptModal, notifyStartupOtaResult } from './src/components/OtaUpdatePrompt';
 import { hotUpdater } from './src/hotUpdater';
 import { AuthProvider } from './src/hooks/useAuth';
 
@@ -27,6 +28,7 @@ function App() {
           <GestureHandlerRootView style={{ flex: 1 }}>
             <PortalProvider>
               <RootLayout />
+              <OtaUpdatePromptModal />
             </PortalProvider>
           </GestureHandlerRootView>
         </SWRConfig>
@@ -37,4 +39,5 @@ function App() {
 
 export default hotUpdater.wrap({
   updateStrategy: 'appVersion',
+  onUpdateProcessCompleted: notifyStartupOtaResult,
 })(App);
