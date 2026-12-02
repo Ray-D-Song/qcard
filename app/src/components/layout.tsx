@@ -276,6 +276,10 @@ function MainTabsNavigator({
     <Tab.Navigator
       screenOptions={{
         headerShown: false,
+        sceneStyle: {
+          flex: 1,
+          backgroundColor: isDarkColorScheme ? NAV_THEME.dark.background : NAV_THEME.light.background,
+        },
         tabBarActiveTintColor: isDarkColorScheme ? '#38bdf8' : '#0284c7',
         tabBarInactiveTintColor: isDarkColorScheme ? '#94a3b8' : '#64748b',
         tabBarLabelStyle: {
@@ -358,12 +362,24 @@ function AuthenticatedNavigator() {
       onReady={syncRouteName}
       onStateChange={syncRouteName}
     >
-      <View className={cn('flex-1 bg-background', isDesktopWeb ? 'flex-row' : 'flex-col')}>
+      <View
+        className="bg-background"
+        style={{
+          flex: 1,
+          minHeight: 0,
+          flexDirection: isDesktopWeb ? 'row' : 'column',
+        }}
+      >
         {isDesktopWeb && (
           <DesktopSidebar currentRoute={currentRoute} dueCount={dueCount} />
         )}
-        <View className="flex-1 min-w-0">
-          <Stack.Navigator screenOptions={{ headerShown: false }}>
+        <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+          <Stack.Navigator
+            screenOptions={{
+              headerShown: false,
+              contentStyle: { flex: 1 },
+            }}
+          >
             <Stack.Screen name="MainTabs">
               {() => <MainTabsNavigator isDesktopWeb={isDesktopWeb} dueCount={dueCount} />}
             </Stack.Screen>

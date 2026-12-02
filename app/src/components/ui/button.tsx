@@ -2,7 +2,7 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import * as React from 'react';
 import { Pressable } from 'react-native';
 import { cn } from '~/lib/utils';
-import { TextClassContext } from '~/components/ui/text';
+import { Text, TextClassContext } from '~/components/ui/text';
 
 const buttonVariants = cva(
   'group flex items-center justify-center rounded-md web:ring-offset-background web:transition-colors web:focus-visible:outline-none web:focus-visible:ring-2 web:focus-visible:ring-ring web:focus-visible:ring-offset-2',
@@ -59,7 +59,10 @@ const buttonTextVariants = cva(
 
 type ButtonProps = React.ComponentProps<typeof Pressable> & VariantProps<typeof buttonVariants>;
 
-function Button({ ref, className, variant, size, ...props }: ButtonProps) {
+function Button({ ref, className, variant, size, children, ...props }: ButtonProps) {
+  const content =
+    typeof children === 'string' || typeof children === 'number' ? <Text>{children}</Text> : children;
+
   return (
     <TextClassContext.Provider
       value={buttonTextVariants({ variant, size, className: 'web:pointer-events-none' })}
@@ -72,7 +75,9 @@ function Button({ ref, className, variant, size, ...props }: ButtonProps) {
         ref={ref}
         role="button"
         {...props}
-      />
+      >
+        {content}
+      </Pressable>
     </TextClassContext.Provider>
   );
 }

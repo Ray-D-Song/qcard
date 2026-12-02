@@ -1,4 +1,5 @@
 import React from 'react';
+import { Platform } from 'react-native';
 import './global.css';
 import { SWRConfig } from 'swr';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -10,10 +11,15 @@ import { AuthProvider } from './src/hooks/useAuth';
 export default function App() {
   return (
     <SafeAreaProvider
-      initialMetrics={{
-        frame: { x: 0, y: 0, width: 390, height: 844 },
-        insets: { top: 0, left: 0, right: 0, bottom: 0 },
-      }}
+      style={{ flex: 1 }}
+      initialMetrics={
+        Platform.OS === 'web'
+          ? undefined
+          : {
+              frame: { x: 0, y: 0, width: 390, height: 844 },
+              insets: { top: 0, left: 0, right: 0, bottom: 0 },
+            }
+      }
     >
       <AuthProvider>
         <SWRConfig value={{ provider: () => new Map() }}>

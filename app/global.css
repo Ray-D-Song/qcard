@@ -26,29 +26,53 @@
     --radius: 0.625rem;
   }
 
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --background: 240 10% 6%;
-      --foreground: 0 0% 98%;
-      --muted: 240 3.7% 15.9%;
-      --muted-foreground: 240 5% 64.9%;
-      --popover: 240 8% 10%;
-      --popover-foreground: 0 0% 98%;
-      --card: 240 6% 10%;
-      --card-foreground: 0 0% 98%;
-      --border: 240 3.7% 20%;
-      --input: 240 3.7% 20%;
-      --primary: 202 89% 48%;
-      --primary-foreground: 204 100% 98%;
-      --secondary: 240 3.7% 16%;
-      --secondary-foreground: 0 0% 98%;
-      --accent: 240 3.7% 16%;
-      --accent-foreground: 0 0% 98%;
-      --destructive: 0 72% 51%;
-      --destructive-foreground: 0 0% 98%;
-      --ring: 202 80% 52%;
-    }
+  .dark {
+    --background: 240 10% 6%;
+    --foreground: 0 0% 98%;
+    --muted: 240 3.7% 15.9%;
+    --muted-foreground: 240 5% 64.9%;
+    --popover: 240 8% 10%;
+    --popover-foreground: 0 0% 98%;
+    --card: 240 6% 10%;
+    --card-foreground: 0 0% 98%;
+    --border: 240 3.7% 20%;
+    --input: 240 3.7% 20%;
+    --primary: 202 89% 48%;
+    --primary-foreground: 204 100% 98%;
+    --secondary: 240 3.7% 16%;
+    --secondary-foreground: 0 0% 98%;
+    --accent: 240 3.7% 16%;
+    --accent-foreground: 0 0% 98%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 98%;
+    --ring: 202 80% 52%;
   }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+#root {
+  display: flex;
+  flex-direction: column;
+}
+
+#root > div {
+  flex: 1 1 0%;
+  min-height: 0;
+}
+
+body {
+  background-color: hsl(var(--background));
+  color: hsl(var(--foreground));
+  overscroll-behavior-y: contain;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .katex-display {

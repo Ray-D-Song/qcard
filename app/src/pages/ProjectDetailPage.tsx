@@ -489,15 +489,13 @@ export function ProjectDetailPage() {
           )}
 
           <Tabs value={tab} onValueChange={handleTabChange}>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <TabsList>
-                <TabsTrigger value="profile">记忆档案</TabsTrigger>
-                <TabsTrigger value="docs">{`资料库 (${documents.length})`}</TabsTrigger>
-                <TabsTrigger value="quiz">做题模式</TabsTrigger>
-                <TabsTrigger value="cards">{`Anki 卡 (${stats.cardCount})`}</TabsTrigger>
-                <TabsTrigger value="chats">{`历史对话 (${chatHistories.length})`}</TabsTrigger>
-              </TabsList>
-            </ScrollView>
+            <TabsList>
+              <TabsTrigger value="profile">记忆档案</TabsTrigger>
+              <TabsTrigger value="docs">{`资料库 (${documents.length})`}</TabsTrigger>
+              <TabsTrigger value="quiz">做题模式</TabsTrigger>
+              <TabsTrigger value="cards">{`Anki 卡 (${stats.cardCount})`}</TabsTrigger>
+              <TabsTrigger value="chats">{`历史对话 (${chatHistories.length})`}</TabsTrigger>
+            </TabsList>
 
             {/* Tab 1: Memory Profile */}
             <TabsContent value="profile" className="gap-4">
