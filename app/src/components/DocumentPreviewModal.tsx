@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Animated,
   Easing,
+  Keyboard,
   Platform,
   Pressable,
   ScrollView,
@@ -11,7 +12,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  Eye,
+  FileText,
   Layers,
   Maximize2,
   MessageSquare,
@@ -87,6 +88,7 @@ export function DocumentPreviewModal({
   const [draft, setDraft] = useState('');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
 
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -112,9 +114,29 @@ export function DocumentPreviewModal({
       setThreadId(null);
       setMessages([]);
       setDraft('');
+      setKeyboardHeight(0);
       syncedCardSigsRef.current.clear();
     }
   }, [visible, doc, clearSelection]);
+
+  useEffect(() => {
+    if (Platform.OS === 'web' || !visible) {
+      setKeyboardHeight(0);
+      return;
+    }
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      setKeyboardHeight(Math.max(0, (e.endCoordinates?.height ?? 0) - insets.bottom));
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setKeyboardHeight(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, [visible, insets.bottom]);
 
   // Animate bottom card-maker drawer
   useEffect(() => {
@@ -271,70 +293,78 @@ export function DocumentPreviewModal({
     [projectId, projectTitle]
   );
 
-  const handleStartSelectionToCard = useCallback(async () => {
-    if (!tooltip || !doc) return;
-    const snippet = tooltip.text.slice(0, 2000).trim();
-    if (!snippet) return;
+  const startSelectionToCard = useCallback(
+    async (rawSelected: string) => {
+      if (!doc) return;
+      const snippet = rawSelected.slice(0, 2000).trim();
+      if (!snippet) return;
 
-    clearSelection();
-    setSelectedSnippet(snippet);
-    setDraft('');
-    setSheetExpanded(false);
-    setSheetOpen(true);
-    syncedCardSigsRef.current.clear();
+      clearSelection();
+      setSelectedSnippet(snippet);
+      setDraft('');
+      setSheetExpanded(false);
+      setSheetOpen(true);
+      syncedCardSigsRef.current.clear();
 
-    const prompt = `请根据我在资料《${doc.filename}》中划选的这段内容制作 Anki 记忆卡（提炼核心考点，制作 1~3 张高质量卡片）：\n\n「${snippet}」`;
-    const now = new Date().toISOString();
-    const pendingTempUser: GlobalChatMessageItem = {
-      id: 'init-u',
-      threadId: 'init',
-      projectId,
-      projectTitle: projectTitle ?? null,
-      role: 'user',
-      status: 'completed',
-      content: prompt,
-      reasoning: '',
-      images: [],
-      createdCards: [],
-      createdAt: now,
-      updatedAt: now,
-    };
-    const pendingTempAssistant: GlobalChatMessageItem = {
-      id: 'init-a',
-      threadId: 'init',
-      projectId,
-      projectTitle: projectTitle ?? null,
-      role: 'assistant',
-      status: 'generating',
-      content: '',
-      reasoning: '',
-      images: [],
-      createdCards: [],
-      createdAt: now,
-      updatedAt: now,
-    };
-    setThreadId(null);
-    setMessages([pendingTempUser, pendingTempAssistant]);
-
-    try {
-      const created = await api.createChatThread({
+      const prompt = `请根据我在资料《${doc.filename}》中划选的这段内容制作 Anki 记忆卡（提炼核心考点，制作 1~3 张高质量卡片）：\n\n「${snippet}」`;
+      const now = new Date().toISOString();
+      const pendingTempUser: GlobalChatMessageItem = {
+        id: 'init-u',
+        threadId: 'init',
         projectId,
-        title: `划词制卡 · ${doc.filename.slice(0, 42)}`,
-      });
-      const tid = created.thread.id;
-      threadIdRef.current = tid;
-      setThreadId(tid);
-      setMessages([]);
-      await sendMessageOnThread(tid, prompt, []);
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : '发起制卡对话失败，请重试';
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === 'init-a' ? { ...m, status: 'failed', errorMessage: errMsg } : m
-        )
-      );
-    }
-  }, [tooltip, doc, projectId, projectTitle, sendMessageOnThread, clearSelection]);
+        projectTitle: projectTitle ?? null,
+        role: 'user',
+        status: 'completed',
+        content: prompt,
+        reasoning: '',
+        images: [],
+        createdCards: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      const pendingTempAssistant: GlobalChatMessageItem = {
+        id: 'init-a',
+        threadId: 'init',
+        projectId,
+        projectTitle: projectTitle ?? null,
+        role: 'assistant',
+        status: 'generating',
+        content: '',
+        reasoning: '',
+        images: [],
+        createdCards: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      setThreadId(null);
+      setMessages([pendingTempUser, pendingTempAssistant]);
+
+      try {
+        const created = await api.createChatThread({
+          projectId,
+          title: `划词制卡 · ${doc.filename.slice(0, 42)}`,
+        });
+        const tid = created.thread.id;
+        threadIdRef.current = tid;
+        setThreadId(tid);
+        setMessages([]);
+        await sendMessageOnThread(tid, prompt, []);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : '发起制卡对话失败，请重试';
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === 'init-a' ? { ...m, status: 'failed', errorMessage: errMsg } : m
+          )
+        );
+      }
+    },
+    [doc, projectId, projectTitle, sendMessageOnThread, clearSelection]
+  );
+
+  const handleStartSelectionToCard = useCallback(async () => {
+    if (!tooltip) return;
+    await startSelectionToCard(tooltip.text);
+  }, [tooltip, startSelectionToCard]);
 
   const handleFollowUpSend = useCallback(
     (rawText?: string) => {
@@ -371,8 +401,12 @@ export function DocumentPreviewModal({
     [threadId, isGenerating, refreshMessages]
   );
 
+  const availableForSheet = Math.max(240, windowHeight - keyboardHeight - insets.top - 56);
   const sheetMaxHeight = Math.round(
-    Math.min(windowHeight - 72, Math.max(360, windowHeight * (sheetExpanded ? 0.86 : 0.62)))
+    Math.min(
+      availableForSheet,
+      Math.max(320, windowHeight * (sheetExpanded ? 0.86 : 0.62))
+    )
   );
   const sheetTranslateY = sheetAnim.interpolate({
     inputRange: [0, 1],
@@ -394,15 +428,13 @@ export function DocumentPreviewModal({
       {/* Preview Top Bar */}
       <View className="px-4 py-3 border-b border-border flex-row items-center justify-between gap-2 bg-card">
         <View className="flex-row items-center gap-2 flex-1 min-w-0">
-          <Eye size={16} color="#0284c7" />
+          <FileText size={16} color="#0284c7" />
           <Text className="text-sm font-semibold text-foreground" numberOfLines={1}>
             {doc?.filename}
           </Text>
-          {Platform.OS === 'web' && (
-            <Badge variant="outline" className="hidden sm:flex">
-              划词可一键制作 Anki 卡
-            </Badge>
-          )}
+          <Badge variant="outline" className="hidden sm:flex">
+            {Platform.OS === 'web' ? '划词可一键制作 Anki 卡' : '长按选词点「制作 Anki 卡」'}
+          </Badge>
         </View>
 
         <View className="flex-row items-center gap-1.5 shrink-0">
@@ -436,15 +468,30 @@ export function DocumentPreviewModal({
               : undefined
           }
           contentContainerStyle={{
-            padding: 16,
-            paddingBottom: sheetMounted ? 140 : 40,
-            maxWidth: 860,
+            paddingHorizontal: Platform.OS === 'web' ? 24 : 18,
+            paddingTop: Platform.OS === 'web' ? 28 : 18,
+            paddingBottom: sheetMounted ? 140 : 48,
+            maxWidth: 740,
             width: '100%',
             alignSelf: 'center',
           }}
         >
           <View ref={contentRef} className="select-text">
-            {doc && <RichContent text={doc.markdownContent} />}
+            {Platform.OS !== 'web' && doc && (
+              <View className="mb-3 rounded-lg border border-border/70 bg-secondary/50 px-3 py-1.5 flex-row items-center gap-1.5">
+                <Sparkles size={12} color="#0284c7" />
+                <Text className="text-[11px] text-muted-foreground flex-1">
+                  长按正文划词，点击系统菜单「制作 Anki 卡」即可底部唤起制卡对话
+                </Text>
+              </View>
+            )}
+            {doc && (
+              <RichContent
+                text={doc.markdownContent}
+                variant="document"
+                onSelectTextForCard={(selected) => void startSelectionToCard(selected)}
+              />
+            )}
           </View>
         </ScrollView>
 
@@ -480,7 +527,7 @@ export function DocumentPreviewModal({
               position: 'absolute',
               left: 0,
               right: 0,
-              bottom: 0,
+              bottom: keyboardHeight,
               height: sheetMaxHeight,
               opacity: sheetAnim,
               transform: [{ translateY: sheetTranslateY }],

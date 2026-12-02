@@ -5,6 +5,7 @@ import {
   Easing,
   Platform,
   Pressable,
+  StatusBar,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -536,6 +537,9 @@ export default function RootLayout() {
 
   return (
     <ThemeProvider value={isDarkColorScheme ? DARK_THEME : LIGHT_THEME}>
+      {Platform.OS !== 'web' && (
+        <StatusBar barStyle={isDarkColorScheme ? 'light-content' : 'dark-content'} />
+      )}
       {isLoading ? (
         <View className="flex-1 items-center justify-center bg-background gap-3">
           <BrandLogoMark size="lg" />

@@ -15,6 +15,7 @@ import {
   splitClozeAnswerAndHint,
 } from '~/lib/markdown-math';
 import { cn } from '~/lib/utils';
+import '~/styles/typeset.css';
 
 type SanitizeSchema = NonNullable<Parameters<typeof rehypeSanitize>[0]>;
 
@@ -63,6 +64,7 @@ function safeUrlTransform(url: string): string {
 
 function buildMarkdownComponents(options: {
   inline?: boolean;
+  document?: boolean;
   imageClassName?: string;
 }): Components {
   return {
@@ -70,24 +72,31 @@ function buildMarkdownComponents(options: {
       ? {
           p: ({ children }) => <span className="inline">{children}</span>,
         }
-      : {}),
+      : {
+          table: ({ children }) => (
+            <div className="typeset-scroll">
+              <table>{children}</table>
+            </div>
+          ),
+        }),
     img: ({ src, alt }) => {
       const rawSrc = typeof src === 'string' ? src : '';
       if (!SAFE_IMG_SRC_RE.test(rawSrc)) return null;
       const cleanSrc = resolveAssetUrl(rawSrc);
       return (
-        <span className="block my-2.5">
+        <span data-slot="image-figure" className={cn('block', options.document ? 'my-4' : 'my-2.5')}>
           <img
             src={cleanSrc}
             alt={alt || '资料配图'}
             loading="lazy"
             className={cn(
-              'max-w-full h-auto max-h-72 rounded-xl border border-border bg-white mx-auto object-contain',
+              'max-w-full h-auto rounded-lg border border-border bg-white mx-auto object-contain',
+              options.document ? 'max-h-[420px]' : 'max-h-72',
               options.imageClassName
             )}
           />
           {alt && (
-            <span className="block text-[11px] text-muted-foreground text-center mt-1">{alt}</span>
+            <span className="block text-xs text-muted-foreground text-center mt-1.5">{alt}</span>
           )}
         </span>
       );
@@ -136,25 +145,24 @@ function buildMarkdownComponents(options: {
   };
 }
 
-const PROSE_MARKDOWN_CLASSES =
-  'select-text break-words text-sm leading-relaxed text-foreground [&>h1]:text-xl [&>h1]:font-bold [&>h1]:text-foreground [&>h1]:mt-5 [&>h1]:mb-2.5 [&>h1]:pb-1.5 [&>h1]:border-b [&>h1]:border-border [&>h2]:text-lg [&>h2]:font-bold [&>h2]:text-foreground [&>h2]:mt-4 [&>h2]:mb-2 [&>h2]:pb-1 [&>h2]:border-b [&>h2]:border-border/70 [&>h3]:text-base [&>h3]:font-semibold [&>h3]:text-foreground [&>h3]:mt-3.5 [&>h3]:mb-1.5 [&>h4]:text-sm [&>h4]:font-semibold [&>h4]:text-foreground [&>h4]:mt-3 [&>h4]:mb-1 [&>hr]:my-4 [&>hr]:border-border [&>p]:my-1.5 [&>p:first-child]:mt-0 [&>p:last-child]:mb-0 [&>ul]:my-1.5 [&>ul]:list-disc [&>ul]:pl-5 [&>ol]:my-1.5 [&>ol]:list-decimal [&>ol]:pl-5 [&>blockquote]:my-2 [&>blockquote]:border-l-2 [&>blockquote]:border-border [&>blockquote]:pl-3 [&>blockquote]:text-muted-foreground [&>pre]:my-2 [&>pre]:rounded-lg [&>pre]:bg-muted [&>pre]:p-2.5 [&>pre]:text-xs [&>pre]:overflow-x-auto [&>pre_code]:bg-transparent [&>pre_code]:p-0 [&>pre_code]:text-inherit [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-[0.85em] [&_sub]:text-[0.75em] [&_sub]:align-sub [&_sup]:text-[0.75em] [&_sup]:align-super [&>table]:my-2.5 [&>table]:w-full [&>table]:border-collapse [&>table]:text-xs [&_th]:border [&_th]:border-border [&_th]:px-2 [&_th]:py-1.5 [&_th]:bg-muted/60 [&_th]:font-semibold [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1.5';
-
 export function RichContent({
   text,
   clozeMode = 'none',
   inline = false,
   preserveNewlines = true,
+  variant = 'compact',
   className,
   imageClassName,
 }: RichContentProps) {
   const inlineMode = inline || /\binline\b/.test(className ?? '');
+  const isDoc = variant === 'document';
   const blockComponents = React.useMemo(
-    () => buildMarkdownComponents({ inline: inlineMode, imageClassName }),
-    [inlineMode, imageClassName]
+    () => buildMarkdownComponents({ inline: inlineMode, document: isDoc, imageClassName }),
+    [inlineMode, isDoc, imageClassName]
   );
   const clozeInlineComponents = React.useMemo(
-    () => buildMarkdownComponents({ inline: true, imageClassName }),
-    [imageClassName]
+    () => buildMarkdownComponents({ inline: true, document: isDoc, imageClassName }),
+    [isDoc, imageClassName]
   );
 
   const hasCloze = clozeMode !== 'none' && /\{\{c\d+::/.test(text);
@@ -165,7 +173,14 @@ export function RichContent({
       <Wrapper
         data-rich-content-root={inlineMode ? undefined : 'true'}
         onCopy={handleMathAwareCopy}
-        className={cn(inlineMode ? 'select-text break-words' : PROSE_MARKDOWN_CLASSES, className)}
+        className={cn(
+          inlineMode
+            ? 'select-text break-words'
+            : isDoc
+              ? 'select-text typeset typeset-document'
+              : 'select-text typeset typeset-compact',
+          className
+        )}
       >
         <ReactMarkdown
           remarkPlugins={REMARK_PLUGINS}

@@ -1,6 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Linking, Modal, Pressable, View, Image } from 'react-native';
-import { EnrichedMarkdownText, type MarkdownStyle } from 'react-native-enriched-markdown';
+import { Linking, Modal, Platform, Pressable, View, Image } from 'react-native';
+import {
+  EnrichedMarkdownText,
+  type MarkdownStyle,
+  type TextContextMenuItem,
+} from 'react-native-enriched-markdown';
 import type { RichContentProps } from '~/components/RichContent.types';
 import { Text } from '~/components/ui/text';
 import { useColorScheme } from '~/hooks/useColorScheme';
@@ -18,39 +22,109 @@ export function RichContent({
   text,
   clozeMode = 'none',
   preserveNewlines = true,
+  variant = 'compact',
   className,
+  onSelectTextForCard,
 }: RichContentProps) {
   const { isDarkColorScheme } = useColorScheme();
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const authHeaders = useMemo(() => getAuthHeaders(), []);
+  const isDoc = variant === 'document';
 
-  const markdownStyle = useMemo<MarkdownStyle>(
-    () => ({
+  const markdownStyle = useMemo<MarkdownStyle>(() => {
+    const fg = isDarkColorScheme ? '#f8fafc' : '#0f172a';
+    const mutedFg = isDarkColorScheme ? '#94a3b8' : '#475569';
+    const surfaceBg = isDarkColorScheme ? '#18181b' : '#f8fafc';
+    const cardBg = isDarkColorScheme ? '#141418' : '#ffffff';
+    const borderCol = isDarkColorScheme ? '#27272a' : '#e2e8f0';
+    const baseSize = isDoc ? 16 : 14;
+    const baseLine = isDoc ? 27 : 22;
+    const baseGap = isDoc ? 14 : 6;
+    return {
       paragraph: {
-        color: isDarkColorScheme ? '#f8fafc' : '#0f172a',
-        fontSize: 14,
-        lineHeight: 22,
-        marginBottom: 6,
+        color: fg,
+        fontSize: baseSize,
+        lineHeight: baseLine,
+        marginBottom: baseGap,
+      },
+      h1: { color: fg, fontSize: isDoc ? 26 : 20, lineHeight: isDoc ? 34 : 28, marginBottom: isDoc ? 12 : 8 },
+      h2: { color: fg, fontSize: isDoc ? 20 : 18, lineHeight: isDoc ? 28 : 26, marginTop: isDoc ? 18 : 12, marginBottom: isDoc ? 10 : 6 },
+      h3: { color: fg, fontSize: isDoc ? 18 : 16, lineHeight: isDoc ? 26 : 24, marginTop: isDoc ? 14 : 10, marginBottom: isDoc ? 8 : 6 },
+      h4: { color: fg, fontSize: isDoc ? 16 : 15, lineHeight: isDoc ? 24 : 22, marginBottom: 6 },
+      h5: { color: mutedFg, fontSize: 14, lineHeight: 20, marginBottom: 4 },
+      h6: { color: mutedFg, fontSize: 13, lineHeight: 20, marginBottom: 4 },
+      list: {
+        color: fg,
+        fontSize: baseSize,
+        lineHeight: baseLine,
+        marginBottom: baseGap,
+        bulletColor: mutedFg,
+        markerColor: mutedFg,
       },
       link: {
         color: isDarkColorScheme ? '#38bdf8' : '#0284c7',
       },
+      underline: { color: fg },
+      strikethrough: { color: mutedFg },
       code: {
         backgroundColor: isDarkColorScheme ? '#1e293b' : '#f1f5f9',
         color: isDarkColorScheme ? '#e2e8f0' : '#0f172a',
+        borderColor: borderCol,
       },
       codeBlock: {
         backgroundColor: isDarkColorScheme ? '#1e293b' : '#f8fafc',
+        borderColor: borderCol,
+        color: isDarkColorScheme ? '#e2e8f0' : '#0f172a',
+        fontSize: isDoc ? 14 : 13,
+        lineHeight: isDoc ? 22 : 20,
         borderRadius: 10,
-        padding: 10,
+        padding: isDoc ? 14 : 10,
+        marginBottom: baseGap,
       },
       blockquote: {
+        color: mutedFg,
+        fontSize: baseSize,
+        lineHeight: baseLine,
         borderColor: isDarkColorScheme ? '#334155' : '#cbd5e1',
         backgroundColor: isDarkColorScheme ? '#0f172a' : '#f8fafc',
+        marginBottom: baseGap,
       },
-    }),
-    [isDarkColorScheme]
-  );
+      thematicBreak: {
+        color: borderCol,
+      },
+      table: {
+        color: fg,
+        fontSize: isDoc ? 14 : 13,
+        headerBackgroundColor: surfaceBg,
+        headerTextColor: fg,
+        rowEvenBackgroundColor: cardBg,
+        rowOddBackgroundColor: surfaceBg,
+        borderColor: borderCol,
+        marginBottom: baseGap,
+      },
+      math: {
+        color: fg,
+        backgroundColor: surfaceBg,
+      },
+      inlineMath: {
+        color: fg,
+      },
+    };
+  }, [isDarkColorScheme, isDoc]);
+
+  const contextMenuItems = useMemo<TextContextMenuItem[] | undefined>(() => {
+    if (!onSelectTextForCard) return undefined;
+    return [
+      {
+        text: '制作 Anki 卡',
+        ...(Platform.OS === 'ios' ? { icon: 'sparkles' } : {}),
+        onPress: ({ text: selected }) => {
+          const trimmed = selected?.trim();
+          if (trimmed) onSelectTextForCard(trimmed);
+        },
+      },
+    ];
+  }, [onSelectTextForCard]);
 
   const hasCloze = clozeMode !== 'none' && /\{\{c\d+::/.test(text);
 
@@ -63,8 +137,10 @@ export function RichContent({
         key={key}
         markdown={prepared}
         flavor="github"
+        selectable
         allowTrailingMargin={false}
         markdownStyle={markdownStyle}
+        contextMenuItems={contextMenuItems}
         imageRequestHeaders={authHeaders}
         onLinkPress={(event) => {
           if (event.url) {

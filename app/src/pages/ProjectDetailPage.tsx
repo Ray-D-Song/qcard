@@ -20,6 +20,7 @@ import {
   FileText,
   History,
   Layers,
+  Layers2,
   MessageSquare,
   Play,
   Search,
@@ -391,7 +392,7 @@ export function ProjectDetailPage() {
                     }
                   >
                     <View className="flex-row items-center gap-1.5">
-                      <Layers size={15} color="#ffffff" />
+                      <Layers2 size={16} color="#ffffff" />
                       <Text className="text-xs font-semibold text-primary-foreground">
                         复习到期卡片 ({stats.dueCount})
                       </Text>
@@ -407,7 +408,7 @@ export function ProjectDetailPage() {
                     }
                   >
                     <View className="flex-row items-center gap-1.5">
-                      <Layers size={15} color="#ffffff" />
+                      <Layers2 size={16} color="#ffffff" />
                       <Text className="text-xs font-semibold text-primary-foreground">
                         学习项目卡片 ({stats.cardCount})
                       </Text>
@@ -553,15 +554,15 @@ export function ProjectDetailPage() {
                 <View className="gap-4">
                   <Card>
                     <CardHeader>
-                      <View className="flex-row flex-wrap items-center justify-between gap-2">
-                        <View>
-                          <CardTitle>{`记忆档案 v${profile.version}`}</CardTitle>
-                          <CardDescription>{profile.summary}</CardDescription>
-                        </View>
-                        <Text className="text-2xl font-bold text-primary">
+                      <View className="flex-row items-center justify-between gap-2">
+                        <CardTitle className="flex-1 min-w-0">
+                          {`记忆档案 v${profile.version}`}
+                        </CardTitle>
+                        <Text className="text-2xl font-bold text-primary shrink-0">
                           {profile.overallMastery}%
                         </Text>
                       </View>
+                      <CardDescription className="mt-1">{profile.summary}</CardDescription>
                     </CardHeader>
                     <CardContent className="gap-4">
                       <Progress value={profile.overallMastery} />
