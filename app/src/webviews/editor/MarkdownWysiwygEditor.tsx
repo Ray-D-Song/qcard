@@ -226,7 +226,7 @@ export function MarkdownWysiwygEditor({
   });
 
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
     if (
       lastLoadedRef.current.docKey === docKey &&
       lastLoadedRef.current.raw === initialMarkdown
@@ -244,7 +244,7 @@ export function MarkdownWysiwygEditor({
     if (viewModeRef.current === 'source') {
       return sourceTextRef.current;
     }
-    return editor ? editor.getMarkdown() : sourceTextRef.current;
+    return editor && !editor.isDestroyed ? editor.getMarkdown() : sourceTextRef.current;
   }, [editor]);
 
   useImperativeHandle(
@@ -256,7 +256,7 @@ export function MarkdownWysiwygEditor({
   );
 
   const switchViewMode = (next: 'wysiwyg' | 'source') => {
-    if (next === viewMode || !editor) return;
+    if (next === viewMode || !editor || editor.isDestroyed) return;
     if (next === 'source') {
       const md = editor.getMarkdown();
       setSourceText(md);
@@ -293,7 +293,7 @@ export function MarkdownWysiwygEditor({
   }, [mathDialog]);
 
   const commitMathDialog = () => {
-    if (!editor || !mathDialog) return;
+    if (!editor || editor.isDestroyed || !mathDialog) return;
     const latex = mathDialog.latex.trim();
     if (!latex) {
       if (mathDialog.pos !== undefined) {
@@ -322,7 +322,7 @@ export function MarkdownWysiwygEditor({
   };
 
   const deleteMathNode = () => {
-    if (!editor || !mathDialog || mathDialog.pos === undefined) {
+    if (!editor || editor.isDestroyed || !mathDialog || mathDialog.pos === undefined) {
       setMathDialog(null);
       return;
     }
@@ -374,7 +374,7 @@ export function MarkdownWysiwygEditor({
           </button>
         </div>
 
-        {viewMode === 'wysiwyg' && editor && (
+        {viewMode === 'wysiwyg' && editor && !editor.isDestroyed && (
           <>
             <div className="qcard-md-divider" />
             <button
@@ -499,8 +499,8 @@ export function MarkdownWysiwygEditor({
         <div
           className="qcard-md-body"
           onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              editor?.commands.focus('end');
+            if (e.target === e.currentTarget && editor && !editor.isDestroyed) {
+              editor.commands.focus('end');
             }
           }}
         >

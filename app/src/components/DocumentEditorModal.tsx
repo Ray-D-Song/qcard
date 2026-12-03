@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Keyboard, Platform, Pressable, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
@@ -33,6 +33,7 @@ export function DocumentEditorModal({
 
   const webViewRef = useRef<WebView<{}> | null>(null);
   const latestMarkdownRef = useRef('');
+  const docSessionKeyRef = useRef('initial');
   const pendingRequestRef = useRef<{
     requestId: string;
     resolve: (md: string) => void;
@@ -51,6 +52,7 @@ export function DocumentEditorModal({
       }
       return;
     }
+    docSessionKeyRef.current = `${doc.id ?? 'new'}-${Date.now()}`;
     setFilename(doc.filename || (doc.id ? '' : '新建笔记.md'));
     latestMarkdownRef.current = doc.markdownContent ?? '';
     setError('');
@@ -83,8 +85,8 @@ export function DocumentEditorModal({
       JSON.stringify({
         type: 'INIT_DOC',
         payload: {
-          docKey: `${doc.id ?? 'new'}-${Date.now()}`,
-          markdown: doc.markdownContent ?? '',
+          docKey: docSessionKeyRef.current,
+          markdown: latestMarkdownRef.current,
           isDark: isDarkColorScheme,
           serverUrl: getServerUrl(),
           authToken: bearer,
@@ -108,7 +110,6 @@ export function DocumentEditorModal({
         };
         if (msg.type === 'READY') {
           setWebViewReady(true);
-          sendInitDoc();
         } else if (msg.type === 'CHANGE' && typeof msg.payload?.markdown === 'string') {
           latestMarkdownRef.current = msg.payload.markdown;
         } else if (msg.type === 'MARKDOWN_RESPONSE') {
@@ -123,7 +124,7 @@ export function DocumentEditorModal({
         // Ignore non-JSON messages
       }
     },
-    [sendInitDoc]
+    []
   );
 
   const requestCurrentMarkdown = (): Promise<string> => {
@@ -189,6 +190,13 @@ export function DocumentEditorModal({
   };
 
   const serverOrigin = getServerUrl();
+  const webViewSource = useMemo(
+    () => ({
+      html: EDITOR_HTML,
+      ...(serverOrigin ? { baseUrl: serverOrigin } : {}),
+    }),
+    [serverOrigin]
+  );
 
   return (
     <SlideSheetModal
@@ -255,10 +263,7 @@ export function DocumentEditorModal({
           <WebView<{}>
             ref={webViewRef}
             originWhitelist={['*']}
-            source={{
-              html: EDITOR_HTML,
-              ...(serverOrigin ? { baseUrl: serverOrigin } : {}),
-            }}
+            source={webViewSource}
             style={{ flex: 1, backgroundColor: isDarkColorScheme ? '#09090b' : '#ffffff' }}
             javaScriptEnabled
             domStorageEnabled
