@@ -84,6 +84,89 @@ function wrapBareMathInProse(prose: string): string {
   });
 }
 
+const UNICODE_SUB: Record<string, string> = {
+  '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4', '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9',
+  '₊': '+', '₋': '-', 'ₙ': 'n', 'ᵢ': 'i', 'ⱼ': 'j', 'ₖ': 'k', 'ₐ': 'a', 'ₓ': 'x',
+};
+const UNICODE_SUP: Record<string, string> = {
+  '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9',
+  '⁺': '+', '⁻': '-', 'ⁿ': 'n', 'ⁱ': 'i',
+};
+const UNICODE_SUB_CLASS = '[₀-₉₊₋ₙᵢⱼₖₐₓ]';
+const UNICODE_SUP_CLASS = '[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿⁱ]';
+const SYMBOL_TO_LATEX: Record<string, string> = {
+  π: '\\pi', θ: '\\theta', α: '\\alpha', β: '\\beta', γ: '\\gamma', λ: '\\lambda', μ: '\\mu',
+  σ: '\\sigma', φ: '\\phi', ω: '\\omega', Δ: '\\Delta', Σ: '\\Sigma', Ω: '\\Omega', '∞': '\\infty',
+  '≤': '\\le ', '≥': '\\ge ', '≠': '\\ne ', '×': '\\times ', '·': '\\cdot ', '÷': '\\div ', '±': '\\pm ',
+  '√': '\\sqrt', '∫': '\\int', '∑': '\\sum', '∏': '\\prod',
+};
+const OPERATOR_NAMES_RE = /(?<![A-Za-z\\])(arcsin|arccos|arctan|sin|cos|tan|cot|sec|csc|ln|log|exp|lim)(?![A-Za-z])/g;
+
+const BIG_OPERATOR_RE = new RegExp(
+  '([∫∑∏])' +
+    '((?:' + UNICODE_SUB_CLASS + '+|_\\{[^{}\\n]+\\}|_[A-Za-z0-9])?)' +
+    '((?:' + UNICODE_SUP_CLASS + '+|\\^\\{[^{}\\n]+\\}|\\^[A-Za-z0-9∞])?)' +
+    '([^\\u4e00-\\u9fff，。？！；：、\\n?;]*)',
+  'g'
+);
+
+function unicodeScriptToLatex(raw: string, table: Record<string, string>): string {
+  return Array.from(raw)
+    .map((ch) => table[ch] ?? ch)
+    .join('');
+}
+
+function convertMathSymbols(raw: string): string {
+  return raw
+    .replace(new RegExp(UNICODE_SUP_CLASS + '+', 'g'), (m) => `^{${unicodeScriptToLatex(m, UNICODE_SUP)}}`)
+    .replace(new RegExp(UNICODE_SUB_CLASS + '+', 'g'), (m) => `_{${unicodeScriptToLatex(m, UNICODE_SUB)}}`)
+    .replace(/[πθαβγλμσφωΔΣΩ∞≤≥≠×·÷±√]/g, (ch) => SYMBOL_TO_LATEX[ch] ?? ch)
+    .replace(OPERATOR_NAMES_RE, '\\$1');
+}
+
+/** Wraps Unicode/mixed calculus expressions such as `∫₀^{π/2} sin⁴x dx` into `$...$` LaTeX. */
+export function wrapUnicodeBigOperators(prose: string): string {
+  if (!prose || !/[∫∑∏]/.test(prose)) return prose;
+  return prose.replace(BIG_OPERATOR_RE, (_full, op: string, sub: string, sup: string, body: string) => {
+    const trailingMatch = body.match(/[\s.,)）]*$/);
+    let trailing = trailingMatch ? trailingMatch[0] : '';
+    let core = body.slice(0, body.length - trailing.length);
+    // Keep an unmatched closing paren out of the formula, but keep balanced ones.
+    const opens = (core.match(/\(/g) ?? []).length;
+    const closes = (core.match(/\)/g) ?? []).length;
+    if (closes > opens) {
+      const extra = closes - opens;
+      const m = core.match(new RegExp('\\){' + extra + '}$'));
+      if (m) {
+        core = core.slice(0, core.length - extra);
+        trailing = ')'.repeat(extra) + trailing;
+      }
+    }
+    const subTex = sub
+      ? sub.startsWith('_')
+        ? sub.length > 1 && sub[1] !== '{' ? `_{${sub.slice(1)}}` : sub
+        : `_{${unicodeScriptToLatex(sub, UNICODE_SUB)}}`
+      : '';
+    const supTex = sup
+      ? sup.startsWith('^')
+        ? sup.length > 1 && sup[1] !== '{' ? `^{${sup.slice(1)}}` : sup
+        : `^{${unicodeScriptToLatex(sup, UNICODE_SUP)}}`
+      : '';
+    const head = `${SYMBOL_TO_LATEX[op]}${convertMathSymbols(subTex)}${convertMathSymbols(supTex)}`;
+    const tail = convertMathSymbols(core).replace(/\s+d([a-zA-Z])\s*$/, '\\,d$1').replace(/\s+/g, ' ');
+    const leadingSpace = tail.startsWith(' ') ? '' : ' ';
+    const formula = `${head}${tail ? `${leadingSpace}${tail}` : ''}`.trim();
+    return `$${formula}$${trailing}`;
+  });
+}
+
+function wrapProseMath(part: string): string {
+  return wrapUnicodeBigOperators(part)
+    .split(PROTECTED_SPAN_RE)
+    .map((p, idx) => (idx % 2 === 1 ? p : wrapBareMathInProse(p)))
+    .join('');
+}
+
 function normalizeAndWrapSegment(segment: string): string {
   const normalized = segment
     .replace(/(?<!\\)\\\[([\s\S]+?)(?<!\\)\\\]/g, (_full, inner: string) => {
@@ -95,7 +178,7 @@ function normalizeAndWrapSegment(segment: string): string {
 
   return normalized
     .split(PROTECTED_SPAN_RE)
-    .map((part, idx) => (idx % 2 === 1 ? part : wrapBareMathInProse(part)))
+    .map((part, idx) => (idx % 2 === 1 ? part : wrapProseMath(part)))
     .join('');
 }
 

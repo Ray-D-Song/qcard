@@ -21,6 +21,16 @@ describe('markdown-math helpers', () => {
     );
   });
 
+  test('wraps Unicode/mixed calculus expressions such as ∫₀^{π/2} sin⁴x dx', () => {
+    expect(preprocessMathDelimiters('计算定积分 ∫₀^{π/2} sin⁴x dx 的值为多少?')).toBe(
+      '计算定积分 $\\int_{0}^{\\pi/2} \\sin^{4}x\\,dx$ 的值为多少?'
+    );
+    expect(preprocessMathDelimiters('求 ∫_0^1 x² dx。')).toBe('求 $\\int_{0}^{1} x^{2}\\,dx$。');
+    expect(preprocessMathDelimiters('已有 $\\int_0^1 x\\,dx$ 不应重复包裹')).toBe(
+      '已有 $\\int_0^1 x\\,dx$ 不应重复包裹'
+    );
+  });
+
   test('preserves single newlines when preserveSingleNewlines is true', () => {
     const out = preprocessMarkdownText('第一行\n第二行', { preserveSingleNewlines: true });
     expect(out).toBe('第一行  \n第二行');
