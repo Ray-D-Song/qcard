@@ -758,15 +758,26 @@ export function ReviewPage() {
               </Badge>
               {fetchAllInScope && <Badge variant="secondary">自由练习模式</Badge>}
             </View>
-            {Boolean(projectId) && (
-              <Pressable
-                onPress={() =>
-                  navigation.navigate('ProjectDetail', { projectId: projectId! })
-                }
+            <View className="flex-row items-center gap-2.5">
+              <Button
+                variant="outline"
+                size="sm"
+                onPress={() => setView('history')}
+                accessibilityLabel="复习历史"
+                className="h-7 px-2"
               >
-                <Text className="text-xs font-medium text-primary">进入项目</Text>
-              </Pressable>
-            )}
+                <History size={14} color={iconFg} />
+              </Button>
+              {Boolean(projectId) && (
+                <Pressable
+                  onPress={() =>
+                    navigation.navigate('ProjectDetail', { projectId: projectId! })
+                  }
+                >
+                  <Text className="text-xs font-medium text-primary">进入项目</Text>
+                </Pressable>
+              )}
+            </View>
           </View>
 
           {/* Header & Mode Switcher */}
@@ -816,10 +827,6 @@ export function ReviewPage() {
                   </Text>
                 </Pressable>
               </View>
-
-              <Button variant="outline" size="sm" onPress={() => setView('history')}>
-                <History size={14} color={iconFg} />
-              </Button>
 
               <Button
                 variant={

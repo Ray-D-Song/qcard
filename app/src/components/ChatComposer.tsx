@@ -1,13 +1,14 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
   Platform,
   Pressable,
+  TextInput,
   View,
 } from 'react-native';
 import { ImagePlus, Send, X } from 'lucide-react-native';
-import { Textarea } from '~/components/ui/textarea';
+import { useColorScheme } from '~/hooks/useColorScheme';
 import { getAuthHeaders, type UploadableFile } from '~/lib/api';
 import {
   extractImageFilesFromDataTransfer,
@@ -106,6 +107,9 @@ export function useChatImageAttachments(
   };
 }
 
+const MIN_INPUT_HEIGHT = 32;
+const MAX_INPUT_HEIGHT = 112;
+
 export function ChatComposer({
   draft,
   onChangeDraft,
@@ -131,12 +135,31 @@ export function ChatComposer({
   onPasteImageFiles?: (files: File[]) => void;
   onRemoveImage?: (id: string) => void;
 }) {
+  const { isDarkColorScheme } = useColorScheme();
   const authHeaders = useMemo(() => getAuthHeaders(), []);
+  const inputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
+  const [inputHeight, setInputHeight] = useState(MIN_INPUT_HEIGHT);
   const stillUploading = pendingImages.some((img) => img.uploading);
   const hasReadyImages = pendingImages.some((img) => Boolean(img.uploadedUrl));
   const disabled = Boolean(
     sendDisabled || isGenerating || stillUploading || (!draft.trim() && !hasReadyImages)
   );
+  const isSingleLine = inputHeight <= MIN_INPUT_HEIGHT + 2;
+
+  useEffect(() => {
+    if (!draft) {
+      setInputHeight(MIN_INPUT_HEIGHT);
+    }
+    if (Platform.OS !== 'web') return;
+    const el = inputRef.current as unknown as HTMLTextAreaElement | null;
+    if (!el || typeof el.style === 'undefined') return;
+    el.style.height = `${MIN_INPUT_HEIGHT}px`;
+    const nextH = draft
+      ? Math.min(MAX_INPUT_HEIGHT, Math.max(MIN_INPUT_HEIGHT, el.scrollHeight || MIN_INPUT_HEIGHT))
+      : MIN_INPUT_HEIGHT;
+    el.style.height = `${nextH}px`;
+    setInputHeight(nextH);
+  }, [draft]);
 
   return (
     <View className="gap-2">
@@ -171,7 +194,10 @@ export function ChatComposer({
       )}
 
       <View
-        className="flex-row items-end gap-2 rounded-xl border border-input bg-background px-2.5 py-1.5"
+        className={cn(
+          'flex-row items-end gap-2 rounded-[24px] border border-border bg-background px-2 py-1.5 shadow-sm',
+          supportsVision && onPickImage ? 'pl-2' : 'pl-3.5'
+        )}
         {...(Platform.OS === 'web' && onPasteImageFiles
           ? ({
               onPaste: (e: unknown) => {
@@ -193,24 +219,61 @@ export function ChatComposer({
           <Pressable
             onPress={onPickImage}
             accessibilityLabel="添加图片"
-            className="p-1.5 rounded-lg active:bg-accent mb-0.5"
+            className="h-8 w-8 rounded-full bg-secondary active:bg-accent items-center justify-center shrink-0"
           >
-            <ImagePlus size={18} color="#0284c7" />
+            <ImagePlus size={16} color={isDarkColorScheme ? '#cbd5e1' : '#475569'} />
           </Pressable>
         )}
-        <Textarea
+        <TextInput
+          ref={inputRef}
+          multiline
+          numberOfLines={1}
           value={draft}
           onChangeText={onChangeDraft}
           placeholder={placeholder}
-          className="flex-1 min-h-[38px] max-h-24 border-0 bg-transparent px-1 py-1.5 text-sm"
+          placeholderTextColor={isDarkColorScheme ? '#94a3b8' : '#94a3b8'}
+          textAlignVertical={isSingleLine ? 'center' : 'top'}
+          onContentSizeChange={
+            Platform.OS !== 'web'
+              ? (e) => {
+                  const h = Math.ceil(e.nativeEvent.contentSize.height);
+                  setInputHeight(
+                    draft ? Math.min(MAX_INPUT_HEIGHT, Math.max(MIN_INPUT_HEIGHT, h)) : MIN_INPUT_HEIGHT
+                  );
+                }
+              : undefined
+          }
+          style={[
+            {
+              height: inputHeight,
+              minHeight: MIN_INPUT_HEIGHT,
+              maxHeight: MAX_INPUT_HEIGHT,
+              lineHeight: 20,
+              paddingTop: 6,
+              paddingBottom: 6,
+            },
+            Platform.OS === 'web'
+              ? ({
+                  outlineStyle: 'none',
+                  resize: 'none',
+                  overflowY: inputHeight >= MAX_INPUT_HEIGHT ? 'auto' : 'hidden',
+                } as Record<string, unknown>)
+              : null,
+          ]}
+          className="flex-1 bg-transparent px-1 text-sm text-foreground"
           onKeyPress={
             Platform.OS === 'web'
               ? (e) => {
                   const nativeEvent = e.nativeEvent as unknown as {
                     key?: string;
                     shiftKey?: boolean;
+                    isComposing?: boolean;
                   };
-                  if (nativeEvent.key === 'Enter' && !nativeEvent.shiftKey) {
+                  if (
+                    nativeEvent.key === 'Enter' &&
+                    !nativeEvent.shiftKey &&
+                    !nativeEvent.isComposing
+                  ) {
                     (e as unknown as { preventDefault?: () => void }).preventDefault?.();
                     if (!disabled) onSend();
                   }
@@ -222,14 +285,14 @@ export function ChatComposer({
           disabled={disabled}
           onPress={onSend}
           className={cn(
-            'h-8 w-8 rounded-lg bg-primary items-center justify-center mb-0.5',
+            'h-8 w-8 rounded-full bg-primary items-center justify-center shrink-0',
             disabled && 'opacity-40'
           )}
         >
           {isGenerating ? (
             <ActivityIndicator size="small" color="#ffffff" />
           ) : (
-            <Send size={15} color="#ffffff" />
+            <Send size={14} color="#ffffff" />
           )}
         </Pressable>
       </View>
