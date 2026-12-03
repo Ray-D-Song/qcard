@@ -209,7 +209,7 @@ export const CreateProjectInputSchema = z.object({
 
 export const CreateQuizInputSchema = z.object({
   mode: QuizModeSchema.optional(),
-  questionCount: z.number().int().min(3).max(25).default(6),
+  questionCount: z.number().int().min(3).max(25).optional(),
   focusTopic: z.string().max(120).optional(),
 })
 

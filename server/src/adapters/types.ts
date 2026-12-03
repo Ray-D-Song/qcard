@@ -44,7 +44,7 @@ export interface QuizJobParams {
   projectId: string
   userId: string
   mode: 'diagnostic' | 'practice' | 'weak_focus'
-  questionCount: number
+  questionCount?: number
   focusTopic?: string
 }
 

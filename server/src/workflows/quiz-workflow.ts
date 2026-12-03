@@ -95,10 +95,44 @@ export async function executeQuizAgentJob(
       : null
 
     const previousQuestionRows = await db
-      .select({ conceptName: quizQuestions.conceptName })
+      .select({
+        id: quizQuestions.id,
+        sessionId: quizQuestions.sessionId,
+        conceptName: quizQuestions.conceptName,
+        questionType: quizQuestions.questionType,
+        prompt: quizQuestions.prompt,
+        correctAnswer: quizQuestions.correctAnswer,
+        userAnswer: quizQuestions.userAnswer,
+        isCorrect: quizQuestions.isCorrect,
+        sessionMode: quizSessions.mode,
+        sessionStatus: quizSessions.status,
+        createdAt: quizSessions.createdAt,
+      })
       .from(quizQuestions)
-      .where(and(eq(quizQuestions.projectId, params.projectId), eq(quizQuestions.userId, params.userId)))
+      .leftJoin(quizSessions, eq(quizQuestions.sessionId, quizSessions.id))
+      .where(
+        and(
+          eq(quizQuestions.projectId, params.projectId),
+          eq(quizQuestions.userId, params.userId),
+          ne(quizQuestions.sessionId, params.sessionId),
+          ne(quizSessions.status, 'failed')
+        )
+      )
+      .orderBy(desc(quizSessions.createdAt), asc(quizQuestions.orderIndex))
 
+    const existingQuestions = previousQuestionRows.map((r) => ({
+      id: r.id,
+      sessionId: r.sessionId,
+      conceptName: r.conceptName,
+      questionType: r.questionType,
+      prompt: r.prompt,
+      correctAnswer: r.correctAnswer,
+      userAnswer: r.userAnswer,
+      isCorrect: r.isCorrect,
+      sessionMode: r.sessionMode ?? undefined,
+      sessionStatus: r.sessionStatus ?? undefined,
+      createdAt: r.createdAt ?? undefined,
+    }))
     const previousConcepts = Array.from(new Set(previousQuestionRows.map((r) => r.conceptName).filter(Boolean)))
     const previousCoveredChunkIds = parseJsonStringArray(profileRow?.coveredChunkIdsJson)
 
@@ -129,6 +163,13 @@ export async function executeQuizAgentJob(
       currentProfile,
       previousConcepts,
       previousCoveredChunkIds,
+      existingQuestions,
+      onPlanDecided: async (plannedCount) => {
+        await db
+          .update(quizSessions)
+          .set({ questionCount: plannedCount })
+          .where(eq(quizSessions.id, params.sessionId))
+      },
       onQuestionAdded: async (q, orderIndex) => {
         await db.insert(quizQuestions).values({
           id: newId(),

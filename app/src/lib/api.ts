@@ -454,7 +454,7 @@ export const api = {
 
   createQuiz: (
     projectId: string,
-    data: { mode?: 'diagnostic' | 'practice' | 'weak_focus'; questionCount: number; focusTopic?: string }
+    data: { mode?: 'diagnostic' | 'practice' | 'weak_focus'; questionCount?: number; focusTopic?: string }
   ) =>
     request<{
       session: {

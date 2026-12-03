@@ -173,6 +173,7 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
       }
     }
 
+    const requestedCount = body.questionCount
     const sessionId = newId()
     const now = nowIso()
     const initialLogs: AgentStepLog[] = [
@@ -180,21 +181,23 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
         step: 'agent_planning',
         title: '初始化出题 Agent 与策略',
         status: 'running',
-        detail: '正在调度持久工作流...',
+        detail: requestedCount
+          ? '正在调度持久工作流...'
+          : '正在调度持久工作流（将由 Agent 根据知识总量智能决定题量）...',
         updatedAt: now,
       },
       {
         step: 'agent_exploring',
         title: 'Agent 自主检索与阅读资料',
         status: 'pending',
-        detail: '等待检索知识库目录...',
+        detail: '等待检索知识库目录与历史习题...',
         updatedAt: now,
       },
       {
         step: 'agent_drafting',
         title: 'Agent 调用工具逐题生成题目',
         status: 'pending',
-        detail: `目标 ${body.questionCount} 题`,
+        detail: requestedCount ? `目标 ${requestedCount} 题` : '等待 Agent 智能规划目标题数...',
         updatedAt: now,
       },
       {
@@ -212,7 +215,7 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
       userId: user.id,
       mode: effectiveMode,
       status: 'generating',
-      questionCount: body.questionCount,
+      questionCount: requestedCount ?? 0,
       generationLogJson: JSON.stringify(initialLogs),
       createdAt: now,
     })
@@ -222,7 +225,7 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
       projectId,
       userId: user.id,
       mode: effectiveMode,
-      questionCount: body.questionCount,
+      ...(typeof requestedCount === 'number' ? { questionCount: requestedCount } : {}),
       focusTopic: body.focusTopic,
     }
 
@@ -241,7 +244,7 @@ export function createQuizRoutes(aiRunner?: AiToolRunner) {
           projectId,
           mode: effectiveMode,
           status: 'generating' as const,
-          questionCount: body.questionCount,
+          questionCount: requestedCount ?? 0,
           generationLogs: initialLogs,
           createdAt: now,
         },

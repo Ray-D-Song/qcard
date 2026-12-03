@@ -104,6 +104,11 @@ const AddQuestionArgsSchema = z.object({
   sourceChunkIndices: z.array(z.number().int().nonnegative()).optional(),
 })
 
+const PlanQuizArgsSchema = z.object({
+  plannedCount: z.number().int().min(3).max(25),
+  rationale: z.string().default(''),
+})
+
 const GradeQuestionArgsSchema = z.object({
   questionId: z.string().min(1),
   isCorrect: z.boolean(),
@@ -996,6 +1001,140 @@ export function executeExistingFlashcardTool(
   }
 }
 
+export interface ExistingQuizQuestionItem {
+  id: string
+  sessionId?: string
+  conceptName: string
+  questionType: QuestionType
+  prompt: string
+  correctAnswer?: string
+  userAnswer?: string | null
+  isCorrect?: boolean | null
+  sessionMode?: string
+  sessionStatus?: string
+  createdAt?: string
+}
+
+export function buildExistingQuizQuestionsTool(): AgentToolDefinition {
+  return {
+    name: 'search_existing_questions',
+    description:
+      '检索本项目历史已出过或用户已做过的习题（支持按关键词、知识点或是否已作答筛选），返回题干摘要、知识点与正误情况。出题前务必查看以避免重复出题，也可针对错题从新角度深化。',
+    parameters: {
+      type: 'object',
+      properties: {
+        keyword: {
+          type: 'string',
+          description: '可选检索关键词（匹配知识点名称或题干内容，支持空格分隔多个词）',
+        },
+        conceptName: {
+          type: 'string',
+          description: '可选按知识点名称筛选（包含匹配）',
+        },
+        onlyAttempted: {
+          type: 'boolean',
+          description: '是否仅返回用户已作答/已批改过的习题',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 30,
+          description: '返回习题条数上限（默认 15，最多 30）',
+        },
+      },
+      required: [],
+    },
+  }
+}
+
+export function executeExistingQuizQuestionTool(
+  name: string,
+  args: Record<string, unknown>,
+  questions: ExistingQuizQuestionItem[]
+): { handled: boolean; resultText: string; logSummary?: string } {
+  if (name !== 'search_existing_questions') {
+    return { handled: false, resultText: '' }
+  }
+
+  const conceptFilter = typeof args.conceptName === 'string' ? args.conceptName.trim().toLowerCase() : ''
+  const keywordRaw = typeof args.keyword === 'string' ? args.keyword.trim().toLowerCase() : ''
+  const onlyAttempted = Boolean(args.onlyAttempted)
+  const tokens = keywordRaw
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+  const rawLimit = Number(args.limit)
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(30, Math.round(rawLimit))) : 15
+
+  const isQuestionAttempted = (q: ExistingQuizQuestionItem) =>
+    q.isCorrect !== null && q.isCorrect !== undefined
+      ? true
+      : typeof q.userAnswer === 'string' && q.userAnswer.trim().length > 0
+
+  const conceptStats = new Map<string, { total: number; wrong: number; right: number }>()
+  let attemptedCount = 0
+  for (const q of questions) {
+    const attempted = isQuestionAttempted(q)
+    if (attempted) attemptedCount += 1
+    const key = q.conceptName.trim() || '未分类'
+    const entry = conceptStats.get(key) ?? { total: 0, wrong: 0, right: 0 }
+    entry.total += 1
+    if (q.isCorrect === true) entry.right += 1
+    else if (q.isCorrect === false) entry.wrong += 1
+    conceptStats.set(key, entry)
+  }
+
+  const conceptSummary = Array.from(conceptStats.entries())
+    .sort((a, b) => b[1].total - a[1].total)
+    .slice(0, 25)
+    .map(([conceptName, stat]) => ({ conceptName, ...stat }))
+
+  const scored = questions
+    .map((q) => {
+      if (onlyAttempted && !isQuestionAttempted(q)) return null
+      if (conceptFilter && !q.conceptName.toLowerCase().includes(conceptFilter)) return null
+      if (tokens.length === 0) return { q, score: 1 }
+      const hay = `${q.conceptName} ${q.prompt}`.toLowerCase()
+      let score = 0
+      if (keywordRaw && hay.includes(keywordRaw)) score += 3
+      for (const tok of tokens) {
+        if (hay.includes(tok)) score += 1
+      }
+      return score > 0 ? { q, score } : null
+    })
+    .filter((item): item is { q: ExistingQuizQuestionItem; score: number } => item !== null)
+    .sort((a, b) => b.score - a.score)
+
+  const matched = scored.slice(0, limit).map(({ q }) => ({
+    id: q.id,
+    conceptName: q.conceptName,
+    questionType: q.questionType,
+    prompt: q.prompt.slice(0, 220),
+    attempted: isQuestionAttempted(q),
+    ...(q.isCorrect !== undefined && q.isCorrect !== null ? { isCorrect: q.isCorrect } : {}),
+    ...(q.sessionMode ? { sessionMode: q.sessionMode } : {}),
+  }))
+
+  return {
+    handled: true,
+    resultText: JSON.stringify({
+      totalQuestionsInProject: questions.length,
+      attemptedCount,
+      totalMatched: scored.length,
+      conceptSummary,
+      questions: matched,
+    }),
+    logSummary: `检索历史习题${keywordRaw ? `「${keywordRaw}」` : ''}命中 ${scored.length} / ${questions.length} 题`,
+  }
+}
+
+function normalizeQuizPromptKey(prompt: string): string {
+  return prompt
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, '')
+    .trim()
+}
+
 export function buildKnowledgeTools(): AgentToolDefinition[] {
   return [
     {
@@ -1158,12 +1297,14 @@ export async function runQuizAgent(options: {
   stepExecutor?: AgentStepExecutor
   projectTitle: string
   mode: QuizMode
-  questionCount: number
+  questionCount?: number
   focusTopic?: string
   chunks: KnowledgeChunkItem[]
   currentProfile: MemoryProfileData | null
   previousConcepts?: string[]
   previousCoveredChunkIds?: string[]
+  existingQuestions?: ExistingQuizQuestionItem[]
+  onPlanDecided?: (plannedCount: number, rationale: string) => Promise<void>
   onQuestionAdded?: (question: GeneratedQuestionRecord, orderIndex: number) => Promise<void>
   onLogUpdate?: (logs: AgentStepLog[]) => Promise<void>
 }): Promise<{ questions: GeneratedQuestionRecord[]; summary: string }> {
@@ -1171,6 +1312,17 @@ export async function runQuizAgent(options: {
   const stepExec: AgentStepExecutor = options.stepExecutor ?? {
     do: async (_name, fn) => fn(),
   }
+
+  const maxAllowedQuestions = 25
+  const minAllowedQuestions = 3
+  let targetQuestionCount =
+    typeof options.questionCount === 'number'
+      ? Math.max(minAllowedQuestions, Math.min(maxAllowedQuestions, Math.round(options.questionCount)))
+      : undefined
+  let quizPlanRationale = ''
+
+  const liveExistingQuestions: ExistingQuizQuestionItem[] = [...(options.existingQuestions ?? [])]
+  const totalKnowledgeChars = options.chunks.reduce((sum, c) => sum + c.content.length, 0)
 
   const weakConcepts =
     options.currentProfile?.concepts
@@ -1182,6 +1334,7 @@ export async function runQuizAgent(options: {
     new Set([
       ...(options.currentProfile?.concepts.map((c) => c.name.trim()) ?? []),
       ...(options.previousConcepts?.map((c) => c.trim()) ?? []),
+      ...liveExistingQuestions.map((q) => q.conceptName.trim()),
     ])
   ).filter(Boolean)
 
@@ -1210,10 +1363,14 @@ export async function runQuizAgent(options: {
       title: '初始化出题 Agent 与策略',
       status: 'done',
       detail: isIncrementalDiagnostic
-        ? `启动增量摸底 Agent（已建档 ${options.currentProfile?.concepts.length ?? 0} 个知识点，待探索 ${uncoveredSections.length}/${options.chunks.length} 个分块）`
+        ? `启动增量摸底 Agent（已建档 ${options.currentProfile?.concepts.length ?? 0} 个知识点，待探索 ${uncoveredSections.length}/${options.chunks.length} 个分块${targetQuestionCount ? '' : '，由 Agent 智能决定题量'}）`
         : options.mode === 'diagnostic'
-          ? `无历史记忆档案，启动首次摸底诊断 Agent（目标 ${options.questionCount} 题，知识库共 ${options.chunks.length} 个分块）`
-          : `已读取记忆档案（综合掌握度 ${Math.round(options.currentProfile?.overallMastery ?? 0)}%），模型：${options.target.model}`,
+          ? targetQuestionCount
+            ? `无历史记忆档案，启动首次摸底诊断 Agent（目标 ${targetQuestionCount} 题，知识库共 ${options.chunks.length} 个分块）`
+            : `启动智能摸底诊断 Agent（知识库共 ${options.chunks.length} 个分块、约 ${totalKnowledgeChars} 字，由 Agent 智能决定题量）`
+          : targetQuestionCount
+            ? `已读取记忆档案（综合掌握度 ${Math.round(options.currentProfile?.overallMastery ?? 0)}%），模型：${options.target.model}`
+            : `已读取记忆档案（综合掌握度 ${Math.round(options.currentProfile?.overallMastery ?? 0)}%），由 Agent 智能规划题量，模型：${options.target.model}`,
       items: isIncrementalDiagnostic
         ? uncoveredSections.slice(0, 5).map((u) => `待摸底分块 [${u.idx}]：${u.title}`)
         : weakConcepts.slice(0, 5).map((c) => `关注薄弱点：${c.name} (${Math.round(c.mastery)}%)`),
@@ -1223,14 +1380,14 @@ export async function runQuizAgent(options: {
       step: 'agent_exploring',
       title: 'Agent 自主检索与阅读资料',
       status: 'running',
-      detail: '等待 Agent 调用知识库工具...',
+      detail: '等待 Agent 调用知识库与历史习题工具...',
       updatedAt: ts0,
     },
     {
       step: 'agent_drafting',
       title: 'Agent 调用工具逐题生成题目',
       status: 'pending',
-      detail: `目标 ${options.questionCount} 题`,
+      detail: targetQuestionCount ? `目标 ${targetQuestionCount} 题` : '等待 Agent 智能规划目标题数...',
       updatedAt: ts0,
     },
     {
@@ -1254,6 +1411,28 @@ export async function runQuizAgent(options: {
 
   const tools: AgentToolDefinition[] = [
     ...buildKnowledgeTools(),
+    buildExistingQuizQuestionsTool(),
+    {
+      name: 'plan_quiz',
+      description:
+        '在浏览知识库目录（分块数与字数总量）与历史已做习题后，由 Agent 自主确定本次测验的目标题数（3~25 题）与规划理由。',
+      parameters: {
+        type: 'object',
+        properties: {
+          plannedCount: {
+            type: 'integer',
+            minimum: minAllowedQuestions,
+            maximum: maxAllowedQuestions,
+            description: '结合知识库总量、章节复杂度与待评估范围决定的目标出题数（3~25 题）',
+          },
+          rationale: {
+            type: 'string',
+            description: '一句话说明题量决策依据与拟重点考察的知识范围',
+          },
+        },
+        required: ['plannedCount', 'rationale'],
+      },
+    },
     {
       name: 'add_quiz_question',
       description: '向当前测验添加一道结构化题目（每次调用添加 1 道题，严格校验字段）。',
@@ -1320,19 +1499,50 @@ export async function runQuizAgent(options: {
         .join('、')}`
     : '当前尚无记忆档案。'
 
+  const attemptedCount = liveExistingQuestions.filter(
+    (q) =>
+      (q.isCorrect !== null && q.isCorrect !== undefined) ||
+      (typeof q.userAnswer === 'string' && q.userAnswer.trim().length > 0)
+  ).length
+
+  const existingQuestionsDigest =
+    liveExistingQuestions.length > 0
+      ? `\n历史已出/已做习题（共 ${liveExistingQuestions.length} 题，其中已作答 ${attemptedCount} 题；出题时必须避开原题或换用全新角度，避免重复）：\n${liveExistingQuestions
+          .slice(0, 25)
+          .map((q, idx) => {
+            const statusTag =
+              q.isCorrect === true ? '已答对' : q.isCorrect === false ? '已答错' : q.userAnswer?.trim() ? '已作答' : '已出未交卷'
+            const cleanPrompt = q.prompt.replace(/\s+/g, ' ').slice(0, 90)
+            return `${idx + 1}. [${q.conceptName}][${statusTag}][${q.questionType}] ${cleanPrompt}${q.prompt.length > 90 ? '...' : ''}`
+          })
+          .join('\n')}${liveExistingQuestions.length > 25 ? `\n（其余 ${liveExistingQuestions.length - 25} 题请通过 search_existing_questions 工具按知识点或关键词检索核对）` : ''}`
+      : '\n历史已出/已做习题：暂无历史题目。'
+
   const avoidLine =
     isIncrementalDiagnostic && coveredConceptNames.length > 0
       ? `\n已考过的知识点列表（请优先避开并挖掘新概念）：${coveredConceptNames.slice(0, 50).join('、')}`
       : ''
+
+  const countInstruction = targetQuestionCount
+    ? `每构思好一道题，就调用 add_quiz_question 工具写入题库，直到达到目标题数 ${targetQuestionCount} 题。`
+    : `在调用 list_knowledge_sections 掌握资料体量（分块数、总字数、未摸底分块数与核心概念密度）及核对历史习题后，**务必先调用 plan_quiz 自主规划最合理的目标题数（3~25 题）**：
+   - 资料较少/单篇短笔记（1~3 块、约 3000 字以内）：建议 3~5 题，精准覆盖即可，不要凑题重复；
+   - 中等知识量（4~10 块、3000~12000 字）：建议 6~10 题；
+   - 资料较丰富（11~25 块、12000~30000 字）：建议 10~16 题；
+   - 大型知识库（25 块以上）：建议 15~25 题（增量摸底可结合待摸底分块数量合理规划）。
+   随后按规划题数逐题调用 add_quiz_question 写入题库。`
 
   const messages: AgentChatMessage[] = [
     {
       role: 'system',
       content: `你是 QCard 的自主出题 Agent。你必须通过调用工具完成任务，绝对不要直接在回复里输出 JSON 文本！
 工作流程：
-1. 先调用 list_knowledge_sections 了解资料全貌，再按需调用 read_knowledge_chunks 或 search_knowledge 阅读相关内容（不要凭空编造）。
-2. 每构思好一道题，就调用 add_quiz_question 工具写入题库，直到达到目标题数 ${options.questionCount} 题。
+1. 先调用 list_knowledge_sections 了解资料全貌；若项目已有历史习题，请结合下方摘要并按需调用 search_existing_questions 核对已经做过的习题，再调用 read_knowledge_chunks 或 search_knowledge 阅读相关资料内容（不要凭空编造）。
+2. ${countInstruction}
 3. 全部出完后调用 finish_quiz 工具结束任务。
+防重复规范：
+- 出题前必须对照「历史已出/已做习题」与 search_existing_questions 的结果，**严禁重复出相同题干、相同选项或仅改换表述/数字的同类原题**。
+- 即使在薄弱项强化或综合练习中再次考查同一知识点，也必须更换设问角度、应用场景、题型或考查尚未测试过的细节。
 题干纯净度规范：
 - 题干（prompt）只描述问题本身与必要已知条件，**绝对不要**在 prompt 中夹带“提示：...”、步骤口诀或解题引导（例如不要写“最高位照抄，其余各位异或”或“先提取公因子再化简”）。
 - 每道题必须把思路引导单独写进 **hint** 字段，供用户在卡壳时手动点击按钮弹窗查看。
@@ -1342,28 +1552,35 @@ export async function runQuizAgent(options: {
       role: 'user',
       content: `项目：${options.projectTitle}
 策略：${modePrompt}
-${options.focusTopic ? `指定考核主题：${options.focusTopic}\n` : ''}目标题数：${options.questionCount} 题
-${profileSummaryLine}${avoidLine}
+${options.focusTopic ? `指定考核主题：${options.focusTopic}\n` : ''}知识库总量：共 ${options.chunks.length} 个知识分块，合计约 ${totalKnowledgeChars} 字${isIncrementalDiagnostic ? `（其中待摸底 ${uncoveredSections.length} 个分块）` : ''}
+目标题数：${targetQuestionCount ? `${targetQuestionCount} 题` : '由 Agent 根据知识总量智能决定（3~25 题，请先调用 plan_quiz 确定）'}
+${profileSummaryLine}${avoidLine}${existingQuestionsDigest}
 
-请开始调用工具查看资料并逐题出题。`,
+请开始调用工具查看资料与历史习题并逐题出题。`,
     },
   ]
 
   const addedQuestions: GeneratedQuestionRecord[] = []
+  const existingPromptKeys = new Set(
+    liveExistingQuestions.map((q) => normalizeQuizPromptKey(q.prompt)).filter(Boolean)
+  )
   const exploreLogs: string[] = []
   let lastReadChunkIndices: number[] = []
   let quizSummary = ''
   let finished = false
   let nudged = false
-  const maxTurns = Math.max(12, options.questionCount + 8)
 
-  for (let turn = 0; turn < maxTurns && !finished; turn++) {
+  for (
+    let turn = 0;
+    turn < (targetQuestionCount ? Math.max(12, targetQuestionCount + 10) : 36) && !finished;
+    turn++
+  ) {
     const turnResult = await stepExec.do(`quiz-agent-turn-${turn}`, async () =>
       runner.runTurn(options.target, messages, tools, options.cfAiBinding)
     )
 
     if (turnResult.toolCalls.length === 0) {
-      if (addedQuestions.length >= Math.min(1, options.questionCount)) {
+      if (addedQuestions.length >= 1) {
         finished = true
         quizSummary = turnResult.assistantText || `已完成 ${addedQuestions.length} 道题目`
         break
@@ -1373,7 +1590,8 @@ ${profileSummaryLine}${avoidLine}
         messages.push({ role: 'assistant', content: turnResult.assistantText || '...' })
         messages.push({
           role: 'user',
-          content: '请不要直接回复文字，请立即调用 list_knowledge_sections / read_knowledge_chunks / add_quiz_question 工具来完成出题。',
+          content:
+            '请不要直接回复文字，请立即调用 list_knowledge_sections / search_existing_questions / read_knowledge_chunks / plan_quiz / add_quiz_question 工具来完成出题。',
         })
         continue
       }
@@ -1397,6 +1615,48 @@ ${profileSummaryLine}${avoidLine}
         continue
       }
 
+      const eqRes = executeExistingQuizQuestionTool(tc.name, tc.arguments, liveExistingQuestions)
+      if (eqRes.handled) {
+        if (eqRes.logSummary) exploreLogs.push(eqRes.logSummary)
+        toolOutputs.push({ id: tc.id, name: tc.name, output: eqRes.resultText })
+        continue
+      }
+
+      if (tc.name === 'plan_quiz') {
+        const parsed = PlanQuizArgsSchema.safeParse(tc.arguments)
+        if (!parsed.success) {
+          toolOutputs.push({
+            id: tc.id,
+            name: tc.name,
+            output: JSON.stringify({ ok: false, error: parsed.error.message }),
+          })
+          continue
+        }
+        targetQuestionCount = Math.max(
+          minAllowedQuestions,
+          Math.min(maxAllowedQuestions, parsed.data.plannedCount)
+        )
+        quizPlanRationale = parsed.data.rationale.trim()
+        await options.onPlanDecided?.(targetQuestionCount, quizPlanRationale)
+        await patchLog('agent_planning', {
+          status: 'done',
+          detail: `${isIncrementalDiagnostic ? '增量摸底' : '智能'}规划 ${targetQuestionCount} 题${quizPlanRationale ? `：${quizPlanRationale}` : ''}`,
+        })
+        await patchLog('agent_drafting', {
+          status: addedQuestions.length > 0 ? 'running' : 'pending',
+          detail:
+            addedQuestions.length > 0
+              ? `已通过 add_quiz_question 生成 ${addedQuestions.length} / ${targetQuestionCount} 题（模型：${options.target.model}）`
+              : `目标 ${targetQuestionCount} 题`,
+        })
+        toolOutputs.push({
+          id: tc.id,
+          name: tc.name,
+          output: JSON.stringify({ ok: true, plannedCount: targetQuestionCount }),
+        })
+        continue
+      }
+
       if (tc.name === 'add_quiz_question') {
         const parsed = AddQuestionArgsSchema.safeParse(tc.arguments)
         if (!parsed.success) {
@@ -1409,6 +1669,11 @@ ${profileSummaryLine}${avoidLine}
         }
 
         const q = parsed.data
+        const promptKey = normalizeQuizPromptKey(q.prompt)
+        const isDuplicatePrompt = Boolean(promptKey && existingPromptKeys.has(promptKey))
+        if (promptKey) {
+          existingPromptKeys.add(promptKey)
+        }
         const sourceIndices =
           q.sourceChunkIndices && q.sourceChunkIndices.length > 0
             ? q.sourceChunkIndices.filter((idx) => idx >= 0 && idx < options.chunks.length)
@@ -1433,14 +1698,28 @@ ${profileSummaryLine}${avoidLine}
         }
         const orderIndex = addedQuestions.length
         addedQuestions.push(record)
+        liveExistingQuestions.unshift({
+          id: `draft-${orderIndex}`,
+          conceptName: record.conceptName,
+          questionType: record.questionType,
+          prompt: record.prompt,
+          isCorrect: null,
+          userAnswer: null,
+          sessionMode: options.mode,
+        })
         await options.onQuestionAdded?.(record, orderIndex)
+        const remaining =
+          targetQuestionCount !== undefined ? Math.max(0, targetQuestionCount - addedQuestions.length) : undefined
         toolOutputs.push({
           id: tc.id,
           name: tc.name,
           output: JSON.stringify({
             ok: true,
             addedCount: addedQuestions.length,
-            remaining: Math.max(0, options.questionCount - addedQuestions.length),
+            ...(remaining !== undefined ? { remaining } : {}),
+            ...(isDuplicatePrompt
+              ? { duplicateWarning: '检测到本题干与历史或本场已有题目高度相似，后续题目请务必采用不同设问角度。' }
+              : {}),
           }),
         })
         continue
@@ -1474,7 +1753,7 @@ ${profileSummaryLine}${avoidLine}
       status: addedQuestions.length > 0 ? 'done' : 'running',
       detail:
         exploreLogs.length > 0
-          ? `已执行 ${exploreLogs.length} 次资料检索与阅读`
+          ? `已执行 ${exploreLogs.length} 次资料与历史习题检索`
           : turnResult.reasoningSnippet || 'Agent 正在定位知识库章节...',
       items: exploreLogs.slice(-6),
     })
@@ -1482,7 +1761,9 @@ ${profileSummaryLine}${avoidLine}
     if (addedQuestions.length > 0) {
       await patchLog('agent_drafting', {
         status: finished ? 'done' : 'running',
-        detail: `已通过 add_quiz_question 生成 ${addedQuestions.length} / ${options.questionCount} 题（模型：${options.target.model}）`,
+        detail: targetQuestionCount
+          ? `已通过 add_quiz_question 生成 ${addedQuestions.length} / ${targetQuestionCount} 题（模型：${options.target.model}）`
+          : `已通过 add_quiz_question 生成 ${addedQuestions.length} 题（模型：${options.target.model}）`,
         items: addedQuestions.map((q, idx) => `第 ${idx + 1} 题 · ${q.conceptName}`),
       })
     }

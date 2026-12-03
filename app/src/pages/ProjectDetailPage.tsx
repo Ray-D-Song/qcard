@@ -133,7 +133,7 @@ export function ProjectDetailPage() {
   const [evaluatingCoverage, setEvaluatingCoverage] = useState(false);
   const [exportingApkg, setExportingApkg] = useState(false);
 
-  const [quizCount, setQuizCount] = useState(6);
+  const [quizCount, setQuizCount] = useState<number | 'auto'>('auto');
   const [quizMode, setQuizMode] = useState<'diagnostic' | 'weak_focus' | 'practice'>('practice');
   const [focusTopic, setFocusTopic] = useState('');
   const [cardsSubView, setCardsSubView] = useState<'list' | 'history'>('list');
@@ -273,7 +273,7 @@ export function ProjectDetailPage() {
       const effectiveMode = !profile ? 'diagnostic' : (overrideMode ?? quizMode);
       const res = await api.createQuiz(projectId, {
         mode: effectiveMode,
-        questionCount: quizCount,
+        ...(typeof quizCount === 'number' ? { questionCount: quizCount } : {}),
         focusTopic: focusTopic.trim() || undefined,
       });
       invalidateCached(cacheKey);
@@ -570,18 +570,22 @@ export function ProjectDetailPage() {
                       <View className="flex-row items-center gap-1.5">
                         <BrainCircuit size={16} color="#ffffff" />
                         <Text className="text-xs font-semibold text-primary-foreground">
-                          {generatingQuiz ? 'AI 正在结合资料出题...' : `开始首次摸底 (${quizCount} 题)`}
+                          {generatingQuiz
+                            ? 'AI 正在结合资料出题...'
+                            : quizCount === 'auto'
+                              ? '开始首次摸底 (AI 智能题量)'
+                              : `开始首次摸底 (${quizCount} 题)`}
                         </Text>
                       </View>
                     </Button>
-                    {[4, 6, 8].map((n) => (
+                    {(['auto', 4, 6, 8] as const).map((n) => (
                       <Button
-                        key={n}
+                        key={String(n)}
                         size="sm"
                         variant={quizCount === n ? 'default' : 'outline'}
                         onPress={() => setQuizCount(n)}
                       >
-                        {`${n} 题`}
+                        {n === 'auto' ? 'AI 智能' : `${n} 题`}
                       </Button>
                     ))}
                   </CardContent>
@@ -797,16 +801,16 @@ export function ProjectDetailPage() {
                     ))}
                   </View>
 
-                  <View className="flex-row items-center gap-2">
+                  <View className="flex-row flex-wrap items-center gap-2">
                     <Text className="text-xs text-muted-foreground">题量：</Text>
-                    {[3, 6, 10].map((n) => (
+                    {(['auto', 3, 6, 10] as const).map((n) => (
                       <Button
-                        key={n}
+                        key={String(n)}
                         size="sm"
                         variant={quizCount === n ? 'default' : 'outline'}
                         onPress={() => setQuizCount(n)}
                       >
-                        {`${n} 题`}
+                        {n === 'auto' ? 'AI 智能' : `${n} 题`}
                       </Button>
                     ))}
                   </View>
@@ -825,7 +829,9 @@ export function ProjectDetailPage() {
                       ? '正在出题中...'
                       : documents.length === 0
                         ? '请先在资料库上传学习资料'
-                        : `生成并开始测验 (${quizCount} 题)`}
+                        : quizCount === 'auto'
+                          ? '生成并开始测验 (AI 智能题量)'
+                          : `生成并开始测验 (${quizCount} 题)`}
                   </Button>
                 </CardContent>
               </Card>
@@ -863,8 +869,10 @@ export function ProjectDetailPage() {
                                         : '作答中'}
                               </Badge>
                               <Text className="text-xs text-muted-foreground">
-                                {q.questionCount} 题 ·{' '}
-                                {new Date(q.createdAt).toLocaleString('zh-CN')}
+                                {q.status === 'generating' && q.questionCount === 0
+                                  ? 'AI 规划题量中'
+                                  : `${q.questionCount} 题`}{' '}
+                                · {new Date(q.createdAt).toLocaleString('zh-CN')}
                               </Text>
                             </View>
                             {Boolean(q.aiFeedback) && (

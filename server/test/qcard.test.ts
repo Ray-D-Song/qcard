@@ -3714,4 +3714,318 @@ describe('QCard POC End-to-End', () => {
     expect(preview.filename).toBe('泰勒展开与余项.md')
     expect(preview.markdownContent).toContain('$f(x) = \\sin x$')
   })
+
+  it('supports agent-decided quiz questionCount based on knowledge volume and exposes attempted history to avoid duplicates', async () => {
+    let seenUserPromptRound1 = ''
+    let seenUserPromptRound2 = ''
+    let seenExistingToolOutput = ''
+    let seenDuplicateWarning = ''
+    let quizSessionNum = 0
+
+    const smartRunner: AiToolRunner = {
+      async runTurn(_target, messages) {
+        const sys = contentToString(messages[0]?.content as string | AgentContentPart[] | undefined)
+        const last = messages[messages.length - 1]
+
+        if (sys.includes('自主出题 Agent')) {
+          if (last?.role === 'user') {
+            quizSessionNum += 1
+            const userPrompt = contentToString(last.content as string | AgentContentPart[] | undefined)
+            if (quizSessionNum === 1) seenUserPromptRound1 = userPrompt
+            else seenUserPromptRound2 = userPrompt
+            return {
+              assistantText: '',
+              reasoningSnippet: '浏览知识库目录',
+              toolCalls: [{ id: `tc-ls-${quizSessionNum}`, name: 'list_knowledge_sections', arguments: {} }],
+            }
+          }
+          if (last?.role === 'tool' && last.name === 'list_knowledge_sections') {
+            return {
+              assistantText: '',
+              reasoningSnippet: '核对历史已做习题',
+              toolCalls: [
+                {
+                  id: `tc-ex-${quizSessionNum}`,
+                  name: 'search_existing_questions',
+                  arguments: { onlyAttempted: quizSessionNum > 1 },
+                },
+              ],
+            }
+          }
+          if (last?.role === 'tool' && last.name === 'search_existing_questions') {
+            if (quizSessionNum > 1) seenExistingToolOutput = contentToString(last.content as string)
+            return {
+              assistantText: '',
+              reasoningSnippet: '规划本次出题数量',
+              toolCalls: [
+                {
+                  id: `tc-plan-${quizSessionNum}`,
+                  name: 'plan_quiz',
+                  arguments: {
+                    plannedCount: quizSessionNum === 1 ? 3 : 3,
+                    rationale:
+                      quizSessionNum === 1
+                        ? '资料含 2 个核心章节，规划 3 题完成首轮摸底'
+                        : '避开历史原题并规划 3 道变式强化题',
+                  },
+                },
+              ],
+            }
+          }
+          if (last?.role === 'tool' && last.name === 'plan_quiz') {
+            return {
+              assistantText: '',
+              reasoningSnippet: '读取原文',
+              toolCalls: [{ id: `tc-read-${quizSessionNum}`, name: 'read_knowledge_chunks', arguments: { indices: [0, 1] } }],
+            }
+          }
+          if (last?.role === 'tool' && last.name === 'read_knowledge_chunks') {
+            if (quizSessionNum === 1) {
+              return {
+                assistantText: '',
+                reasoningSnippet: '生成首次摸底 3 题',
+                toolCalls: [
+                  {
+                    id: 'q1-1',
+                    name: 'add_quiz_question',
+                    arguments: {
+                      conceptName: '触发器特征方程',
+                      questionType: 'boolean',
+                      prompt: 'JK 触发器在 J=1, K=1 时下一个状态为原状态的翻转。',
+                      hint: '回忆 JK 触发器特性表',
+                      options: ['正确', '错误'],
+                      correctAnswer: '正确',
+                      explanation: 'Q^{n+1} = JQ̄ + K̄Q。',
+                    },
+                  },
+                  {
+                    id: 'q1-2',
+                    name: 'add_quiz_question',
+                    arguments: {
+                      conceptName: '锁存器与触发器区别',
+                      questionType: 'mcq',
+                      prompt: '边沿触发器相对于电平触发锁存器的主要优势是什么？',
+                      hint: '考虑抗干扰与空翻问题',
+                      options: ['消除空翻并只在时钟边沿采样', '不需要时钟信号', '静态功耗为零', '只能存储多位数据'],
+                      correctAnswer: '消除空翻并只在时钟边沿采样',
+                      explanation: '边沿触发仅在时钟跳变瞬间采样输入。',
+                    },
+                  },
+                  {
+                    id: 'q1-3',
+                    name: 'add_quiz_question',
+                    arguments: {
+                      conceptName: 'D 触发器',
+                      questionType: 'boolean',
+                      prompt: 'D 触发器具有置 0 和置 1 的功能，不存在约束条件。',
+                      hint: '比较 D 触发器与 RS 触发器',
+                      options: ['正确', '错误'],
+                      correctAnswer: '正确',
+                      explanation: 'D 触发器无输入约束。',
+                    },
+                  },
+                ],
+              }
+            }
+            // Round 2: intentionally test duplicateWarning on first question, plus 2 fresh questions
+            return {
+              assistantText: '',
+              reasoningSnippet: '生成强化题',
+              toolCalls: [
+                {
+                  id: 'q2-dup',
+                  name: 'add_quiz_question',
+                  arguments: {
+                    conceptName: '触发器特征方程',
+                    questionType: 'boolean',
+                    prompt: 'JK 触发器在 J=1, K=1 时下一个状态为原状态的翻转。',
+                    hint: '检查 JK 翻转',
+                    options: ['正确', '错误'],
+                    correctAnswer: '正确',
+                    explanation: '重复测试用',
+                  },
+                },
+                {
+                  id: 'q2-new1',
+                  name: 'add_quiz_question',
+                  arguments: {
+                    conceptName: '触发器特征方程',
+                    questionType: 'short_answer',
+                    prompt: '已知 JK 触发器当前状态 Q=1，若希望下一拍保持不变且不置零，可输入哪两组 (J, K)？',
+                    hint: '分别考虑保持与置 1 两种方式',
+                    options: [],
+                    correctAnswer: '(0,0) 保持 或 (1,0) 置 1',
+                    explanation: '根据 JK 特征表推导。',
+                  },
+                },
+                {
+                  id: 'q2-new2',
+                  name: 'add_quiz_question',
+                  arguments: {
+                    conceptName: '建立时间与保持时间',
+                    questionType: 'mcq',
+                    prompt: '数字电路中触发器的建立时间 t_su 是指什么？',
+                    hint: '时钟有效边沿之前输入需保持稳定的时间',
+                    options: [
+                      '时钟边沿到来前输入数据必须保持稳定的最短时间',
+                      '时钟边沿之后输出变化所需延迟',
+                      '电源上电初始化时间',
+                      '清零信号脉冲最小宽度',
+                    ],
+                    correctAnswer: '时钟边沿到来前输入数据必须保持稳定的最短时间',
+                    explanation: '建立时间要求数据提前稳定。',
+                  },
+                },
+              ],
+            }
+          }
+          if (last?.role === 'tool' && last.name === 'add_quiz_question') {
+            for (const m of messages) {
+              if (m.role === 'tool' && m.name === 'add_quiz_question') {
+                const out = contentToString(m.content as string)
+                if (out.includes('duplicateWarning')) seenDuplicateWarning = out
+              }
+            }
+            return {
+              assistantText: '',
+              reasoningSnippet: '结束出题',
+              toolCalls: [{ id: `tc-fin-${quizSessionNum}`, name: 'finish_quiz', arguments: { summary: '完成出题' } }],
+            }
+          }
+          return {
+            assistantText: '',
+            reasoningSnippet: '结束出题',
+            toolCalls: [{ id: `tc-fin2-${quizSessionNum}`, name: 'finish_quiz', arguments: { summary: '完成出题' } }],
+          }
+        }
+
+        // Grade agent
+        if (sys.includes('批改与记忆档案更新 Agent')) {
+          const allTools = messages.filter((m) => m.role === 'tool')
+          if (allTools.length === 0) {
+            return {
+              assistantText: '',
+              reasoningSnippet: '批量批改',
+              toolCalls: [
+                { id: 'g-1', name: 'submit_question_grade', arguments: { orderIndex: 0, isCorrect: false, gradingNote: '需巩固翻转条件' } },
+                { id: 'g-2', name: 'submit_question_grade', arguments: { orderIndex: 1, isCorrect: true, gradingNote: '正确' } },
+                { id: 'g-3', name: 'submit_question_grade', arguments: { orderIndex: 2, isCorrect: true, gradingNote: '正确' } },
+              ],
+            }
+          }
+          return {
+            assistantText: '',
+            reasoningSnippet: '生成档案',
+            toolCalls: [
+              {
+                id: 'g-prof',
+                name: 'commit_memory_profile',
+                arguments: {
+                  overallMastery: 70,
+                  summary: '已完成首次摸底，触发器特征方程待加强',
+                  diagnosticCoverage: 85,
+                  coverageNote: '已覆盖触发器核心章节',
+                  concepts: [
+                    { name: '触发器特征方程', mastery: 35, status: 'weak', description: 'JK 翻转条件', misconceptions: ['J=K=1 易混'] },
+                    { name: '锁存器与触发器区别', mastery: 85, status: 'mastered', description: '边沿采样', misconceptions: [] },
+                  ],
+                },
+              },
+            ],
+          }
+        }
+
+        return { assistantText: 'ok', reasoningSnippet: '', toolCalls: [] }
+      },
+    }
+
+    const deps = createNodeDeps({ inMemory: true, jwtSecret: 'test-secret' })
+    const app = createApp(deps, { aiRunner: smartRunner })
+
+    const reg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'smartquiz@example.com', name: 'SmartUser', password: 'password123' }),
+    })
+    const cookie = extractCookie(reg)
+
+    const projRes = await app.request('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: '数字逻辑' }),
+    })
+    const { project } = (await projRes.json()) as { project: { id: string } }
+
+    const mdRes = await app.request(`/api/projects/${project.id}/documents/markdown`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        filename: '时序逻辑.md',
+        markdownContent:
+          '# 触发器特征方程\nJK 触发器在 J=1, K=1 时发生翻转。\n\n# 建立与保持时间\n边沿触发器需要满足建立时间与保持时间约束。',
+      }),
+    })
+    expect(mdRes.status).toBe(201)
+
+    // 1. Omit questionCount -> smart planning by Agent
+    const q1Res = await app.request(`/api/projects/${project.id}/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ mode: 'diagnostic' }),
+    })
+    expect(q1Res.status).toBe(202)
+    const q1Created = (await q1Res.json()) as { session: { id: string; questionCount: number } }
+    expect(q1Created.session.questionCount).toBe(0)
+
+    const q1Data = await waitForQuizReady(app, q1Created.session.id, cookie)
+    expect(q1Data.session.questionCount).toBe(3)
+    expect(q1Data.questions).toHaveLength(3)
+    expect(seenUserPromptRound1).toContain('由 Agent 根据知识总量智能决定')
+    expect(
+      (q1Data.session.generationLogs as Array<{ step: string; detail?: string }>).some(
+        (l) => l.step === 'agent_planning' && l.detail?.includes('规划 3 题')
+      )
+    ).toBe(true)
+
+    // Submit quiz 1 so answers + isCorrect are persisted
+    const sub1Res = await app.request(`/api/quizzes/${q1Data.session.id}/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        answers: [
+          { questionId: q1Data.questions[0]!.id, userAnswer: '错误' },
+          { questionId: q1Data.questions[1]!.id, userAnswer: '消除空翻并只在时钟边沿采样' },
+          { questionId: q1Data.questions[2]!.id, userAnswer: '正确' },
+        ],
+      }),
+    })
+    expect(sub1Res.status).toBe(202)
+    await waitForQuizStatus(app, q1Data.session.id, cookie, 'grading')
+
+    // 2. Subsequent quiz -> Agent sees attempted questions in prompt + search_existing_questions tool
+    const q2Res = await app.request(`/api/projects/${project.id}/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ mode: 'weak_focus' }),
+    })
+    expect(q2Res.status).toBe(202)
+    const q2Created = (await q2Res.json()) as { session: { id: string } }
+    const q2Data = await waitForQuizReady(app, q2Created.session.id, cookie)
+    expect(q2Data.questions).toHaveLength(3)
+
+    expect(seenUserPromptRound2).toContain('历史已出/已做习题（共 3 题，其中已作答 3 题')
+    expect(seenUserPromptRound2).toContain('JK 触发器在 J=1, K=1 时下一个状态为原状态的翻转')
+    expect(seenUserPromptRound2).toContain('[已答错]')
+    expect(seenUserPromptRound2).toContain('[已答对]')
+
+    const toolJson = JSON.parse(seenExistingToolOutput) as {
+      totalQuestionsInProject: number
+      attemptedCount: number
+      questions: Array<{ prompt: string; isCorrect?: boolean }>
+    }
+    expect(toolJson.totalQuestionsInProject).toBe(3)
+    expect(toolJson.attemptedCount).toBe(3)
+    expect(toolJson.questions.some((q) => q.prompt.includes('JK 触发器') && q.isCorrect === false)).toBe(true)
+    expect(seenDuplicateWarning).toContain('duplicateWarning')
+  })
 })
