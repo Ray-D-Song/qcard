@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { useColorScheme } from '~/hooks/useColorScheme';
+import { SlideSheetContext } from '~/components/ui/keyboard-avoiding';
 import { NAV_THEME } from '~/lib/constants';
 
 interface DockedSidePanelProps {
@@ -160,9 +161,11 @@ export function SlideSheetModal({
         presentationStyle="pageSheet"
         onRequestClose={onRequestClose}
       >
-        <View className="flex-1 bg-background" style={contentStyle}>
-          {children}
-        </View>
+        <SlideSheetContext.Provider value>
+          <View className="flex-1 bg-background" style={contentStyle}>
+            {children}
+          </View>
+        </SlideSheetContext.Provider>
       </Modal>
     );
   }

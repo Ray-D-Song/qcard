@@ -39,6 +39,7 @@ import { QuestionFollowUpChat } from '~/components/FollowUpChat';
 import { MaterialUploader } from '~/components/MaterialUploader';
 import { RichContent } from '~/components/RichContent';
 import { SlideSheetModal } from '~/components/ui/animated-panels';
+import { KeyboardAvoidingContainer } from '~/components/ui/keyboard-avoiding';
 import { Badge, type BadgeVariant } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '~/components/ui/card';
@@ -384,14 +385,17 @@ export function ProjectDetailPage() {
 
   return (
     <View className="flex-1 bg-background flex-row">
-      <ScrollView
-        className="flex-1"
-        contentContainerStyle={{
-          paddingTop: topPadding,
-          paddingBottom: Math.max(insets.bottom + 24, 36),
-          paddingHorizontal: 16,
-        }}
-      >
+      <KeyboardAvoidingContainer className="flex-1 min-w-0">
+        <ScrollView
+          className="flex-1"
+          contentContainerStyle={{
+            paddingTop: topPadding,
+            paddingBottom: Math.max(insets.bottom + 24, 36),
+            paddingHorizontal: 16,
+          }}
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+        >
         <View className="w-full max-w-5xl self-center gap-5">
           {/* Header with Back Button */}
           <View className="gap-3">
@@ -1090,6 +1094,7 @@ export function ProjectDetailPage() {
           </Tabs>
         </View>
       </ScrollView>
+      </KeyboardAvoidingContainer>
 
       {/* Document Preview + Selection-to-Card Modal */}
       <DocumentPreviewModal

@@ -96,7 +96,7 @@ function DialogContent({
       onRequestClose={() => onOpenChange(false)}
     >
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'web' ? undefined : 'padding'}
         className="flex-1 justify-center items-center p-4"
       >
         <Animated.View

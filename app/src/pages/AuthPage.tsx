@@ -109,7 +109,7 @@ export function AuthPage() {
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={Platform.OS === 'web' ? undefined : 'padding'}
       className="flex-1 bg-background"
     >
       <ScrollView

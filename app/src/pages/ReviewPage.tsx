@@ -34,6 +34,7 @@ import { CardFollowUpChat } from '~/components/FollowUpChat';
 import { QuestionImageUploader } from '~/components/QuestionImageUploader';
 import { RichContent } from '~/components/RichContent';
 import { DockedSidePanel, SlideSheetModal } from '~/components/ui/animated-panels';
+import { KeyboardAvoidingContainer, useKeyboardShow } from '~/components/ui/keyboard-avoiding';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '~/components/ui/card';
@@ -107,6 +108,27 @@ export function ReviewPage() {
   const [evaluating, setEvaluating] = useState(false);
   const [evaluation, setEvaluation] = useState<CardAnswerEvaluationResult | null>(null);
   const [evalError, setEvalError] = useState('');
+
+  const reviewScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const answerCardYRef = useRef(0);
+  const answerFocusedRef = useRef(false);
+  const topPadding = Platform.OS === 'web' ? 24 : Math.max(insets.top + 12, 20);
+
+  const scrollAnswerCardIntoView = useCallback(() => {
+    if (Platform.OS === 'web') return;
+    requestAnimationFrame(() => {
+      reviewScrollRef.current?.scrollTo({
+        y: Math.max(0, topPadding + answerCardYRef.current - 12),
+        animated: true,
+      });
+    });
+  }, [topPadding]);
+
+  useKeyboardShow(() => {
+    if (answerFocusedRef.current) {
+      scrollAnswerCardIntoView();
+    }
+  });
 
   useEffect(() => {
     const hydratePrefs = async () => {
@@ -380,18 +402,20 @@ export function ReviewPage() {
 
   const activeProject = projectId ? projects.find((p) => p.id === projectId) : undefined;
   const currentCardProject = current ? projects.find((p) => p.id === current.projectId) : undefined;
-  const topPadding = Platform.OS === 'web' ? 24 : Math.max(insets.top + 12, 20);
 
   if (view === 'history') {
     return (
-      <ScrollView
-        className="flex-1 bg-background"
-        contentContainerStyle={{
-          paddingTop: topPadding,
-          paddingBottom: 32,
-          paddingHorizontal: 16,
-        }}
-      >
+      <KeyboardAvoidingContainer className="flex-1 bg-background">
+        <ScrollView
+          className="flex-1 bg-background"
+          contentContainerStyle={{
+            paddingTop: topPadding,
+            paddingBottom: 32,
+            paddingHorizontal: 16,
+          }}
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+        >
         <View className="w-full max-w-4xl self-center gap-4">
           <View className="flex-row flex-wrap items-center justify-between gap-2">
             <View className="flex-row items-center gap-2 flex-1">
@@ -417,6 +441,7 @@ export function ReviewPage() {
           />
         </View>
       </ScrollView>
+      </KeyboardAvoidingContainer>
     );
   }
 
@@ -731,17 +756,18 @@ export function ReviewPage() {
 
   return (
     <View className="flex-1 bg-background flex-row justify-center">
-      <ScrollView
-        className="flex-1"
-        contentContainerStyle={{
-          paddingTop: topPadding,
-          paddingBottom: 36,
-          paddingHorizontal: 16,
-        }}
-        automaticallyAdjustKeyboardInsets
-        keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="handled"
-      >
+      <KeyboardAvoidingContainer className="flex-1 min-w-0">
+        <ScrollView
+          ref={reviewScrollRef}
+          className="flex-1"
+          contentContainerStyle={{
+            paddingTop: topPadding,
+            paddingBottom: 36,
+            paddingHorizontal: 16,
+          }}
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+        >
         <View className="w-full max-w-xl self-center gap-4">
           {/* Context Top Bar */}
           <View className="flex-row flex-wrap items-center justify-between gap-2">
@@ -931,7 +957,12 @@ export function ReviewPage() {
 
           {/* AI Evaluation Input */}
           {mode === 'ai_eval' && !flipped && (
-            <Card className="border-primary/25">
+            <Card
+              className="border-primary/25"
+              onLayout={(e) => {
+                answerCardYRef.current = e.nativeEvent.layout.y;
+              }}
+            >
               <CardContent
                 className="p-4 gap-3"
                 {...(Platform.OS === 'web'
@@ -982,6 +1013,13 @@ export function ReviewPage() {
                     value={userAnswer}
                     editable={!evaluating}
                     onChangeText={setUserAnswer}
+                    onFocus={() => {
+                      answerFocusedRef.current = true;
+                      setTimeout(scrollAnswerCardIntoView, 120);
+                    }}
+                    onBlur={() => {
+                      answerFocusedRef.current = false;
+                    }}
                     placeholder="输入你回忆出的核心结论、公式或关键步骤..."
                   />
                 )}
@@ -1127,6 +1165,7 @@ export function ReviewPage() {
           )}
         </View>
       </ScrollView>
+      </KeyboardAvoidingContainer>
 
       {/* Desktop Docked Follow-up Chat */}
       <DockedSidePanel open={isWideSplit && desktopChatOpen} width={380}>

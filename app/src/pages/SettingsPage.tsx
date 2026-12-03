@@ -24,6 +24,7 @@ import {
 import { OpenAiCompatibleFields } from '~/components/OpenAiCompatibleFields';
 import { OtaUpdateSettingsCard } from '~/components/OtaUpdatePrompt';
 import { VisionCapabilityRow, useCfModelVision } from '~/components/VisionCapabilityRow';
+import { KeyboardAvoidingContainer } from '~/components/ui/keyboard-avoiding';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '~/components/ui/card';
@@ -131,17 +132,17 @@ export function SettingsPage() {
   };
 
   return (
-    <ScrollView
-      className="flex-1 bg-background"
-      contentContainerStyle={{
-        paddingTop: Platform.OS === 'web' ? 24 : Math.max(insets.top + 12, 20),
-        paddingBottom: 36,
-        paddingHorizontal: 16,
-      }}
-      automaticallyAdjustKeyboardInsets
-      keyboardDismissMode="interactive"
-      keyboardShouldPersistTaps="handled"
-    >
+    <KeyboardAvoidingContainer className="flex-1 bg-background">
+      <ScrollView
+        className="flex-1 bg-background"
+        contentContainerStyle={{
+          paddingTop: Platform.OS === 'web' ? 24 : Math.max(insets.top + 12, 20),
+          paddingBottom: 36,
+          paddingHorizontal: 16,
+        }}
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
+      >
       <View className="w-full max-w-2xl self-center gap-6">
         <Text className="text-2xl font-bold text-foreground tracking-tight">设置</Text>
 
@@ -455,5 +456,6 @@ export function SettingsPage() {
         </Button>
       </View>
     </ScrollView>
+    </KeyboardAvoidingContainer>
   );
 }

@@ -34,6 +34,7 @@ import { QuestionFollowUpChat } from '~/components/FollowUpChat';
 import { ImageLightbox } from '~/components/ImageLightbox';
 import { InlineCreatedCards } from '~/components/InlineCreatedCards';
 import { SlideSheetModal } from '~/components/ui/animated-panels';
+import { KeyboardAvoidingContainer, useKeyboardShow } from '~/components/ui/keyboard-avoiding';
 import { Button } from '~/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '~/components/ui/dialog';
 import { Text } from '~/components/ui/text';
@@ -528,6 +529,12 @@ export function ChatPage() {
   const lastMessage = messages[messages.length - 1];
   const lastErrorId = lastMessage?.status === 'failed' ? lastMessage.id : undefined;
 
+  useKeyboardShow(() => {
+    if (!activeQuestionHistory && messages.length > 0) {
+      requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
+    }
+  });
+
   return (
     <View
       className="flex-1 bg-background flex-row"
@@ -536,7 +543,7 @@ export function ChatPage() {
       }}
     >
       {/* Main Conversation Column */}
-      <View className="flex-1 min-w-0 flex-col">
+      <KeyboardAvoidingContainer className="flex-1 min-w-0 flex-col">
         {/* Narrow / Mobile Header Actions */}
         {!isWideDesktop && (
           <View className="px-4 py-2.5 border-b border-border bg-card flex-row items-center justify-between gap-2">
@@ -581,6 +588,8 @@ export function ChatPage() {
             <ScrollView
               ref={scrollRef}
               className="flex-1"
+              keyboardDismissMode="interactive"
+              keyboardShouldPersistTaps="handled"
               contentContainerStyle={{
                 padding: 16,
                 gap: 12,
@@ -701,7 +710,7 @@ export function ChatPage() {
             </View>
           </>
         )}
-      </View>
+      </KeyboardAvoidingContainer>
 
       {/* Desktop Right Thread Sidebar */}
       {isWideDesktop && (

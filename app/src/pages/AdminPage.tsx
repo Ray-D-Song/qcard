@@ -12,6 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowLeft, CheckCircle2, ShieldCheck, Users } from 'lucide-react-native';
 import { OpenAiCompatibleFields } from '~/components/OpenAiCompatibleFields';
 import { VisionCapabilityRow, useCfModelVision } from '~/components/VisionCapabilityRow';
+import { KeyboardAvoidingContainer } from '~/components/ui/keyboard-avoiding';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '~/components/ui/card';
@@ -181,14 +182,17 @@ export function AdminPage() {
   }
 
   return (
-    <ScrollView
-      className="flex-1 bg-background"
-      contentContainerStyle={{
-        paddingTop: Platform.OS === 'web' ? 24 : Math.max(insets.top + 12, 20),
-        paddingBottom: 36,
-        paddingHorizontal: 16,
-      }}
-    >
+    <KeyboardAvoidingContainer className="flex-1 bg-background">
+      <ScrollView
+        className="flex-1 bg-background"
+        contentContainerStyle={{
+          paddingTop: Platform.OS === 'web' ? 24 : Math.max(insets.top + 12, 20),
+          paddingBottom: 36,
+          paddingHorizontal: 16,
+        }}
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
+      >
       <View className="w-full max-w-3xl self-center gap-6">
         <View className="gap-2">
           <Pressable
@@ -386,5 +390,6 @@ export function AdminPage() {
         </Card>
       </View>
     </ScrollView>
+    </KeyboardAvoidingContainer>
   );
 }

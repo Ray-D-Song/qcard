@@ -33,6 +33,7 @@ import { ImageLightbox } from '~/components/ImageLightbox';
 import { QuestionImageUploader } from '~/components/QuestionImageUploader';
 import { RichContent } from '~/components/RichContent';
 import { DockedSidePanel, SlideSheetModal } from '~/components/ui/animated-panels';
+import { KeyboardAvoidingContainer } from '~/components/ui/keyboard-avoiding';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '~/components/ui/card';
@@ -414,17 +415,17 @@ export function QuizRunnerPage() {
 
   return (
     <View className="flex-1 bg-background flex-row justify-center">
-      <ScrollView
-        className="flex-1"
-        contentContainerStyle={{
-          paddingTop: topPadding,
-          paddingBottom: Math.max(insets.bottom + 32, 40),
-          paddingHorizontal: 16,
-        }}
-        automaticallyAdjustKeyboardInsets
-        keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="handled"
-      >
+      <KeyboardAvoidingContainer className="flex-1 min-w-0">
+        <ScrollView
+          className="flex-1"
+          contentContainerStyle={{
+            paddingTop: topPadding,
+            paddingBottom: Math.max(insets.bottom + 32, 40),
+            paddingHorizontal: 16,
+          }}
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+        >
         <View className="w-full max-w-2xl self-center gap-5">
           <View className="flex-row items-center justify-between gap-2">
             <Pressable
@@ -739,6 +740,7 @@ export function QuizRunnerPage() {
           )}
         </View>
       </ScrollView>
+      </KeyboardAvoidingContainer>
 
       {/* Desktop Split Follow-up Chat */}
       <DockedSidePanel open={isWideSplit && Boolean(activeChatQuestion)} width={400}>

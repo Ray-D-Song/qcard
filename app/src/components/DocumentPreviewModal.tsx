@@ -27,6 +27,7 @@ import { ImageLightbox } from '~/components/ImageLightbox';
 import { InlineCreatedCards } from '~/components/InlineCreatedCards';
 import { RichContent } from '~/components/RichContent';
 import { SlideSheetModal } from '~/components/ui/animated-panels';
+import { KeyboardAvoidingContainer, useKeyboardShow } from '~/components/ui/keyboard-avoiding';
 import { Badge } from '~/components/ui/badge';
 import { Text } from '~/components/ui/text';
 import { useWebSelectionTooltip } from '~/hooks/useWebSelectionTooltip';
@@ -473,6 +474,12 @@ export function DocumentPreviewModal({
     ? messages[messages.length - 1]?.id
     : undefined;
 
+  useKeyboardShow(() => {
+    if (sheetOpen && messages.length > 0) {
+      requestAnimationFrame(() => chatScrollRef.current?.scrollToEnd({ animated: true }));
+    }
+  });
+
   return (
     <SlideSheetModal
       visible={visible && Boolean(doc)}
@@ -520,6 +527,7 @@ export function DocumentPreviewModal({
       </View>
 
       {/* Relative Host for ScrollView + Floating Tooltip + Bottom Sliding Chat Sheet */}
+      <KeyboardAvoidingContainer className="flex-1 min-h-0">
       <View ref={overlayRef} className="flex-1 relative min-h-0">
         <ScrollView
           className="flex-1"
@@ -660,6 +668,8 @@ export function DocumentPreviewModal({
               <ScrollView
                 ref={chatScrollRef}
                 className="flex-1 bg-background/60"
+                keyboardDismissMode="interactive"
+                keyboardShouldPersistTaps="handled"
                 contentContainerStyle={{ padding: 14, gap: 10 }}
               >
                 {messages.map((msg) => (
@@ -734,6 +744,7 @@ export function DocumentPreviewModal({
           </Animated.View>
         )}
       </View>
+      </KeyboardAvoidingContainer>
 
       <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />
     </SlideSheetModal>

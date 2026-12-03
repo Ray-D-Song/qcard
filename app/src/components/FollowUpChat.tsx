@@ -17,6 +17,7 @@ import { MessageBubble } from '~/components/ChatMessageBubble';
 import { ImageLightbox } from '~/components/ImageLightbox';
 import { RichContent } from '~/components/RichContent';
 import { Badge, type BadgeVariant } from '~/components/ui/badge';
+import { KeyboardAvoidingContainer, useKeyboardShow } from '~/components/ui/keyboard-avoiding';
 import { Text } from '~/components/ui/text';
 import { useAuth } from '~/hooks/useAuth';
 import {
@@ -300,8 +301,14 @@ function FollowUpChatThread({
   const lastMessage = chatMessages[chatMessages.length - 1];
   const lastErrorId = lastMessage?.status === 'failed' ? lastMessage.id : undefined;
 
+  useKeyboardShow(() => {
+    if (chatMessages.length > 0) {
+      requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
+    }
+  });
+
   return (
-    <View className="flex-1 bg-background flex-col">
+    <KeyboardAvoidingContainer className="flex-1 bg-background flex-col">
       <View className="px-4 py-3 border-b border-border flex-row items-center justify-between gap-2 bg-card">
         <View className="flex-row items-center gap-2 flex-1 min-w-0">
           <Text className="text-sm font-semibold text-foreground" numberOfLines={1}>
@@ -334,6 +341,8 @@ function FollowUpChatThread({
       <ScrollView
         ref={scrollRef}
         className="flex-1"
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ padding: 14, gap: 12 }}
       >
         {loadingHistory ? (
@@ -402,7 +411,7 @@ function FollowUpChatThread({
       </View>
 
       <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} title="对话图片预览" />
-    </View>
+    </KeyboardAvoidingContainer>
   );
 }
 
