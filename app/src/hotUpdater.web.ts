@@ -18,8 +18,29 @@ export interface CheckForUpdateResult {
   message: string | null;
   shouldForceUpdate: boolean;
   status: 'ROLLBACK' | 'UPDATE';
+  transitionKind?: 'INSTALL' | 'ADOPT_RELEASE' | 'USE_BUILTIN';
   updateBundle: () => Promise<boolean>;
 }
+
+export type UpdateCheckResult =
+  | {
+      status: 'UNCHANGED';
+      channel: string;
+      bundleId: string;
+      releaseId: string | null;
+      previousReleaseId: string | null;
+    }
+  | {
+      status: 'UPDATE_AVAILABLE';
+      channel: string;
+      fromBundleId: string;
+      fromReleaseId: string | null;
+      toBundleId: string;
+      toReleaseId: string | null;
+      transitionKind: 'INSTALL' | 'ADOPT_RELEASE' | 'USE_BUILTIN';
+      updateStatus: 'UPDATE' | 'ROLLBACK';
+      shouldForceUpdate: boolean;
+    };
 
 /**
  * Web-safe no-op HotUpdater stub so Rsbuild / React Native Web bundles
@@ -41,6 +62,12 @@ export const hotUpdater = {
 };
 
 export function subscribeHotUpdaterError(_listener: (error: unknown) => void): () => void {
+  return () => {};
+}
+
+export function subscribeHotUpdaterUpdateCheck(
+  _listener: (result: UpdateCheckResult) => void
+): () => void {
   return () => {};
 }
 

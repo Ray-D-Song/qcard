@@ -1,8 +1,15 @@
-import { HotUpdater, insights, useHotUpdaterStore } from "@hot-updater/react-native";
+import {
+  HotUpdater,
+  defineClientPlugin,
+  insights,
+  useHotUpdaterStore,
+  type UpdateCheckResult,
+} from "@hot-updater/react-native";
 
 export type {
   HotUpdaterFallbackComponentProps,
   RunUpdateProcessResponse,
+  UpdateCheckResult,
 } from "@hot-updater/react-native";
 
 type HotUpdaterErrorListener = (error: unknown) => void;
@@ -22,12 +29,37 @@ function notifyHotUpdaterError(error: unknown): void {
   }
 }
 
+type HotUpdaterUpdateCheckListener = (result: UpdateCheckResult) => void;
+const updateCheckListeners = new Set<HotUpdaterUpdateCheckListener>();
+
+export function subscribeHotUpdaterUpdateCheck(
+  listener: HotUpdaterUpdateCheckListener
+): () => void {
+  updateCheckListeners.add(listener);
+  return () => {
+    updateCheckListeners.delete(listener);
+  };
+}
+
+const updateCheckObserverPlugin = defineClientPlugin({
+  id: 'qcard-update-check-observer',
+  setup: () => ({
+    hooks: {
+      onUpdateCheck(result) {
+        for (const listener of updateCheckListeners) {
+          listener(result);
+        }
+      },
+    },
+  }),
+});
+
 export const hotUpdater = HotUpdater.init({
   baseURL: "https://qcard-hot-updater.songraysmail.workers.dev",
   requestHeaders: {
     "x-api-key": "RTs_2HtkgFV-Q8lCfLWS931QgkxmZxnShIm0gj2Lppw",
   },
-  plugins: [insights()],
+  plugins: [insights(), updateCheckObserverPlugin],
   onError: notifyHotUpdaterError,
 });
 

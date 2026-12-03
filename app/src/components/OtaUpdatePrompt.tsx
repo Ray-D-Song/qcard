@@ -10,6 +10,7 @@ import { Text } from '~/components/ui/text';
 import {
   hotUpdater,
   subscribeHotUpdaterError,
+  subscribeHotUpdaterUpdateCheck,
   useHotUpdaterProgress,
   type HotUpdaterFallbackComponentProps,
   type RunUpdateProcessResponse,
@@ -25,6 +26,7 @@ let pendingOtaUpdate: PendingOtaUpdate | null = null;
 const otaListeners = new Set<(next: PendingOtaUpdate | null) => void>();
 let manualCheckActive = false;
 const manualCheckListeners = new Set<(active: boolean) => void>();
+const suppressedStartupUpdateIds = new Set<string>();
 
 function setPendingOtaUpdate(next: PendingOtaUpdate | null): void {
   pendingOtaUpdate = next;
@@ -52,7 +54,39 @@ subscribeHotUpdaterError(() => {
   }
 });
 
+subscribeHotUpdaterUpdateCheck((result) => {
+  if (result.status === 'UPDATE_AVAILABLE') {
+    const updateId = result.toReleaseId ?? result.toBundleId;
+    const isNoopAdoption =
+      result.toBundleId === result.fromBundleId ||
+      (result.transitionKind !== 'INSTALL' && !hotUpdater.isUpdateDownloaded());
+
+    if (isNoopAdoption) {
+      suppressedStartupUpdateIds.add(updateId);
+      if (pendingOtaUpdate?.id === updateId && !hotUpdater.isUpdateDownloaded()) {
+        clearPendingOtaUpdate();
+      }
+    } else {
+      suppressedStartupUpdateIds.delete(updateId);
+    }
+    return;
+  }
+
+  if (pendingOtaUpdate !== null && !hotUpdater.isUpdateDownloaded()) {
+    const currentUpdateId = result.releaseId ?? result.bundleId;
+    if (
+      pendingOtaUpdate.id === currentUpdateId ||
+      pendingOtaUpdate.id === result.previousReleaseId
+    ) {
+      clearPendingOtaUpdate();
+    }
+  }
+});
+
 export function notifyStartupOtaResult(response: RunUpdateProcessResponse): void {
+  if (suppressedStartupUpdateIds.delete(response.id)) {
+    return;
+  }
   if (response.status === 'UP_TO_DATE' || response.shouldForceUpdate) {
     return;
   }
@@ -248,6 +282,26 @@ export function OtaUpdateSettingsCard() {
         setStatusMessage(
           isUpdateDownloaded ? '新版本已在后台下载完成，重启即可生效' : '当前已是最新版本'
         );
+        return;
+      }
+
+      if (info.transitionKind && info.transitionKind !== 'INSTALL') {
+        const ok = await info.updateBundle();
+        if (!ok) {
+          throw new Error('更新状态同步失败，请稍后重试');
+        }
+        clearPendingOtaUpdate();
+        if (info.shouldForceUpdate) {
+          await hotUpdater.reload();
+          return;
+        }
+        if (hotUpdater.isUpdateDownloaded()) {
+          setPhase('ready');
+          setStatusMessage('新版本已下载完成，重启应用即可生效');
+        } else {
+          setPhase('up_to_date');
+          setStatusMessage('当前已是最新版本');
+        }
         return;
       }
 

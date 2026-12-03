@@ -49,6 +49,7 @@ jest.mock('react-native-blob-util', () => ({
 }));
 
 jest.mock('@hot-updater/react-native', () => ({
+  defineClientPlugin: (plugin) => plugin,
   insights: () => ({ id: 'insights', name: 'insights' }),
   useHotUpdaterStore: (selector = (s) => s) =>
     selector({
