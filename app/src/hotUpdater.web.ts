@@ -37,7 +37,12 @@ export const hotUpdater = {
   getChannel: (): string => 'web',
   getBundleId: (): string => '',
   getMinBundleId: (): string => '',
+  isUpdateDownloaded: (): boolean => false,
 };
+
+export function subscribeHotUpdaterError(_listener: (error: unknown) => void): () => void {
+  return () => {};
+}
 
 export function useHotUpdaterProgress(): {
   progress: number;

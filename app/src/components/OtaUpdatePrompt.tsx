@@ -9,6 +9,7 @@ import { Progress } from '~/components/ui/progress';
 import { Text } from '~/components/ui/text';
 import {
   hotUpdater,
+  subscribeHotUpdaterError,
   useHotUpdaterProgress,
   type HotUpdaterFallbackComponentProps,
   type RunUpdateProcessResponse,
@@ -22,19 +23,44 @@ interface PendingOtaUpdate {
 
 let pendingOtaUpdate: PendingOtaUpdate | null = null;
 const otaListeners = new Set<(next: PendingOtaUpdate | null) => void>();
+let manualCheckActive = false;
+const manualCheckListeners = new Set<(active: boolean) => void>();
+
+function setPendingOtaUpdate(next: PendingOtaUpdate | null): void {
+  pendingOtaUpdate = next;
+  for (const listener of otaListeners) {
+    listener(pendingOtaUpdate);
+  }
+}
+
+export function clearPendingOtaUpdate(): void {
+  if (pendingOtaUpdate === null) return;
+  setPendingOtaUpdate(null);
+}
+
+function setManualCheckActive(active: boolean): void {
+  if (manualCheckActive === active) return;
+  manualCheckActive = active;
+  for (const listener of manualCheckListeners) {
+    listener(manualCheckActive);
+  }
+}
+
+subscribeHotUpdaterError(() => {
+  if (pendingOtaUpdate !== null && !hotUpdater.isUpdateDownloaded()) {
+    clearPendingOtaUpdate();
+  }
+});
 
 export function notifyStartupOtaResult(response: RunUpdateProcessResponse): void {
   if (response.status === 'UP_TO_DATE' || response.shouldForceUpdate) {
     return;
   }
-  pendingOtaUpdate = {
+  setPendingOtaUpdate({
     id: response.id,
     status: response.status,
     message: response.message,
-  };
-  for (const listener of otaListeners) {
-    listener(pendingOtaUpdate);
-  }
+  });
 }
 
 export function OtaFallbackScreen({
@@ -75,6 +101,7 @@ export function OtaFallbackScreen({
 
 export function OtaUpdatePromptModal() {
   const [update, setUpdate] = useState<PendingOtaUpdate | null>(() => pendingOtaUpdate);
+  const [hiddenForManualCheck, setHiddenForManualCheck] = useState(() => manualCheckActive);
   const [dismissedId, setDismissedId] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
   const { progress, isUpdateDownloaded } = useHotUpdaterProgress();
@@ -87,7 +114,15 @@ export function OtaUpdatePromptModal() {
     };
   }, []);
 
-  if (Platform.OS === 'web' || !update || dismissedId === update.id) {
+  useEffect(() => {
+    const listener = (active: boolean) => setHiddenForManualCheck(active);
+    manualCheckListeners.add(listener);
+    return () => {
+      manualCheckListeners.delete(listener);
+    };
+  }, []);
+
+  if (Platform.OS === 'web' || hiddenForManualCheck || !update || dismissedId === update.id) {
     return null;
   }
 
@@ -194,10 +229,21 @@ export function OtaUpdateSettingsCard() {
     setPhase('checking');
     setStatusMessage('');
     setReleaseNote(null);
+    setManualCheckActive(true);
+
+    let capturedError: unknown = null;
+    const unsubscribeError = subscribeHotUpdaterError((err) => {
+      capturedError = err;
+    });
 
     try {
       const info = await hotUpdater.checkForUpdate({ updateStrategy: 'appVersion' });
       if (!info) {
+        if (capturedError) {
+          throw capturedError instanceof Error
+            ? capturedError
+            : new Error(String(capturedError) || '检查更新失败');
+        }
         setPhase(isUpdateDownloaded ? 'ready' : 'up_to_date');
         setStatusMessage(
           isUpdateDownloaded ? '新版本已在后台下载完成，重启即可生效' : '当前已是最新版本'
@@ -211,6 +257,7 @@ export function OtaUpdateSettingsCard() {
       if (!ok) {
         throw new Error('更新包下载失败，请稍后重试');
       }
+      clearPendingOtaUpdate();
       if (info.shouldForceUpdate) {
         await hotUpdater.reload();
         return;
@@ -220,6 +267,9 @@ export function OtaUpdateSettingsCard() {
     } catch (err) {
       setPhase('error');
       setStatusMessage(err instanceof Error ? err.message : '检查更新失败');
+    } finally {
+      unsubscribeError();
+      setManualCheckActive(false);
     }
   };
 

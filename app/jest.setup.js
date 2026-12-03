@@ -66,6 +66,7 @@ jest.mock('@hot-updater/react-native', () => ({
       getBundleId: jest.fn(() => '00000000-0000-0000-0000-000000000000'),
       getMinBundleId: jest.fn(() => '00000000-0000-0000-0000-000000000000'),
       getChannel: jest.fn(() => 'production'),
+      isUpdateDownloaded: jest.fn(() => false),
     }),
   },
 }));
